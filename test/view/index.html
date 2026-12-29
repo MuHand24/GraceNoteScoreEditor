@@ -1,0 +1,41 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>view dev page</title>
+<style>body{margin:0;background:#222327;font-family:sans-serif;color:#fff}#out>div,#out>svg{display:block;margin:0 0 16px}#out>svg{background:#fff}</style>
+<div id="out"></div>
+<script src="../../vendor/vexflow.js"></script>
+<script type="module">
+import { renderScore } from '../../src/view/staff-view.js';
+import { renderSheet } from '../../src/view/sheet.js';
+import { exportPdf, renderOverview, downloadBlob } from '../../src/view/pdf.js';
+import { song, compound, stress } from './fixtures.js';
+
+const q = new URLSearchParams(location.search), mode = q.get('mode') || 'sheet';
+const out = document.getElementById('out');
+const which = { 2: compound, 3: stress }[q.get('song')] || song;
+const order = which === stress ? Array(6).fill(['I', 'V1', 'PC', 'V2', 'C1', 'C2', 'B', 'Tag', 'O']).flat().slice(0, 40) : which === song ? ['V1', 'V2', 'C', 'C', 'B', 'Tag'] : ['I', 'V', 'PC', 'V'];
+try {
+  if (mode === 'view') {
+    const host = out.appendChild(document.createElement('div'));
+    const draw = selected => renderScore(host, which, { width: +q.get('w') || 1000, selected, issues: new Set([2]), onPick: p => draw(p) });
+    draw({ m: 1, n: 1 });
+  } else if (mode === 'sheet') {
+    const pages = renderSheet(which, { order, dateLabel: '2027-01-03', originalKey: 'C' });
+    const only = q.get('page');
+    pages.forEach((svg, i) => { if (only == null || +only === i) { svg.style.width = (+q.get('w') || 892) + 'px'; svg.style.height = 'auto'; out.appendChild(svg); } });
+  } else if (mode === 'overview') {
+    const [svg] = renderOverview({ title: '1/3 主日歌單', items: [{ title: song.title, key: 'Bb', order: ['V1', 'V2', 'C', 'C', 'B', 'Tag'] }, { title: compound.title, key: 'E', order: ['I', 'V', 'PC', 'V'] }] });
+    svg.style.width = '892px'; svg.style.height = 'auto';
+    out.appendChild(svg);
+  } else if (mode === 'pdf') {
+    // Posts the PDF as base64 into the page so a headless run can dump it.
+    const blob = await exportPdf([{ score: song, order }, { score: compound, order: ['V'] }], { fileName: 'week.pdf', overview: { title: '1/3 主日歌單' } });
+    if (q.has('download')) downloadBlob(blob, 'week.pdf');
+    const reader = new FileReader();
+    reader.onload = () => { out.textContent = `PDFDATA:${reader.result.split(',')[1]}:END`; };
+    reader.readAsDataURL(blob);
+  }
+} catch (e) {
+  out.textContent = 'ERROR ' + e.stack;
+}
+</script>

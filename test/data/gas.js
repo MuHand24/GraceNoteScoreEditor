@@ -1,0 +1,151 @@
+// Runs backend/Code.gs in node:vm against small in-memory fakes of the Apps Script services.
+import { readFileSync } from 'node:fs';
+import { createHmac, randomUUID } from 'node:crypto';
+import vm from 'node:vm';
+
+const code = readFileSync(new URL('../../backend/Code.gs', import.meta.url), 'utf8');
+export const CLIENT_ID = 'test-client.apps.googleusercontent.com';
+export const OWNER = 'owner@example.com';
+
+// Apps Script bytes are signed
+const signed = b => [...b].map(v => v > 127 ? v - 256 : v);
+const unsigned = a => Buffer.from(a.map(v => v & 255));
+const webSafe = b => b.toString('base64').replaceAll('+', '-').replaceAll('/', '_');
+
+function fakeBlob(data, type, name) {
+  const bytes = typeof data === 'string' ? Buffer.from(data) : unsigned(data);
+  return {
+    getBytes: () => signed(bytes), getDataAsString: () => bytes.toString('utf8'),
+    getContentType: () => type, getName: () => name, raw: bytes,
+  };
+}
+
+export function createBackend({ props = {}, setup = true } = {}) {
+  const properties = new Map(Object.entries({ CLIENT_ID, ...props }));
+  const files = new Map(), folders = new Map(), books = new Map();
+  const tokens = new Map(), geminiCalls = [], logs = [];
+  const state = { gemini: () => ({ code: 200, body: { candidates: [{ content: { parts: [{ text: '{"ok":1}' }] } }] } }), locked: false };
+
+  const makeFile = blob => {
+    const file = {
+      id: randomUUID(), blob, trashed: false, parent: null,
+      getId: () => file.id, getBlob: () => file.blob,
+      setContent: text => { file.blob = fakeBlob(text, file.blob.getContentType(), file.blob.getName()); return file; },
+      setTrashed: v => { file.trashed = v; return file; },
+      moveTo: folder => { file.parent = folder.getId(); return file; },
+    };
+    files.set(file.id, file);
+    return file;
+  };
+  const makeFolder = name => {
+    const folder = {
+      id: randomUUID(), name,
+      getId: () => folder.id,
+      createFolder: n => makeFolder(n),
+      createFile: (a, content, type) => {
+        const file = makeFile(typeof a === 'string' ? fakeBlob(content, type, a) : a);
+        file.parent = folder.id;
+        return file;
+      },
+    };
+    folders.set(folder.id, folder);
+    return folder;
+  };
+  const need = (map, id) => { if (!map.has(id)) throw new Error('not found: ' + id); return map.get(id); };
+
+  // like Sheets: a leading apostrophe marks text and is not part of the value; "=..." would be a formula
+  const store = v => {
+    if (typeof v !== 'string') return { value: v, formula: false };
+    if (v.startsWith("'")) return { value: v.slice(1), formula: false };
+    return { value: v, formula: /^[=+\-@]/.test(v) };
+  };
+  const makeSheet = name => {
+    const rows = [];
+    const sheet = {
+      name, rows,
+      getLastRow: () => rows.length,
+      appendRow: v => { rows.push(v.map(store)); return sheet; },
+      deleteRow: r => { rows.splice(r - 1, 1); return sheet; },
+      getDataRange: () => ({ getValues: () => rows.length ? rows.map(r => r.map(c => c.value)) : [['']] }),
+      getRange: (r, c, h, w) => ({ setValues: values => values.forEach((row, i) => row.forEach((v, k) => { rows[r - 1 + i][c - 1 + k] = store(v); })) }),
+    };
+    return sheet;
+  };
+  const makeBook = () => {
+    const sheets = new Map();
+    const id = randomUUID();
+    const book = { getId: () => id, getSheetByName: n => sheets.get(n) ?? null, insertSheet: n => { sheets.set(n, makeSheet(n)); return sheets.get(n); }, sheets };
+    books.set(id, book);
+    files.set(id, { moveTo() {}, getId: () => id });
+    return book;
+  };
+
+  const context = {
+    console: { log: (...a) => logs.push(a.join(' ')), warn: (...a) => logs.push(a.join(' ')), error: (...a) => logs.push(a.join(' ')) },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: k => properties.get(k) ?? null, setProperty: (k, v) => properties.set(k, String(v)) }) },
+    LockService: {
+      getScriptLock: () => ({
+        tryLock: () => !state.locked && (state.locked = true),
+        waitLock() { state.locked = true; },
+        releaseLock() { state.locked = false; },
+      }),
+    },
+    Session: { getEffectiveUser: () => ({ getEmail: () => OWNER }) },
+    Utilities: {
+      Charset: { UTF_8: 'UTF-8' },
+      getUuid: () => randomUUID(),
+      base64Encode: b => unsigned(b).toString('base64'),
+      base64Decode: s => signed(Buffer.from(s, 'base64')),
+      base64EncodeWebSafe: v => webSafe(typeof v === 'string' ? Buffer.from(v) : unsigned(v)),
+      base64DecodeWebSafe: s => signed(Buffer.from(s, 'base64url')),
+      computeHmacSha256Signature: (value, key) => signed(createHmac('sha256', key).update(value).digest()),
+      newBlob: (data, type, name) => fakeBlob(data, type, name),
+    },
+    DriveApp: {
+      createFolder: makeFolder,
+      getFolderById: id => need(folders, id),
+      getFileById: id => need(files, id),
+    },
+    SpreadsheetApp: { create: () => makeBook(), openById: id => need(books, id) },
+    ContentService: {
+      MimeType: { JSON: 'application/json' },
+      createTextOutput: text => ({ text, setMimeType() { return this; } }),
+    },
+    UrlFetchApp: {
+      fetch(url, options = {}) {
+        const respond = (code, body) => ({ getResponseCode: () => code, getContentText: () => typeof body === 'string' ? body : JSON.stringify(body) });
+        if (url.startsWith('https://oauth2.googleapis.com/tokeninfo')) {
+          const claims = tokens.get(new URL(url).searchParams.get('id_token'));
+          return claims ? respond(200, claims) : respond(400, { error: 'invalid_token' });
+        }
+        geminiCalls.push({ url, options });
+        const r = state.gemini();
+        return respond(r.code, r.body);
+      },
+    },
+    CacheService: { getScriptCache: () => ({ get: () => null, put() {} }) },
+  };
+  vm.createContext(context);
+  vm.runInContext(code, context);
+  if (setup) context.setup();
+
+  let serial = 0;
+  /** A Google ID token that the fake tokeninfo accepts. */
+  function idToken(email, over = {}) {
+    const token = `head.body${serial++}.sig`;
+    tokens.set(token, {
+      aud: CLIENT_ID, iss: 'https://accounts.google.com', exp: String(Math.floor(Date.now() / 1000) + 3600),
+      email, email_verified: 'true', name: 'Test Person', ...over,
+    });
+    return token;
+  }
+  const post = body => JSON.parse(context.doPost({ postData: { contents: typeof body === 'string' ? body : JSON.stringify(body) } }).text);
+  const login = email => {
+    const r = post({ action: 'login', credential: idToken(email) });
+    if (!r.ok) throw new Error('login failed: ' + r.error.code);
+    return r.data.session;
+  };
+  const sheetId = () => properties.get('SHEET_ID');
+  const sheet = name => books.get(sheetId()).sheets.get(name);
+  return { context, post, login, idToken, properties, files, folders, books, sheet, geminiCalls, logs, state };
+}

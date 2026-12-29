@@ -1,0 +1,70 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>browser checks: import, storage, crops</title>
+<!-- Serve the repo (node tools/serve.js 8132) and open
+     /test/import/index.html?file=path/one.pdf&file=path/two.png  (paths relative to the repo root; repeatable).
+     The result is written into #out; the last line is "DONE <failures>". -->
+<pre id="out"></pre>
+<script type="module">
+import { loadFile } from '../../src/import/load.js';
+import { readPages } from '../../src/import/read.js';
+import { createStore } from '../../src/data/store.js';
+import { idbAdapter } from '../../src/data/local.js';
+import { blankScore, checkBeats, noteBeats } from '../../src/core/score.js';
+import { toMusicXML } from '../../src/core/musicxml.js';
+import { midi } from '../../src/core/pitch.js';
+import { cropImage, pageImage } from '../../src/ai/check.js';
+
+const out = document.getElementById('out');
+const log = text => { out.textContent += text + '\n'; };
+let failures = 0;
+async function step(name, work) {
+  try { log(`ok   ${name} ${await work() ?? ''}`); } catch (e) { failures++; log(`FAIL ${name}: ${e.message}`); }
+}
+const expect = (value, message) => { if (!value) throw new Error(message); };
+
+await step('indexeddb', async () => {
+  const store = createStore({}, { db: idbAdapter() });
+  const score = blankScore({ title: 'Test Tune' });
+  await store.saveSong(score);
+  let code;
+  await store.saveSong(score).catch(e => { code = e.code; });
+  expect(code === 'conflict', 'no conflict: ' + code);
+  expect((await store.saveSong(score, { rev: 1 })).rev === 2, 'rev');
+  await store.putOriginal(score.id, 0, new Blob(['abc'], { type: 'image/png' }));
+  expect(await (await store.getOriginals(score.id))[0].text() === 'abc', 'original');
+  await store.saveWeek({ date: '2027-01-03', items: [{ songId: score.id, order: [] }] });
+  expect((await store.listSongs()).find(s => s.id === score.id).lastUsed === '2027-01-03', 'lastUsed');
+  await store.deleteWeek('2027-01-03');
+  await store.deleteSong(score.id);
+});
+
+await step('musicxml file', async () => {
+  const loaded = await loadFile(new File([toMusicXML(blankScore({ title: 'Test Tune' }))], 'a.musicxml'));
+  expect(loaded.kind === 'musicxml' && loaded.text.startsWith('<'), 'not loaded');
+});
+
+for (const path of new URLSearchParams(location.search).getAll('file')) {
+  await step(path, async () => {
+    const response = await fetch(new URL('../../' + path.split('/').map(encodeURIComponent).join('/'), location.href));
+    expect(response.ok, 'HTTP ' + response.status);
+    const type = /\.pdf$/i.test(path) ? 'application/pdf' : /\.png$/i.test(path) ? 'image/png' : 'image/jpeg';
+    const start = performance.now();
+    const loaded = await loadFile(new File([await response.blob()], path.split('/').pop(), { type }));
+    const loadedAt = performance.now();
+    const progress = [];
+    const { score, notation } = await readPages(loaded.pages, { onProgress: p => progress.push(p.done) });
+    expect(score.measures.length, 'no measures');
+    expect(progress.at(-1) === loaded.pages.length, 'progress');
+    const notes = score.measures.flatMap(m => m.notes);
+    const boxed = score.measures.find(m => m.src);
+    const crop = cropImage(loaded.pages[boxed.src.page], boxed.src, 1);
+    expect(crop.data.length > 1000 && pageImage(loaded.pages[0]).data.length > 1000, 'images');
+    const sizes = loaded.pages.map(p => `${p.image.width}x${p.image.height}`).join(',');
+    const signature = score.measures.map(m => m.notes.map(n => `${n.p ? midi(n.p) : 'r'}:${+noteBeats(n).toFixed(3)}`).join(' ')).join(' | ');
+    return `\n     ${sizes} ${notation} key ${score.key} time ${score.time}, ${score.measures.length} measures, ${notes.length} notes, `
+      + `beats ok ${score.measures.length - checkBeats(score).length}, load ${Math.round(loadedAt - start)}ms\n     SIG ${signature}`;
+  });
+}
+log('DONE ' + failures);
+</script>

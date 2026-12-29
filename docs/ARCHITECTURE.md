@@ -15,6 +15,10 @@ Note    { id, p:null|{step:'B',alter:-1,oct:4}, d:'w'|'h'|'q'|'e'|'s'|'t', dots:
 ```
 - `p` is the SOUNDING pitch: key signature and earlier accidentals in the measure already applied. `p:null` = rest. Renderers work out which accidentals to print.
 - `tie` = tied to the next note. `key` is always the major key name of the signature. `at`/durations are in quarter-note beats from the measure start. `lyrics[v]` = syllable of verse v ('' if none).
+- Optional `originalKey`: the key the song came in, kept when the master is transposed (absent = `key`). The library (Meta.key), week list and printed 原調 use it.
+- Optional `order`: the song's own 歌序 outside a week (absent = the printed section order).
+- Optional `review`: unresolved AI differences `[{id, mid, why, program, ai}]`, tied to measure ids.
+- Optional `okBeats`: beat warnings the user dismissed (`'measureId:beats'`).
 - Every edit function is pure: returns a new Score (structural sharing), so undo is a stack of Scores.
 
 ## Modules and exports

@@ -1,0 +1,84 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { blankScore, setMeasure, setNote, newNote, transposeScore } from '../../src/core/score.js';
+import { midi } from '../../src/core/pitch.js';
+import * as L from '../../src/ui/logic.js';
+
+const note = (step, oct, more) => newNote({ p: { step, oct, alter: 0 }, d: 'q', ...more });
+const tune = () => setMeasure(blankScore({ title: 'Test', key: 'C', measures: 3 }), 0, { notes: ['C', 'D', 'E', 'F'].map(s => note(s, 4)) });
+
+test('weeks are Sundays and the next free one is offered', () => {
+  assert.equal(L.sundayFor('2026-12-30'), '2027-01-03');
+  assert.equal(L.sundayFor('2027-01-03'), '2027-01-03');
+  assert.equal(L.freeSunday(['2027-01-03'], '2026-12-30'), '2027-01-10');
+  assert.equal(L.currentWeek(['2026-12-20', '2027-01-10', '2027-01-03'], '2026-12-30'), '2027-01-03');
+  assert.equal(L.currentWeek(['2026-12-20'], '2026-12-30'), '2026-12-20');
+  assert.equal(L.currentWeek([], '2026-12-30'), null);
+});
+
+test('library filters and sorting', () => {
+  const songs = [{ title: 'Alpha', chars: 5, key: 'C', tempo: 70, time: '4/4', source: 'staff' }, { title: 'Bet', chars: 3, key: 'D', tempo: 130, time: '6/8', source: 'jianpu' }];
+  assert.deepEqual(L.filterSongs(songs, { q: 'alp' }).map(s => s.title), ['Alpha']);
+  assert.deepEqual(L.filterSongs(songs, { len: '3', tempo: 'f' }).map(s => s.title), ['Bet']);
+  assert.deepEqual(L.filterSongs(songs, { key: 'C', meter: '6/8' }), []);
+  assert.deepEqual(L.sortSongs(songs, 'tempo', -1).map(s => s.title), ['Bet', 'Alpha']);
+});
+
+test('keys step by semitone and lists reorder without mutation', () => {
+  assert.equal(L.keyStep('B', 1), 'C');
+  assert.equal(L.keyStep('C', -1), 'B');
+  assert.equal(L.keyStep('F#', 1), 'G');
+  const list = ['a', 'b', 'c'];
+  assert.deepEqual(L.moveItem(list, 0, 2), ['b', 'c', 'a']);
+  assert.equal(L.moveItem(list, 0, 3), list);
+  assert.deepEqual(list, ['a', 'b', 'c']);
+});
+
+test('pitches typed in the week key go back to the master key', () => {
+  const score = tune(), view = transposeScore(score, 'A');
+  const map = L.pitchMapper(score, view);
+  score.measures[0].notes.forEach((n, i) => {
+    assert.deepEqual(map.to(n.p), view.measures[0].notes[i].p);
+    assert.equal(midi(map.back(view.measures[0].notes[i].p)), midi(n.p));
+  });
+  assert.equal(L.inWeek(score, { key: 'A', tempo: 90 }).tempo, 90);
+  assert.equal(L.inWeek(score, { key: 'C' }), score);
+});
+
+test('stepping and typing pitches follow the key signature', () => {
+  assert.deepEqual(L.stepPitch({ step: 'E', oct: 4, alter: 0 }, 1, 'G'), { step: 'F', oct: 4, alter: 1 });
+  assert.deepEqual(L.stepPitch({ step: 'C', oct: 5, alter: 0 }, -1, 'C'), { step: 'B', oct: 4, alter: 0 });
+  assert.equal(L.nearestPitch('C', { step: 'B', oct: 4 }, 'C').oct, 5);
+});
+
+test('review items: differences, beats and warnings can each be settled', () => {
+  let score = setMeasure(tune(), 1, { notes: [note('G', 4)], warnings: ['chord unclear'] });
+  score = setMeasure(score, 2, { notes: [note('A', 4), note('A', 4)] });
+  score = setMeasure(score, 1, { notes: [note('G', 4), note('G', 4)] });
+  score = L.attachReview(score, [
+    { m: 0, why: '和 AI 讀到的不同', program: score.measures[0].notes, ai: [note('C', 4), note('D', 4), note('G', 4), note('F', 4)] },
+    { m: 1, why: '拍數不符（2 拍，應為 4 拍）', program: [], ai: null },
+  ]);
+  assert.equal(score.review.length, 1);
+  const items = L.reviewItems(score);
+  assert.deepEqual(items.map(i => [i.kind, i.m]), [['diff', 0], ['beats', 1], ['warn', 1]]);
+  assert.deepEqual(L.diffLabels(items[0].program, items[0].ai), { program: 'E4 四分', ai: 'G4 四分' });
+  const adopted = L.adoptAI(setNote(score, 0, 2, { lyrics: ['la'] }), items[0]);
+  assert.equal(adopted.measures[0].notes[2].p.step, 'G');
+  assert.deepEqual(adopted.measures[0].notes[2].lyrics, ['la']);
+  let rest = adopted;
+  for (const item of L.reviewItems(rest)) rest = L.dismissItem(rest, item);
+  assert.deepEqual(L.reviewItems(rest), []);
+});
+
+test('a measure only the AI saw is inserted after its neighbour', () => {
+  const score = L.attachReview(tune(), [{ m: 0, why: 'AI 在這一小節後面多讀到一小節', program: [], ai: [note('B', 4, { d: 'w' })] }]);
+  const out = L.adoptAI(score, L.reviewItems(score)[0]);
+  assert.equal(out.measures.length, 4);
+  assert.equal(out.measures[1].notes[0].p.step, 'B');
+});
+
+test('file names are safe', () => {
+  assert.equal(L.safeName('a/b:c?'), 'a b c');
+  assert.equal(L.safeName(''), '樂譜');
+});
