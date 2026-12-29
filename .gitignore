@@ -1,0 +1,6 @@
+# copyrighted scores and anything derived from them must never be published
+samples/
+reference/
+.cache/
+recognition-test/
+node_modules/

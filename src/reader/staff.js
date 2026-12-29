@@ -1,0 +1,491 @@
+// Pure-code reader for printed treble-staff lead sheets. Runs in the browser; no dependencies.
+import { components } from './image.js';
+import { SP, MID, HEIGHT, findStaves, joined, extractStrip, measureLines, removeLines } from './staff-lines.js';
+import { findHeads, findBeams, beamsAt, dotsAt, accidental, blockRests, isSlash, restType, digit, verticals } from './staff-symbols.js';
+
+const TOP = MID - 2 * SP, BOTTOM = MID + 2 * SP;
+const SHARP_KEYS = ['C', 'G', 'D', 'A', 'E', 'B', 'F#', 'C#'], FLAT_KEYS = ['C', 'F', 'Bb', 'Eb', 'Ab', 'Db', 'Gb', 'Cb'];
+const BEATS = { w: 4, h: 2, q: 1, e: .5, s: .25, t: .125 };
+const cx = b => (b.x0 + b.x1) / 2, cy = b => (b.y0 + b.y1) / 2;
+
+const stepOf = y => Math.round((BOTTOM - y) / (SP / 2));
+const pitchName = step => { const n = 4 * 7 + 2 + step; return 'CDEFGAB'[((n % 7) + 7) % 7] + Math.floor(n / 7); };
+
+const valid = (top, bottom) => (bottom === 4 || bottom === 2) && top >= 2 && top <= 6 && top !== 5 || bottom === 8 && (top === 6 || top === 3);
+
+/** Time signature starting in the given components, or null. */
+function readTime(clean, w, blobs, x0, x1, allowC) {
+  const inside = blobs.filter(b => b.x0 >= x0 && b.x0 < x1 && b.y0 > TOP - SP * .5 && b.y1 < BOTTOM + SP * .5 && b.x1 - b.x0 > SP * .6 && b.x1 - b.x0 < SP * 2.3).sort((a, b) => a.x0 - b.x0);
+  for (const b of inside) {
+    const bw = b.x1 - b.x0, bh = b.y1 - b.y0;
+    if (bh > SP * 3.4 && Math.abs(b.y0 - TOP) < SP * .4 && Math.abs(b.y1 - BOTTOM) < SP * .4) {
+      const top = digit(clean, w, { x0: b.x0, x1: b.x1, y0: b.y0, y1: MID }), bottom = digit(clean, w, { x0: b.x0, x1: b.x1, y0: MID, y1: b.y1 });
+      if (valid(top, bottom)) return { time: `${top}/${bottom}`, x0: b.x0, x1: b.x1 };
+    }
+    if (bh > SP * 1.5 && bh < SP * 2.4 && Math.abs(b.y1 - MID) < SP * .4) {
+      const low = inside.find(o => Math.abs(o.y0 - MID) < SP * .4 && Math.abs(cx(o) - cx(b)) < SP * .6 && o.y1 - o.y0 > SP * 1.5);
+      const top = low && digit(clean, w, b), bottom = low && digit(clean, w, low);
+      if (low && valid(top, bottom)) return { time: `${top}/${bottom}`, x0: b.x0, x1: Math.max(b.x1, low.x1) };
+    }
+    if (allowC && bh > SP * 1.7 && bh < SP * 2.6 && Math.abs(cy(b) - MID) < SP * .3) {
+      // "C": a solid left side in the middle, nothing just right of it
+      const ink = (xa, xb) => { let n = 0; for (let y = MID - 1; y <= MID + 1; y++) for (let x = Math.round(b.x0 + xa * SP); x < b.x0 + xb * SP; x++) n += clean[y * w + x]; return n / (3 * (xb - xa) * SP); };
+      // a flat also has a solid left side, but that side is one straight stroke
+      const straight = verticals(clean, w, SP * 2.15).some(v => v.x >= b.x0 && v.x < b.x1);
+      if (!straight && ink(0, .45) > .35 && ink(.75, 1.25) < .15 && b.area > bw * bh * .2) return { time: '4/4', x0: b.x0, x1: b.x0 + SP * 1.6 };
+    }
+  }
+  return null;
+}
+
+/** Accidentals in a key signature; touching sharps are counted by their vertical strokes. */
+function keyAccidentals(clean, w, blobs, from, limit) {
+  const list = []; let end = from;
+  // line removal can split a flat's bowl from its stem: rejoin pieces that overlap sideways
+  const pieces = [];
+  for (const b of blobs.filter(b => b.x0 >= from - 2 && b.x0 < limit + SP && b.y1 - b.y0 > SP * .5 && b.y1 > TOP - SP && b.y0 < BOTTOM).sort((a, b) => a.x0 - b.x0)) {
+    const l = pieces[pieces.length - 1];
+    if (l && b.x0 < l.x1 && Math.max(l.x1, b.x1) - l.x0 < SP * 1.35 && Math.max(l.y1, b.y1) - Math.min(l.y0, b.y0) < SP * 3.4 && b.y0 < l.y1 + 4 && l.y0 < b.y1 + 4) {
+      pieces[pieces.length - 1] = { x0: l.x0, x1: Math.max(l.x1, b.x1), y0: Math.min(l.y0, b.y0), y1: Math.max(l.y1, b.y1), area: l.area + b.area };
+    } else pieces.push(b);
+  }
+  for (const b of pieces.filter(b => b.x0 < limit && b.y1 - b.y0 > SP * 1.4)) {
+    if (b.x0 - end > (list.length ? SP * 1.1 : SP * 2.2)) break;
+    const one = accidental(clean, w, b);
+    if (one) list.push({ ...one, x0: b.x0, x1: b.x1 });
+    else if (b.x1 - b.x0 > SP * 1.2 && b.x1 - b.x0 < SP * 8 && b.y1 - b.y0 < SP * 5.5) {
+      const strokes = verticals(clean, w, SP * 1.5).filter(s => s.x > b.x0 && s.x < b.x1).length;
+      if (strokes < 3 || b.x1 - b.x0 > strokes * .65 * SP + SP * .4) break;
+      for (let i = 0; i < Math.round(strokes / 2); i++) list.push({ type: '#', x0: b.x0, x1: b.x1 });
+    } else break;
+    end = b.x1;
+  }
+  return { list, end };
+}
+
+const keyName = list => {
+  const sharps = list.filter(a => a.type === '#').length, flats = list.filter(a => a.type === 'b').length;
+  return sharps > flats ? SHARP_KEYS[Math.min(7, sharps)] : FLAT_KEYS[Math.min(7, flats)];
+};
+
+/** Barlines: strokes spanning exactly the staff, with no note head on them. */
+function findBars(ink, w, from, heads) {
+  const cols = [];
+  for (let x = Math.max(1, from | 0); x < w - 1; x++) {
+    let miss = 0;
+    for (let y = TOP + 2; y < BOTTOM - 1 && miss < 4; y++) if (!ink[y * w + x]) miss++;
+    if (miss >= 4) continue;
+    let a = MID, b = MID;
+    while (a > 0 && (ink[(a - 1) * w + x] || ink[(a - 2) * w + x])) a--;
+    while (b < HEIGHT - 2 && (ink[(b + 1) * w + x] || ink[(b + 2) * w + x])) b++;
+    if (a < TOP - SP * .7 || b > BOTTOM + SP * .7) continue;
+    cols.push(x);
+  }
+  const bars = [];
+  for (const x of cols) { const l = bars[bars.length - 1]; if (l && x - l.xb <= 2) l.xb = x; else bars.push({ xa: x, xb: x }); }
+  return bars.filter(bar => bar.xb - bar.xa < SP * 1.1 && !heads.some(h => h.stem && h.stem.xb >= bar.xa - 1 && h.stem.xa <= bar.xb + 1));
+}
+
+/** Follow a thin curve from column xa to xb inside a vertical band. */
+function curve(clean, w, xa, xb, lo, hi, ya, yb, onLine) {
+  xa = Math.round(Math.max(1, xa)); xb = Math.round(Math.min(w - 1, xb));
+  lo = Math.max(1, Math.round(lo)); hi = Math.min(HEIGHT - 2, Math.round(hi));
+  if (xb - xa < SP * .6) return false;
+  const maxThick = SP * .47, maxGap = SP * .45;
+  let live = new Map(); // row -> columns bridged without ink
+  let covered = 0, offLine = 0;
+  const thin = x => {
+    const rows = [];
+    for (let y = lo; y <= hi; y++) {
+      if (!clean[y * w + x]) continue;
+      let a = y, b = y;
+      while (a > 0 && clean[(a - 1) * w + x]) a--;
+      while (b < HEIGHT - 1 && clean[(b + 1) * w + x]) b++;
+      if (b - a + 1 <= maxThick) rows.push(y);
+      y = b;
+    }
+    return rows;
+  };
+  for (let x = xa; x <= xb; x++) {
+    const rows = thin(x), next = new Map();
+    for (const y of rows) {
+      let ok = x - xa < SP * .8 && (ya === null || Math.abs(y - ya) < SP * 1.5);
+      if (!ok) for (const [py, gap] of live) if (Math.abs(py - y) <= 2 + gap * .6) { ok = true; break; }
+      if (ok) next.set(y, 0);
+    }
+    if (next.size) { covered++; if ([...next.keys()].some(y => !onLine[y])) offLine++; }
+    for (const [py, gap] of live) if (gap < maxGap && ![...next.keys()].some(y => Math.abs(y - py) <= 2)) next.set(py, gap + 1);
+    live = next;
+    if (x - xa >= SP * .8 && !live.size) return false;
+  }
+  // something that stays on a staff line all the way is what is left of the line, not a curve
+  return offLine > covered * .3 && covered > (xb - xa) * .7 && [...live].some(([y, gap]) => gap < maxGap && (yb === null || Math.abs(y - yb) < SP * 1.5));
+}
+
+/**
+ * Look for an arc from note a to note b by trying parabolas. Columns where the arc runs along a staff line say
+ * nothing either way, so curves lying on or crossing the lines are still found.
+ */
+function arcFit(st, a, b, left = .65, right = .65) {
+  const { w, ink, lines } = st;
+  const xa = Math.round(a.x + SP * (left + (a.dur === 'w' ? .35 : 0))), xb = Math.round(b.x - SP * (right + (b.dur === 'w' ? .35 : 0))), len = xb - xa;
+  if (len < SP * .6) return false;
+  const onLine = st.onLine;
+  const at = (x, y) => y >= 0 && y < HEIGHT && ink[y * w + x];
+  for (const side of [1, -1]) for (let da = .3; da <= 1.3; da += .1) for (let db = .3; db <= 1.3; db += .1) {
+    const ya = a.y + side * da * SP, yb = b.y + side * db * SP;
+    for (let depth = .3; depth <= 1.4; depth += .1) {
+      let seen = 0, hit = 0, miss = 0;
+      const allowed = len * .1 + 1;
+      for (let x = xa; x <= xb && miss <= allowed; x++) {
+        const u = (x - xa) / len, y = Math.round(ya + (yb - ya) * u + side * depth * SP * 4 * u * (1 - u));
+        if (onLine[y]) continue;
+        seen++;
+        // ink on the arc, clear paper a little to both sides of it (unless a staff line runs there)
+        const thin = [-7, 7].every(d => onLine[y + d] || !at(x, y + d));
+        if (thin && (at(x, y) || at(x, y - 1) || at(x, y + 1))) hit++; else miss++;
+      }
+      if (seen >= len * .35 && seen >= SP * .4 && miss <= allowed && hit >= seen * .9) return { side, ya, yb, depth: depth * SP };
+    }
+  }
+  return false;
+}
+
+function tied(st, a, b) {
+  const lo = Math.min(a.y, b.y), hi = Math.max(a.y, b.y);
+  const xa = a.x + SP * (a.dur === 'w' ? .95 : .55), xb = b.x - SP * (b.dur === 'w' ? .95 : .55);
+  return curve(st.arcs, st.w, xa, xb, lo + SP * .15, hi + SP * 2.3, a.y + SP * .6, b.y + SP * .6, st.onLine) ||
+    curve(st.arcs, st.w, xa, xb, lo - SP * 2.3, hi - SP * .15, a.y - SP * .6, b.y - SP * .6, st.onLine);
+}
+const leaves = (st, a) => st.end - a.x > SP * 1.6 && [[SP * .15, SP * 2.3, .6], [-SP * 2.3, -SP * .15, -.6]].some(([p, q, o]) =>
+  curve(st.arcs, st.w, a.x + SP * .6, Math.min(st.end - SP * .3, a.x + SP * 6), a.y + p, a.y + q, a.y + o * SP, null, st.onLine));
+const arrives = (st, b) => [[SP * .15, SP * 2, .6], [-SP * 2, -SP * .15, -.6]].some(([p, q, o]) =>
+  curve(st.arcs, st.w, b.x - SP * 1.9, b.x - SP * .55, b.y + p, b.y + q, null, b.y + o * SP, st.onLine));
+
+/** Centre columns of thin curved strokes that no tie or slur accounts for. */
+function looseArcs(st) {
+  const out = [];
+  for (const b of components({ width: st.w, height: HEIGHT, data: st.arcs })) {
+    const bw = b.x1 - b.x0, bh = b.y1 - b.y0;
+    if (b.x0 < st.from || bw < SP * 1.5 || bh < SP * .3 || bh > SP * 1.8 || b.area > bw * SP * .4 || b.y0 < TOP - SP * 2 || b.y1 > BOTTOM + SP * 3) continue;
+    // curved: the middle lies clearly above or below both ends
+    const mean = (xa, xb) => { let n = 0, sum = 0; for (const p of b.pixels) { const x = p % st.w; if (x >= xa && x < xb) { sum += (p - x) / st.w; n++; } } return n ? sum / n : null; };
+    const l = mean(b.x0, b.x0 + bw * .2), m = mean(b.x0 + bw * .4, b.x0 + bw * .6), r = mean(b.x1 - bw * .2, b.x1);
+    if (l === null || m === null || r === null || (m - l) * (m - r) <= 0 || Math.abs(m - (l + r) / 2) < SP * .2) continue;
+    const covered = Math.max(0, ...st.explained.map(([xa, xb]) => Math.min(xb, b.x1) - Math.max(xa, b.x0)));
+    if (covered < bw * .5) out.push((b.x0 + b.x1) / 2);
+  }
+  return out;
+}
+
+/** Is there a first/second ending bracket starting above strip column u? (Searched on the page: it can sit high up.) */
+function bracketAt(img, st, u) {
+  const { width: W, data } = img, sp = st.staff.sp;
+  const at = st.strip.toPage(u, TOP), x = Math.round(at.x), top = Math.round(at.y);
+  const dark = (px, py) => px >= 0 && px < W && py >= 0 && data[py * W + px] < 170;
+  for (let y = Math.max(0, Math.round(top - sp * 11)); y < top - sp; y++) {
+    let run = 0;
+    for (let px = Math.max(0, Math.round(x - sp * 1.5)); px < x + sp * 9; px++) {
+      if (dark(px, y) || dark(px, y + 1)) run++; else run = 0;
+      if (run < sp * 6) continue;
+      const start = px - run + 1;
+      if (Math.abs(start - x) > sp * 1.5) break;
+      // a bracket has a hook going down at its start and open space below the line (unlike a box or chord diagram)
+      let tick = 0, below = 0;
+      for (let t = y; t < y + sp * 1.6; t++) if (dark(start, t) || dark(start + 1, t) || dark(start + 2, t)) tick++;
+      for (let i = start; i <= px; i++) if (dark(i, Math.round(y + sp * .5))) below++;
+      if (tick > sp && below < run * .25) return true;
+      break;
+    }
+  }
+  return false;
+}
+
+/** Erase the thin borders of rehearsal boxes near the clef, which would otherwise merge with a high sharp. */
+function dropRules(clean, w, limit) {
+  for (let y = 4; y < TOP - SP * .4; y++) {
+    let start = 0;
+    for (let x = 0; x <= Math.min(w, limit); x++) {
+      if (x < Math.min(w, limit) && clean[y * w + x]) continue;
+      if (x - start > SP * 2) for (let u = start; u < x; u++) {
+        let a = y, b = y;
+        while (a > 0 && clean[(a - 1) * w + u]) a--;
+        while (clean[(b + 1) * w + u]) b++;
+        if (b - a < 6) for (let v = a; v <= b; v++) clean[v * w + u] = 0;
+      }
+      start = x + 1;
+    }
+  }
+}
+
+/** Read every symbol on one staff. */
+function readStaffLine(img, staff, first) {
+  const strip = extractStrip(img, staff), { w, ink } = strip;
+  const lines = measureLines(strip), clean = removeLines(strip, lines);
+  dropRules(clean, w, strip.start + SP * 14);
+  const blobs = components({ width: w, height: HEIGHT, data: clean }).filter(b => b.area > 6);
+
+  const clef = blobs.filter(b => b.x0 < strip.start + SP * 6 && b.y1 - b.y0 > SP * 4.5 && b.x1 - b.x0 > SP * 1.8
+    && b.y1 < HEIGHT - 10).sort((a, b) => a.x0 - b.x0)[0]; // a thick straight bar is the system bracket, not the clef
+  let from = clef ? clef.x1 : strip.start + SP * 3.5;
+  // the time signature (first staff only) is located first: its digits must not be counted as accidentals
+  const time = first ? readTime(clean, w, blobs, from - 2, from + SP * 10, true) : null;
+  const key = keyAccidentals(clean, w, blobs, from, time ? time.x0 - 2 : from + SP * 10);
+  if (key.list.length) from = key.end;
+  if (time) from = time.x1;
+
+  const found = findHeads(ink, w, from + 2, lines, clean, strip.gray), stems = found.stems;
+  // the lower hook of a quarter rest is as solid as a note head
+  const hooks = blobs.filter(b => b.y1 - b.y0 > SP * 2.5 && restType(clean, w, b) === 'q' && !verticals(clean, w, SP * 2.8).some(s => s.x >= b.x0 && s.x < b.x1));
+  const heads = found.heads.filter(h => !hooks.some(b => h.x > b.x0 - 2 && h.x < b.x1 + 2 && h.y > b.y0 && h.y < b.y1));
+  const bars = findBars(ink, w, from + SP, heads);
+  const inBar = x => bars.some(b => x > b.xa - SP * .3 && x < b.xb + SP * .3);
+
+  // accidentals printed next to notes
+  const used = new Set();
+  for (const h of heads) {
+    const cands = blobs.filter(b => !used.has(b) && b.x1 <= h.x - SP * .45 && b.x1 > h.x - SP * 2.1 && Math.abs(cy(b) - h.y) < SP * 1.1);
+    for (const b of cands.sort((p, q) => q.x1 - p.x1)) {
+      // introductions are often printed small
+      const a = accidental(clean, w, b) || (first && accidental(clean, w, b, .7));
+      if (a && Math.abs(a.y - h.y) < SP * .45 && !inBar(cx(b))) { h.acc = a.type; used.add(b); break; }
+    }
+  }
+
+  // an accidental can touch its note or a neighbouring stem, or be small: look for its two upright strokes
+  const odd = [];
+  // small thin signs in an introduction break up at the normal threshold
+  const faint = first ? removeLines({ w, ink: Uint8Array.from(strip.gray, g => g < 190 ? 1 : 0) }, { ...lines, thick: lines.thick + 1 }) : null;
+  for (const h of heads) {
+    if (h.acc || h.x - SP * 2 < from) continue;
+    const x0 = Math.round(h.x - SP * 2), y0 = Math.round(h.y - SP * 1.7), cw = Math.round(SP * 1.3), crop = new Uint8Array(cw * HEIGHT);
+    for (let y = Math.max(0, y0); y < Math.min(HEIGHT, y0 + SP * 3.4); y++) for (let x = 0; x < cw; x++) crop[y * cw + x] = clean[y * w + x0 + x];
+    const v = verticals(crop, cw, SP * (h.size < 1 || first ? 1 : 1.2)).filter(s => s.y1 - s.y0 < SP * 3.1);
+    for (let i = v.length - 2; i >= 0 && !h.acc; i--) { // the pair nearest the head first
+      const l = v[i], r = v[i + 1], gap = r.xa - l.xb, mid = (Math.min(l.y0, r.y0) + Math.max(l.y1, r.y1)) / 2;
+      const top = Math.max(l.y0, r.y0), bottom = Math.min(l.y1, r.y1);
+      let ink = 0;
+      for (let y = top; y < bottom; y++) for (let x = l.xb + 1; x < r.xa; x++) ink += crop[y * cw + x];
+      const share = ink / (Math.max(1, gap - 1) * Math.max(1, bottom - top));
+      if (gap < 3 || gap > SP * .6 || bottom - top < SP * .7 || Math.abs(mid - h.y) > SP * .4 || share < .15 || share > .8) continue;
+        h.acc = r.y1 - l.y1 > SP * .25 ? 'n' : '#';
+    }
+    if (h.acc || !faint) continue;
+    // a small natural: two strokes about half a space apart, the right one hanging lower, joined by two bars
+    for (let y = 0; y < HEIGHT; y++) for (let x = 0; x < cw; x++) crop[y * cw + x] = y >= y0 && y < y0 + SP * 3.4 ? faint[y * w + x0 + x] : 0;
+    const f = verticals(crop, cw, SP * .9).filter(s => s.y1 - s.y0 < SP * 2.4 && s.width < SP * .3);
+    for (let i = f.length - 2; i >= 0; i--) {
+      const l = f[i], r = f[i + 1], gap = r.xa - l.xb;
+      if (gap >= 4 && gap <= SP * .6 && Math.abs((l.y0 + r.y1) / 2 - h.y) < SP * .25 && r.y0 - l.y0 > SP * .2 && r.y1 - l.y1 > SP * .2 && r.y1 - l.y0 < SP * 2.6) { h.acc = 'n'; break; }
+    }
+  }
+  for (const h of heads) {
+    if (h.acc) continue;
+    const thing = blobs.find(b => !used.has(b) && b.x1 <= h.x - SP * .55 && b.x1 > h.x - SP * 1.5 && b.y1 - b.y0 > SP * 1.3 && b.y1 - b.y0 < SP * 3.4 &&
+      b.x1 - b.x0 > SP * .3 && b.x1 - b.x0 < SP * 1.3 && Math.abs(cy(b) - h.y) < SP * .8 && !restType(clean, w, b) && !inBar(cx(b)) &&
+      !heads.some(o => o.x > b.x0 - SP * .5 && o.x < b.x1 + SP * .5) && !stems.some(s => s.x >= b.x0 - 2 && s.x <= b.x1 + 1 && heads.some(o => o.stem === s)));
+    if (thing) odd.push(h.x);
+  }
+
+  const events = [];
+  for (const h of heads) {
+    if (inBar(h.x)) continue;
+    let dur = 'q';
+    if (h.whole) dur = 'w';
+    else if (!h.filled) dur = 'h';
+    else if (h.dir) dur = ['q', 'e', 's', 't'][beamsAt(clean, w, h, heads)];
+    events.push({ kind: 'note', x: h.x, y: h.y, dur, stem: h.stem, size: h.size, acc: h.acc ?? '', dots: dotsAt(blobs, h.x, h.y) });
+  }
+  // notes without their own stem end take the value of the chord's other head
+  for (const e of events) if (e.stem) {
+    const mate = events.find(o => o !== e && o.stem === e.stem && o.dur !== 'q');
+    if (mate && e.dur === 'q') e.dur = mate.dur;
+  }
+
+  const taken = b => heads.some(h => (h.x > b.x0 - SP * .3 && h.x < b.x1 + SP * .3 && h.y > b.y0 - SP * .3 && h.y < b.y1 + SP * .3) ||
+    (h.stem && h.stem.x > b.x0 - 2 && h.stem.x < b.x1 + 2 && h.stem.y0 < b.y1 && h.stem.y1 > b.y0)) || used.has(b);
+  for (const b of blobs) {
+    if (b.x0 < from || taken(b) || inBar(cx(b))) continue;
+    if (isSlash(clean, w, b) && Math.abs(cy(b) - MID) < SP * .6) { events.push({ kind: 'slash', x: cx(b), y: MID, dur: 'q', dots: 0 }); continue; }
+    const r = restType(clean, w, b);
+    if (r) events.push({ kind: 'rest', x: cx(b), y: cy(b), dur: r, dots: dotsAt(blobs, b.x1 - SP * .5, MID - SP * .3) });
+  }
+  for (const r of blockRests(ink, w, lines, from)) {
+    if (inBar(r.x) || heads.some(h => Math.abs(h.x - r.x) < SP * 1.2)) continue;
+    events.push({ kind: 'rest', x: r.x, y: r.y, dur: r.type, dots: dotsAt(blobs, r.x, r.y) });
+  }
+  events.sort((a, b) => a.x - b.x || a.y - b.y);
+  const doubts = found.headless.filter(d => d.x > from).map(d => ({ x: d.x, text: 'a beamed stem has no note head, check this measure' }))
+    .concat(odd.map(x => ({ x, text: 'unidentified sign before a note (accidental?), check it' })));
+
+  // "C" closed up by a small scan looks like a whole note, but nothing can follow a whole note in its measure
+  let common = null;
+  const e0 = events[0], e1 = events[1];
+  if (first && !time && e0 && e0.kind === 'note' && e0.dur === 'w' && e0.x < from + SP * 3 && e1 && !bars.some(b => b.xa > e0.x && b.xa < e1.x)) {
+    events.shift();
+    common = { time: '4/4' };
+  }
+
+  // beam edges are thin enough to pass for curves: erase the beams before looking for ties and slurs
+  const arcs = Uint8Array.from(clean);
+  for (const { a, b, into } of findBeams(clean, w, stems)) for (let x = Math.round(a.x); x <= b.x; x++) {
+    const tip = a.y + (b.y - a.y) * (x - a.x) / Math.max(1, b.x - a.x);
+    for (let d = -SP * .2; d < SP * 1.1; d++) { const y = Math.round(tip + into * d); if (y >= 0 && y < HEIGHT) arcs[y * w + x] = 0; }
+  }
+
+  const onLine = new Uint8Array(HEIGHT);
+  for (const r of lines.rows) for (let y = Math.floor(r - lines.thick / 2 - 1); y <= Math.ceil(r + lines.thick / 2 + 1); y++) onLine[y] = 1;
+
+  return { explained: [], spans: [], onLine, arcs, strip, staff, w, ink, clean, blobs, lines, start: strip.start, end: strip.end, from, clef, key: key.list, time: time ?? common, events, bars, stems, doubts };
+}
+
+/** Is there a pair of repeat dots at column x? */
+function dotsBeside(st, x) {
+  return [MID - SP / 2, MID + SP / 2].every(y => st.blobs.some(b => Math.abs(cx(b) - x) < SP * .4 && Math.abs(cy(b) - y) < SP * .3 && b.x1 - b.x0 < SP * .65 && b.y1 - b.y0 < SP * .65 && b.x1 - b.x0 > SP * .2));
+}
+
+/** Split a staff into measure segments. */
+function segments(st) {
+  const groups = [];
+  for (const b of st.bars) {
+    const l = groups[groups.length - 1];
+    const thick = b.xb - b.xa + 1 > SP * .33;
+    if (l && b.xa - l.xb < SP * 1.1) { l.xb = b.xb; l.n++; l.thick ||= thick; } else groups.push({ xa: b.xa, xb: b.xb, n: 1, thick });
+  }
+  for (const g of groups) {
+    g.repeatEnd = dotsBeside(st, g.xa - SP * .6);
+    g.repeatStart = dotsBeside(st, g.xb + SP * .6);
+  }
+  const segs = []; let x = st.from, open = null;
+  for (const g of groups) {
+    if (g.xa - x < SP * 2) { open = g; x = g.xb; continue; }
+    segs.push({ xa: x, xb: g.xa, open, close: g });
+    x = g.xb; open = g;
+  }
+  if (st.end - x > SP * 2) segs.push({ xa: x, xb: st.end, open, close: null });
+  return segs;
+}
+
+/** `hints` ({ time, key }) apply when the page prints none, e.g. the second page of a song. */
+export function readStaff(img, hints = {}) {
+  const warnings = [];
+  let staves = findStaves(img);
+  // for brace-joined systems (treble + bass) read the upper staff only
+  const lower = new Set();
+  for (let i = 1; i < staves.length; i++) if (!lower.has(i - 1) && joined(img, staves[i - 1], staves[i])) lower.add(i);
+  staves = staves.filter((_, i) => !lower.has(i));
+  if (!staves.length) return { notation: 'staff', key: null, time: '4/4', measures: [], warnings: ['no staff found'] };
+
+  const read = staves.map((s, i) => readStaffLine(img, s, i === 0));
+  const printed = read[0].time?.time, time = printed ?? hints.time;
+  if (!time) warnings.push('time signature not read, assuming 4/4');
+  // key: from the first staff, confirmed by the next ones
+  const key = read[0].key.length || !hints.key ? keyName(read[0].key) : hints.key;
+
+  const measures = [], flat = [];
+  let endings = 0, pendingKey = null, currentKey = key, currentTime = time ?? '4/4';
+  read.forEach((st, si) => {
+    const lineKey = keyName(st.key);
+    // a new signature is only engraved after a double bar; a different count elsewhere is a misreading
+    let doubtful = false;
+    if (si && lineKey !== currentKey) {
+      const prev = read[si - 1].bars, last = prev.slice(-2);
+      const double = pendingKey || (last.length === 2 && last[1].xa - last[0].xb < SP * 1.1);
+      if (double) { pendingKey = lineKey; currentKey = lineKey; } else doubtful = true;
+    }
+    for (const seg of segments(st)) {
+      let inside = st.events.filter(e => e.x > seg.xa && e.x < seg.xb);
+      // key or time change printed at the start of the segment
+      const firstX = inside.length ? inside[0].x - SP * .5 : seg.xb;
+      let change = null, timeChange = null, skip = seg.xa;
+      // a single tall blob with a note head in it is a note, not a time signature
+      const bare = st.blobs.filter(b => b.y1 - b.y0 < SP * 2.6 || !st.events.some(e => e.kind === 'note' && (e.dur !== 'h' && e.dur !== 'w') && e.x > b.x0 - 2 && e.x < b.x1 + 2));
+      const t = readTime(st.clean, st.w, bare, seg.xa, seg.xa + SP * 2.5, false);
+      if (t && seg.open) { timeChange = t.time; skip = t.x1; inside = inside.filter(e => e.x > skip); }
+      const acc = keyAccidentals(st.clean, st.w, st.blobs, seg.xa, Math.min(firstX, seg.xa + SP * 2));
+      if (seg.open?.n > 1 && acc.list.length > 1 && (!inside.length || inside[0].x - acc.end > SP * .9)) change = keyName(acc.list);
+      if (!inside.length) {
+        if (change) { pendingKey = change; currentKey = change; }
+        if (timeChange) currentTime = timeChange;
+        if (seg.xb - seg.xa < SP * 6 || !seg.close) continue;
+      }
+      if (change) currentKey = change;
+      if (timeChange) currentTime = timeChange;
+      const close = seg.close;
+      let ending = null;
+      if (bracketAt(img, st, seg.open ? seg.open.xb : seg.xa)) ending = Math.min(2, ++endings);
+      const p0 = st.strip.toPage(seg.xa, TOP - SP * 1.5), p1 = st.strip.toPage(seg.xb, BOTTOM + SP * 1.5);
+      const measure = {
+        n: measures.length + 1, system: si + 1,
+        start: seg.open?.repeatStart ? 'repeat' : null,
+        end: close?.repeatEnd ? 'repeat' : close?.n > 1 ? (close.thick ? 'final' : 'double') : null,
+        ending, key_change: change ?? pendingKey, time_change: timeChange, notes: '', warnings: [],
+        box: { x0: Math.round(p0.x), y0: Math.round(p0.y), x1: Math.round(p1.x), y1: Math.round(p1.y) },
+      };
+      pendingKey = null;
+      for (const d of st.doubts) if (d.x > seg.xa && d.x < seg.xb && !measure.warnings.includes(d.text)) measure.warnings.push(d.text);
+      if (doubtful) { measure.warnings.push('key signature on this line reads differently, check it'); doubtful = false; }
+      // chords: notes on one stem (or aligned whole notes) keep only the top head
+      const out = [];
+      for (const e of inside) {
+        const prev = out[out.length - 1];
+        if (prev && prev.kind === 'note' && e.kind === 'note' && (e.stem && e.stem === prev.stem || Math.abs(e.x - prev.x) < SP * .7)) {
+          const text = 'chord: lower notes ignored, check that the kept note is the top one';
+          if (!measure.warnings.includes(text)) measure.warnings.push(text);
+          if (e.y < prev.y) out[out.length - 1] = e;
+          continue;
+        }
+        out.push(e);
+      }
+      if (!out.length) { out.push({ kind: 'rest', x: (seg.xa + seg.xb) / 2, y: MID, dur: 'w', dots: 0 }); measure.warnings.push('empty measure'); }
+      for (const e of out) { e.line = si; flat.push({ e, m: measure }); }
+      st.spans.push({ m: measure, xa: seg.xa, xb: seg.xb });
+      measure.time = currentTime;
+      measures.push(measure);
+    }
+  });
+
+  // a lone "first ending" with no repeat anywhere is a rehearsal box, not a bracket
+  if (endings === 1 && !measures.some(m => m.end === 'repeat')) for (const m of measures) m.ending = null;
+
+  // ties and slurs
+  for (let i = 0; i + 1 < flat.length; i++) {
+    const a = flat[i].e, b = flat[i + 1].e;
+    if (a.kind !== 'note' || b.kind !== 'note') continue;
+    const same = stepOf(a.y) === stepOf(b.y) && (!b.acc || b.acc === a.acc);
+    let joinedUp;
+    if (a.line === b.line) joinedUp = tied(read[a.line], a, b) || same && !![[.65, .65], [1.05, 1.05], [1.15, .2]].some(([l, r]) => arcFit(read[a.line], a, b, l, r));
+    else {
+      const out = leaves(read[a.line], a), inc = arrives(read[b.line], b);
+      joinedUp = same ? out || inc : out && inc;
+    }
+    if (!joinedUp) continue;
+    if (a.line === b.line) read[a.line].explained.push([a.x, b.x]);
+    else { read[a.line].explained.push([a.x, read[a.line].end]); read[b.line].explained.push([0, b.x]); }
+    if (same) a.tie = true; else { a.open = true; b.close = true; }
+  }
+
+  // arcs that ended up in no tie or slur (slurs over several notes, curves lost on a staff line) are reported
+  for (const st of read) for (const c of looseArcs(st)) {
+    const m = measures.find(m => st.spans.some(p => p.m === m && c >= p.xa && c <= p.xb));
+    const text = 'a curve here is in no tie or slur, check it';
+    if (m && !m.warnings.includes(text)) m.warnings.push(text);
+  }
+
+  for (const m of measures) {
+    const list = flat.filter(f => f.m === m).map(f => f.e);
+    let beats = 0;
+    const tokens = list.map(e => {
+      beats += BEATS[e.dur] * [1, 1.5, 1.75][e.dots];
+      const pitch = e.kind === 'rest' ? '0' : e.kind === 'slash' ? 'X' : (p => p[0] + e.acc + p.slice(1))(pitchName(stepOf(e.y)));
+      // "a) (b" chains are written as one long slur
+      const mark = e.tie ? '~' : e.open && !e.close ? '(' : e.close && !e.open ? ')' : '';
+      return `${pitch}/${e.dur}${'.'.repeat(e.dots)}${mark}`;
+    });
+    m.notes = tokens.join(' ');
+    const [num, den] = m.time.split('/').map(Number), full = num * 4 / den;
+    if (Math.abs(beats - full) > 1e-6) m.warnings.push(`beats ${+beats.toFixed(3)}, expected ${full}`);
+    delete m.time;
+  }
+  return { notation: 'staff', key, time: time ?? '4/4', measures, warnings };
+}
