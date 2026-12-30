@@ -1,6 +1,6 @@
 // 總庫: search, filter, sort, and the song menu.
 import { h, replace } from './dom.js';
-import { primary, moreButton, openMenu, attachMenu, field, select, empty } from './widgets.js';
+import { primary, moreButton, openMenu, attachMenu, field, select, empty, whenCalm, keepPlace } from './widgets.js';
 import { filterSongs, sortSongs, KIND_NAMES } from './logic.js';
 import { downloadSong, renameSong, deleteSong, addToWeek } from './songs.js';
 
@@ -9,7 +9,12 @@ const NONE = { q: '', len: '', key: '', tempo: '', meter: '' };
 let filters = { ...NONE }, sort = { by: 'title', dir: 1 };
 
 export async function show(el, ctx) {
-  let songs = await ctx.store.listSongs();
+  let ready = false;
+  const calm = whenCalm(el, refresh, () => !ready);
+  const off = ctx.store.onChange?.(names => { if (names.includes('songs')) calm.run(); });
+  const stop = () => { calm.stop(); off?.(); };
+  let songs;
+  try { songs = await ctx.store.listSongs(); } catch (e) { stop(); throw e; }
   const count = h('strong', { class: 'count', 'aria-live': 'polite' });
   const table = h('div', { class: 'table-wrap' });
   const controls = {};
@@ -30,6 +35,22 @@ export async function show(el, ctx) {
 
   async function reload() {
     try { songs = await ctx.store.listSongs(); draw(); } catch (e) { ctx.fail(e); }
+  }
+
+  async function refresh() {
+    let next;
+    try { next = await ctx.store.listSongs(); } catch { return; }
+    if (calm.blocked()) return calm.run();
+    if (JSON.stringify(next) === JSON.stringify(songs)) return;
+    songs = next;
+    for (const [name, key] of [['key', 'key'], ['meter', 'time']]) {
+      const control = controls[name];
+      replace(control, options(unique(key).map(k => [k, k])).map(([value, label]) => h('option', { value }, label)));
+      control.value = filters[name];
+    }
+    const left = table.scrollLeft;
+    keepPlace(table, draw);
+    table.scrollLeft = left;
   }
 
   const items = song => [
@@ -83,4 +104,6 @@ export async function show(el, ctx) {
       } }, '清除條件')),
     table);
   draw();
+  ready = true;
+  return { destroy: stop };
 }

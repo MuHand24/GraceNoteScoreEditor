@@ -16,28 +16,40 @@ export function createRemoteStore(config, deps = {}) {
   const forget = () => { storage.removeItem(TOKEN); user = null; ai = false; };
   const accept = data => { user = current(data.user); ai = !!data.ai; return user; };
 
-  async function call(action, body = {}) {
+  /** The clock runs from sending until the whole answer is here. An abort by `signal` rejects with its reason. */
+  async function call(action, body = {}, { signal, timeout = 60_000 } = {}) {
+    signal?.throwIfAborted();
     const session = storage.getItem(TOKEN);
     if (action !== 'login' && !session) throw new StoreError('auth', '請先登入');
-    let answer;
+    let answer, late = false;
+    const request = new AbortController();
+    const stop = () => request.abort();
+    const timer = setTimeout(() => { late = true; stop(); }, timeout);
+    signal?.addEventListener('abort', stop, { once: true });
     try {
       // text/plain keeps this a "simple" request: Apps Script cannot answer a CORS preflight
       const res = await doFetch(config.apiUrl, {
-        method: 'POST', redirect: 'follow', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        method: 'POST', redirect: 'follow', signal: request.signal, headers: { 'Content-Type': 'text/plain;charset=utf-8' },
         body: JSON.stringify({ ...body, action, session: session ?? undefined }),
       });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       answer = await res.json();
     } catch {
+      signal?.throwIfAborted(); // the user's own cancel is not a network failure
+      if (late) throw new StoreError('timeout', action === 'ask' ? 'AI 太久沒有回覆' : '伺服器太久沒有回應，請再試一次');
       throw new StoreError('network', '無法連線到伺服器');
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', stop);
     }
     if (answer?.ok) return answer.data;
     const error = new StoreError(answer?.error?.code, answer?.error?.message);
-    if (error.code === 'auth') forget();
+    // a late refusal of an older session must not end the current one
+    if (error.code === 'auth' && storage.getItem(TOKEN) === session) forget();
     throw error;
   }
 
-  const saveSong = (score, { rev } = {}) => call('saveSong', { score, musicxml: toMusicXML(score), rev });
+  const saveSong = (score, { rev } = {}) => call('saveSong', { score, musicxml: toMusicXML(score), rev }, { timeout: 120_000 });
   const getSong = async id => {
     const song = await call('getSong', { id });
     return { ...song, score: upgradeScore(song.score) };
@@ -45,6 +57,7 @@ export function createRemoteStore(config, deps = {}) {
 
   return {
     get user() { return user; },
+    get hasSession() { return !!storage.getItem(TOKEN); },
     get capabilities() { return { ai, shared: true }; },
     async signIn(googleCredential) {
       forget();
@@ -71,7 +84,8 @@ export function createRemoteStore(config, deps = {}) {
     },
     async deleteSong(id) { await call('deleteSong', { id }); },
     async putOriginal(id, page, blob) {
-      await call('putOriginal', { id, page, mime: blob.type || 'application/octet-stream', data: await blobToBase64(blob) });
+      const data = await blobToBase64(blob);
+      await call('putOriginal', { id, page, mime: blob.type || 'application/octet-stream', data }, { timeout: 120_000 });
     },
     async getOriginals(id) {
       return (await call('getOriginals', { id })).map(o => base64ToBlob(o.data, o.mime));
@@ -83,6 +97,6 @@ export function createRemoteStore(config, deps = {}) {
     saveMember: ({ email, role }) => call('saveMember', { email, role }),
     async removeMember(email) { await call('removeMember', { email }); },
     /** images: [{ mimeType, data: base64 }] */
-    async ask(images, prompt) { return (await call('ask', { images, prompt })).text; },
+    async ask(images, prompt, { signal, timeout = 120_000 } = {}) { return (await call('ask', { images, prompt }, { signal, timeout })).text; },
   };
 }

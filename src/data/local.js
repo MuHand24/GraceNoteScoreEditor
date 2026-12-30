@@ -84,6 +84,9 @@ export function createLocalStore(deps = {}) {
   return {
     get user() { return user; },
     get capabilities() { return { ai: false, shared: false }; },
+    // nothing changes behind this device's back
+    onChange() { return () => {}; },
+    onExpired() { return () => {}; },
     async signIn() { return user; },
     async restore() { return user; },
     async signOut() {},

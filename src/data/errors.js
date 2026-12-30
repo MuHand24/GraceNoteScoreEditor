@@ -1,4 +1,4 @@
-const CODES = ['auth', 'forbidden', 'conflict', 'network', 'quota', 'bad'];
+const CODES = ['auth', 'forbidden', 'conflict', 'network', 'timeout', 'quota', 'bad'];
 
 export class StoreError extends Error {
   constructor(code, message) {

@@ -1,6 +1,6 @@
 // 編輯: original image, editable score, song data and the proofreading list.
 import { h, replace, icon, noteIcon } from './dom.js';
-import { button, primary, segmented, field, select, openMenu, attachMenu, dialog, actions, orderEditor, empty, toast } from './widgets.js';
+import { button, primary, segmented, field, select, openMenu, attachMenu, dialog, actions, orderEditor, empty, toast, whenCalm } from './widgets.js';
 import {
   orderOf, printedOrder, keyStep, pitchMapper, stepPitch, nearestPitch, onsetOf, neighbour, noteText, diffLabels,
   reviewItems, dismissItem, adoptAI, transposeReview, dateLabel, inWeek,
@@ -22,12 +22,16 @@ const remember = id => { try { localStorage.setItem(LAST, id); } catch { /* priv
 const last = () => { try { return localStorage.getItem(LAST); } catch { return null; } };
 
 async function chooser(el, ctx) {
-  const songs = (await ctx.store.listSongs()).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
-  replace(el, h('h1', null, '編輯'),
+  const load = async () => (await ctx.store.listSongs()).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+  const draw = songs => replace(el, h('h1', null, '編輯'),
     songs.length
       ? [h('p', { class: 'muted' }, '挑一首歌開始校對。'), h('ul', { class: 'pick-list' }, songs.slice(0, 30).map(s =>
         h('li', null, h('a', { href: `#/edit/${encodeURIComponent(s.id)}` }, h('strong', null, s.title || '未命名'), h('b', { class: 'key' }, s.key)))))]
       : empty('還沒有樂譜。先匯入一份。', primary('匯入樂譜', 'plus', null, { href: '#/import' })));
+  draw(await load());
+  const calm = whenCalm(el, () => load().then(songs => { if (el.isConnected) draw(songs); }, () => {}));
+  const off = ctx.store.onChange?.(names => { if (names.includes('songs')) calm.run(); });
+  return { destroy() { calm.stop(); off?.(); } };
 }
 
 export async function show(el, ctx, { id, query }) {
@@ -38,17 +42,17 @@ export async function show(el, ctx, { id, query }) {
     return chooser(el, ctx);
   }
 
-  const song = await store.getSong(id);
+  const weekDate = query.get('week');
+  const [song, weeks] = await Promise.all([store.getSong(id), weekDate ? store.listWeeks() : null]);
   remember(id);
   let rev = song.meta.rev, week = null, weekIndex = -1;
-  const weekDate = query.get('week');
   if (weekDate) {
-    week = (await store.listWeeks()).find(w => w.date === weekDate) ?? null;
+    week = weeks.find(w => w.date === weekDate) ?? null;
     weekIndex = week ? week.items.findIndex(i => i.songId === id) : -1;
     if (weekIndex < 0) { week = null; toast('這週的歌單裡沒有這首歌，改為編輯原版'); }
   }
 
-  const item = week?.items[weekIndex];
+  let item = week?.items[weekIndex];
   const history = [{ score: song.score, key: item?.key ?? null, order: item?.order ?? null }];
   let pos = 0, saved = history[0], selected = null, player = null, verse = 0, inline = null, gone = false;
   const now = () => history[pos];
@@ -449,6 +453,44 @@ export async function show(el, ctx, { id, query }) {
     if (choice === 'reload') { saved = now(); history.length = pos + 1; ctx.go(location.hash); }
   }
 
+  /* ---------- someone else's changes ---------- */
+
+  /** A newer version on the server is taken up if there is nothing of ours to lose; else saving reports it. */
+  async function refresh() {
+    if (gone || dirty()) return;
+    let meta, fresh = null, other = null;
+    try {
+      meta = (await store.listSongs()).find(s => s.id === id);
+      if (meta && meta.rev > rev) fresh = await store.getSong(id);
+      if (week) {
+        other = (await store.listWeeks()).find(w => w.date === week.date);
+        if (other && other.rev <= week.rev) other = null;
+      }
+    } catch { return; }
+    const index = other ? other.items.findIndex(i => i.songId === id) : -1;
+    if (gone || dirty() || !fresh && index < 0) return;
+    if (calm.blocked()) return calm.run();
+    stopPlayback();
+    let state = now();
+    if (fresh) {
+      rev = fresh.meta.rev;
+      const time = fresh.score.time;
+      if (![...timeSelect.options].some(o => o.value === time)) timeSelect.append(h('option', { value: time }, time));
+      state = { ...state, score: fresh.score };
+    }
+    if (index >= 0) {
+      week = other;
+      weekIndex = index;
+      item = week.items[index];
+      cached = null;
+      state = { ...state, key: item.key, order: item.order };
+    }
+    history.splice(0, history.length, state);
+    pos = 0;
+    saved = state;
+    draw();
+  }
+
   /* ---------- layout ---------- */
 
   const tool = (label, picture, run, props = {}) => h('button', { type: 'button', ...props, class: 'tool', onclick: run, onpointerdown: e => e.preventDefault() },
@@ -655,6 +697,10 @@ export async function show(el, ctx, { id, query }) {
   }
   document.addEventListener('keydown', keys);
 
+  // not while typing, in a menu or saving
+  const calm = whenCalm(el, refresh, () => !!inline || saveButton.disabled || !!el.querySelector('input:focus'));
+  const off = store.onChange?.(names => { if (names.includes('songs') || week && names.includes('weeks')) calm.run(); });
+
   const resize = new ResizeObserver(() => {
     if (!inline && !scorePane.hidden && scoreScroll.clientWidth && Math.abs(scoreScroll.clientWidth - drawnWidth) > 4) { drawScore(); drawSource(); }
   });
@@ -694,6 +740,8 @@ export async function show(el, ctx, { id, query }) {
     },
     destroy() {
       gone = true;
+      calm.stop();
+      off?.();
       stopPlayback();
       resize.disconnect();
       document.removeEventListener('keydown', keys);

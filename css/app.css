@@ -184,6 +184,7 @@ dialog h2 { margin-bottom: 12px; overflow-wrap: anywhere; }
 .import-pick { flex: 1 1 360px; min-width: 0; }
 .import-queue { flex: 1.6 1 460px; min-width: 0; }
 .import-queue h2 { min-height: 48px; display: flex; align-items: center; }
+.queue-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 16px; }
 .drop { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; min-height: 340px; background: var(--panel); text-align: center; padding: 24px; cursor: pointer; }
 .drop.over { outline: 3px dashed var(--yellow); outline-offset: -10px; }
 .drop:focus-within { outline: 3px solid #fff; }
@@ -194,6 +195,7 @@ dialog h2 { margin-bottom: 12px; overflow-wrap: anywhere; }
 .job-main { flex: 1 1 280px; min-width: 0; }
 .job-main strong { font-weight: 600; font-size: 20px; overflow-wrap: anywhere; margin-right: 12px; }
 .job-main p { margin: 6px 0 0; }
+.job-actions { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
 .steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; list-style: none; margin: 8px 0 0; padding: 0; font-size: 15px; }
 .steps li { padding-top: 6px; border-top: 4px solid var(--line); color: var(--muted); }
 .steps li.done { border-color: #fff; color: #fff; }
@@ -209,13 +211,17 @@ dialog h2 { margin-bottom: 12px; overflow-wrap: anywhere; }
 .export-list { padding: 8px 20px; }
 .export-list .search { margin: 8px 0; }
 .export-list .all { font-weight: 600; }
-.export-row { border-top: 1px solid var(--line); display: flex; align-items: center; gap: 4px; padding: 8px 0; }
+.export-row { border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 8px 0; }
 .export-row .check { flex: 1 1 0; min-width: 0; }
 .export-row .check > span { min-width: 0; overflow-wrap: anywhere; }
 .export-row strong { font-size: 18px; font-weight: 600; }
 .export-row .seq { display: block; font-size: 15px; }
 .export-row .seq .order-line { font-size: 15px; }
 .export-row .btn.square { width: 44px; }
+.export-row .notation { flex: 0 0 100%; padding-left: 36px; }
+.segmented.compact button { min-height: 44px; padding: 0 16px; font-size: 15px; }
+.segmented.compact button[aria-pressed="false"]:disabled { opacity: .45; }
+.export-every { display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin: 12px 0 8px; font-weight: 600; }
 .preview-head { min-height: 48px; display: flex; align-items: center; gap: 12px; }
 .preview-head h2 { font-size: 18px; }
 .preview-pages { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr)); gap: 20px; }

@@ -1,27 +1,22 @@
-// The page's side of the text worker.
+// The page's side of the text workers.
+import { isStored } from './engine.js';
+import { createPool } from './pool.js';
+import { deviceReadSize } from '../import/queue.js';
+
 export { isStored, DOWNLOAD_MB } from './engine.js';
 
-let worker = null, next = 0;
+const pool = createPool({
+  size: deviceReadSize,
+  spawn: () => new Worker(new URL('./worker.js', import.meta.url), { type: 'module' }),
+  isStored,
+});
 
 /** pages: from loadFile; readings: from readPages. -> what readText returns. */
-export function readTextInWorker(pages, readings, { onProgress } = {}) {
-  worker ??= new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
-  const id = ++next, mine = worker;
-  const done = new Promise((resolve, reject) => {
-    mine.onmessage = ({ data }) => {
-      if (data.id !== id) return;
-      if (data.progress) onProgress?.(data.progress);
-      else if (data.error) reject(new Error(data.error));
-      else resolve(data.result);
-    };
-    mine.onerror = e => { e.preventDefault(); closeText(); reject(new Error(e.message || '無法啟動')); };
-  });
-  mine.postMessage({ id, readings, pages: pages.map(p => ({ ...(p.image ?? p), text: p.text })) });
-  return done;
+export function readTextInWorker(pages, readings, { onProgress, signal } = {}) {
+  return pool.run({ readings, pages: pages.map(p => ({ ...(p.image ?? p), text: p.text })) }, { onProgress, signal });
 }
 
-/** Free the model's memory. */
+/** Free the models' memory, once nobody is reading text. */
 export function closeText() {
-  worker?.terminate();
-  worker = null;
+  pool.close();
 }

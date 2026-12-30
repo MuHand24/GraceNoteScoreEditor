@@ -5,7 +5,7 @@ import { moveItem } from './logic.js';
 
 /* ---------- messages ---------- */
 
-const TEXT = { auth: '登入已過期，請重新登入', forbidden: '這個帳號沒有權限', conflict: '別人剛剛改過了，請重新載入', network: '連不上網路，請稍後再試', quota: '空間或額度用完了', bad: '操作沒有完成' };
+const TEXT = { auth: '登入已過期，請重新登入', forbidden: '這個帳號沒有權限', conflict: '別人剛剛改過了，請重新載入', network: '連不上網路，請稍後再試', timeout: '等太久沒有回應，請再試一次', quota: '空間或額度用完了', bad: '操作沒有完成' };
 
 export function errorText(e) {
   if (typeof e === 'string') return e;
@@ -252,3 +252,39 @@ export function orderEditor(order, onChange) {
 }
 
 export const empty = (text, ...extra) => h('div', { class: 'empty' }, h('p', null, text), extra);
+
+/* ---------- fresh data under the user's hands ---------- */
+
+/**
+ * For redrawing after a background refresh: `run()` calls apply once nothing is in the way
+ * (an open menu or dialog, a focused select, or busy()). `stop()` when the page goes.
+ */
+export function whenCalm(el, apply, busy = () => false) {
+  let timer = null, stopped = false;
+  const blocked = () => busy() || !!document.querySelector('dialog[open], .menu') || !!el.querySelector('select:focus');
+  const attempt = () => {
+    if (stopped) return;
+    if (blocked()) timer = setTimeout(attempt, 300);
+    else apply();
+  };
+  return {
+    blocked,
+    run() { clearTimeout(timer); timer = setTimeout(attempt); },
+    stop() { stopped = true; clearTimeout(timer); },
+  };
+}
+
+/** Redraw without moving the page or losing the focused control. */
+export function keepPlace(el, draw) {
+  const controls = () => [...el.querySelectorAll('button, a, input, select, [tabindex]')];
+  const nameOf = c => `${c.tagName}|${c.getAttribute('aria-label') ?? c.textContent}`;
+  const active = el.contains(document.activeElement) ? document.activeElement : null;
+  const name = active && nameOf(active), index = active ? controls().indexOf(active) : -1;
+  const x = scrollX, y = scrollY;
+  draw();
+  if (active && !active.isConnected) {
+    const all = controls(), same = all.filter(c => nameOf(c) === name);
+    (same.includes(all[index]) ? all[index] : same[0])?.focus({ preventScroll: true });
+  }
+  scrollTo(x, y);
+}

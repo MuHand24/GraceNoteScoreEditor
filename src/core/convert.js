@@ -15,7 +15,7 @@ function parse(token) {
 }
 
 /** Octave of the tonic: between G3 and F#4 at first, afterwards the one nearest the previous tonic. */
-function tonicMidi(key, previous) {
+export function tonicMidi(key, previous) {
   const pc = ((KEYS[key] * 7) % 12 + 12) % 12;
   let v = 55 + (pc - 55 % 12 + 12) % 12;
   if (previous !== undefined) v = previous + ((pc - previous % 12 + 18) % 12) - 6;
@@ -117,8 +117,14 @@ export function fromReader(pages, meta = {}) {
 
 /** Move the whole song an octave if that puts clearly more of it on the staff. */
 function shiftIntoStaff(pitches) {
+  const shift = staffShift(pitches);
+  for (const p of pitches) p.oct += shift;
+}
+
+/** The octave (-1, 0 or 1) shiftIntoStaff moves these pitches by. */
+export function staffShift(pitches) {
   const off = shift => pitches.reduce((s, p) => { const v = midi(p) + 12 * shift; return s + Math.max(0, LOW - v, v - HIGH); }, 0) / pitches.length;
-  if (!pitches.length || off(0) <= .5) return;
+  if (!pitches.length || off(0) <= .5) return 0;
   const best = off(1) < off(-1) ? 1 : -1;
-  if (off(best) < off(0) / 2) for (const p of pitches) p.oct += best;
+  return off(best) < off(0) / 2 ? best : 0;
 }

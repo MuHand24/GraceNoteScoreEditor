@@ -1,6 +1,6 @@
 // 成員 (admin only).
 import { h, replace } from './dom.js';
-import { primary, field, select, busy, confirmDialog, toast, empty } from './widgets.js';
+import { primary, field, select, busy, confirmDialog, toast, empty, whenCalm, keepPlace } from './widgets.js';
 
 const ROLES = [['member', '敬拜團成員'], ['admin', '管理員']];
 const ABOUT = { member: '匯入、編輯樂譜、排歌單、AI 檢查和匯出。', admin: '敬拜團成員的所有功能，再加上管理成員名單。' };
@@ -10,10 +10,23 @@ export async function show(el, ctx) {
     replace(el, h('h1', null, '成員'), empty('單機模式沒有成員管理。設定好後端之後，這裡可以加入敬拜團成員。'));
     return;
   }
-  let people = await ctx.store.listMembers();
+  let ready = false;
+  const calm = whenCalm(el, refresh, () => !ready);
+  const off = ctx.store.onChange?.(names => { if (names.includes('members')) calm.run(); });
+  const stop = () => { calm.stop(); off?.(); };
+  let people;
+  try { people = await ctx.store.listMembers(); } catch (e) { stop(); throw e; }
   const list = h('section', { class: 'member-list' });
 
   const reload = async () => { people = await ctx.store.listMembers(); draw(); };
+  async function refresh() {
+    let next;
+    try { next = await ctx.store.listMembers(); } catch { return; }
+    if (calm.blocked()) return calm.run();
+    if (JSON.stringify(next) === JSON.stringify(people)) return;
+    people = next;
+    keepPlace(list, draw);
+  }
   const save = async (member, done) => {
     try { await ctx.store.saveMember(member); toast(done); await reload(); return true; }
     catch (e) { ctx.fail(e); draw(); return false; }
@@ -55,4 +68,6 @@ export async function show(el, ctx) {
   replace(el, h('h1', null, '成員'), h('p', { class: 'muted' }, '只有名單上的 Google 帳號可以進來。'),
     h('div', { class: 'member-columns' }, list, form));
   draw();
+  ready = true;
+  return { destroy: stop };
 }

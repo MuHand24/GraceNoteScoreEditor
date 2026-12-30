@@ -9,6 +9,7 @@ import { PAGE_PROMPT, cropPrompt } from './prompt.js';
 
 export const BATCH = 8, MAX_CROP_REQUESTS = 4;
 const MAX_PAGE_IMAGES = 12;
+const PAGE_TIMEOUT = 120_000, CROP_TIMEOUT = 60_000;
 
 /* ---------- parsing the answer ---------- */
 
@@ -264,28 +265,34 @@ function secondReading(answer, notation, score, pairs, answers) {
   return new Map([...where].map(([i, k]) => [i, converted[k]]));
 }
 
-const beatIssues = score => checkBeats(score).map(({ i, have, want }) =>
+/** The only issues there are without a second reader. */
+export const beatIssues = score => checkBeats(score).map(({ i, have, want }) =>
   ({ m: i, why: `拍數不符（${have} 拍，應為 ${want} 拍）`, program: score.measures[i].notes, ai: null }));
 
 const failureText = e => e?.code === 'quota'
   ? 'AI 的免費額度暫時用完了。已保留程式辨識的結果，只標出拍數不符的小節。'
-  : 'AI 檢查沒有完成。已保留程式辨識的結果，請自行核對。';
+  : e?.code === 'timeout'
+    ? 'AI 花的時間太久。已保留程式辨識的結果，請自行核對。'
+    : 'AI 檢查沒有完成。已保留程式辨識的結果，請自行核對。';
 
 /**
  * -> { score, issues:[{ m, why, program, ai }], message?, error? }
- * ask(images, prompt) -> text. `images` in the options ({ page, crop }) replaces the canvas work in tests.
+ * ask(images, prompt, { signal, timeout }) -> text; how many run at once is up to it.
+ * Aborting `signal` rejects. `images` in the options ({ page, crop }) replaces the canvas work in tests.
  */
-export async function runCheck(score, pages, ask, { onProgress, images = {} } = {}) {
+export async function runCheck(score, pages, ask, { onProgress, signal, images = {} } = {}) {
   const draw = { page: pageImage, crop: cropImage, ...images };
   const notation = score.source;
   if (!pages?.length || (notation !== 'jianpu' && notation !== 'staff')) return { score, issues: beatIssues(score) };
   const fallback = (message, error) => ({ score, issues: beatIssues(score), message, error });
 
+  signal?.throwIfAborted();
   onProgress?.({ stage: 'ai-read', done: 0, total: 1 });
   let answer;
   try {
-    answer = parseAnswer(await ask(pages.slice(0, MAX_PAGE_IMAGES).map(p => draw.page(p)), PAGE_PROMPT), notation);
+    answer = parseAnswer(await ask(pages.slice(0, MAX_PAGE_IMAGES).map(p => draw.page(p)), PAGE_PROMPT, { signal, timeout: PAGE_TIMEOUT }), notation);
   } catch (e) {
+    signal?.throwIfAborted();
     return fallback(failureText(e), e?.code ?? 'bad');
   }
   if (!answer) return fallback('AI 的回覆無法解讀。已保留程式辨識的結果。', 'bad');
@@ -309,17 +316,21 @@ export async function runCheck(score, pages, ask, { onProgress, images = {} } = 
   // second question: only the doubtful measures, enlarged, a few per request
   const askable = doubts.filter(d => score.measures[d.i].src && pages[score.measures[d.i].src.page]).slice(0, BATCH * MAX_CROP_REQUESTS);
   const answers = new Map(); // program index -> the notes string of the second answer
-  let message, error;
-  for (let start = 0; start < askable.length; start += BATCH) {
-    const batch = askable.slice(start, start + BATCH);
-    onProgress?.({ stage: 'ai-recheck', done: start, total: askable.length });
+  const batches = [];
+  for (let start = 0; start < askable.length; start += BATCH) batches.push(askable.slice(start, start + BATCH));
+  const failures = [];
+  let done = 0;
+  const progress = () => onProgress?.({ stage: 'ai-recheck', done, total: askable.length });
+  if (batches.length) progress();
+  // all at once; the answers that do arrive count, whatever happens to the others
+  await Promise.all(batches.map(async batch => {
     try {
       const crops = batch.map((d, k) => ({ label: k + 1, key: keyAt(score, d.i), time: timeAt(score, d.i) }));
       const pictures = batch.map((d, k) => {
         const src = score.measures[d.i].src;
         return draw.crop(pages[src.page], src, k + 1);
       });
-      const reply = parseJson(await ask(pictures, cropPrompt(notation, crops)));
+      const reply = parseJson(await ask(pictures, cropPrompt(notation, crops), { signal, timeout: CROP_TIMEOUT }));
       for (const item of Array.isArray(reply?.measures) ? reply.measures : []) {
         const d = batch[Number(item?.n) - 1];
         if (!d) continue;
@@ -327,11 +338,15 @@ export async function runCheck(score, pages, ask, { onProgress, images = {} } = 
         if (!bad) answers.set(d.i, notes);
       }
     } catch (e) {
-      message = failureText(e);
-      error = e?.code ?? 'bad';
-      break;
+      signal?.throwIfAborted();
+      failures.push(e);
     }
-  }
+    done += batch.length;
+    progress();
+  }));
+  signal?.throwIfAborted();
+  const failure = failures.find(e => e?.code === 'quota') ?? failures[0];
+  const message = failure && failureText(failure), error = failure && (failure.code ?? 'bad');
   const second = secondReading(answer, notation, score, pairs, answers);
   const shift2 = notation === 'jianpu' ? octaveShift(score.measures, ai, pairs) : 0;
 

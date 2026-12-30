@@ -94,7 +94,7 @@ test('remote: request shape, MusicXML sent, session kept and dropped', async () 
   assert.equal((await again.restore()).email, OWNER);
 
   backend.properties.set('HMAC_SECRET', 'rotated');
-  await rejects(store.listSongs(), 'auth');
+  await rejects(store.listSongs({ fresh: true }), 'auth');
   assert.equal(store.user, null);
   assert.equal(storage.getItem('gnse.session'), null);
   assert.equal(await again.restore(), null);
@@ -110,4 +110,31 @@ test('remote: members, AI and network errors', async () => {
   const offline = createStore({ apiUrl: 'https://script.example.com/exec', clientId: CLIENT_ID },
     { fetch: async () => { throw new TypeError('offline'); }, storage: memoryStorage() });
   await rejects(offline.signIn('a.b.c'), 'network');
+});
+
+const hanging = () => {
+  const storage = memoryStorage();
+  storage.setItem('gnse.session', 's');
+  // like fetch: it settles only when its signal aborts, also while the body is read
+  const until = signal => new Promise((_, no) => signal.addEventListener('abort', () => no(signal.reason), { once: true }));
+  const make = fetch => createStore({ apiUrl: 'https://script.example.com/exec', clientId: CLIENT_ID }, { fetch, storage });
+  return {
+    headers: make((url, { signal }) => until(signal)),
+    body: make(async (url, { signal }) => ({ ok: true, json: () => until(signal) })),
+  };
+};
+
+test('remote: a request that takes too long ends with timeout, also while the body is read', async () => {
+  const { headers, body } = hanging();
+  await rejects(headers.ask([], 'p', { timeout: 5 }), 'timeout');
+  await rejects(body.ask([], 'p', { timeout: 5 }), 'timeout');
+});
+
+test('remote: the caller\'s abort is told apart from a network error', async () => {
+  const { headers } = hanging();
+  const stop = new AbortController();
+  const asked = headers.ask([], 'p', { signal: stop.signal });
+  stop.abort();
+  await assert.rejects(asked, e => e.name === 'AbortError' && !(e instanceof StoreError));
+  await assert.rejects(headers.ask([], 'p', { signal: stop.signal }), { name: 'AbortError' });
 });

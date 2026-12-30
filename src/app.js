@@ -34,8 +34,10 @@ const ctx = {
     if (e?.code === 'auth') { showLogin(errorText(e)); return; }
     toast(what ? `${what}：${errorText(e)}` : errorText(e), 'error');
   },
-  signedIn() { shell(); route(); },
+  signedIn() { shell(); route(); store.warm?.(); },
 };
+// not over unsaved edits: they stay on screen to be downloaded, and saving leads to the login page
+store.onExpired?.(e => { if (main && !current?.dirty?.()) showLogin(errorText(e)); });
 
 const allowed = name => {
   const r = ROUTES[name];
@@ -97,8 +99,10 @@ async function route() {
     if (a.dataset.route === name) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   }
-  const holder = h('div', { class: 'page' }, h('p', { class: 'busy', role: 'status' }, '載入中…'));
+  // a page whose data is cached is complete before the next paint: only a slow one says it is loading
+  const holder = h('div', { class: 'page' });
   replace(main, holder);
+  const slow = setTimeout(() => { if (!holder.firstChild) holder.append(h('p', { class: 'busy', role: 'status' }, '載入中…')); }, 150);
   document.title = `${ROUTES[name].label} · Grace Note`;
   window.scrollTo(0, 0);
   try {
@@ -110,6 +114,8 @@ async function route() {
     replace(holder, h('div', { class: 'panel error-panel' }, h('p', null, errorText(e)),
       h('button', { type: 'button', class: 'btn', onclick: () => route() }, '再試一次')));
     ctx.fail(e);
+  } finally {
+    clearTimeout(slow);
   }
 }
 

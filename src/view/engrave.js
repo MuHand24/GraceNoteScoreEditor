@@ -17,6 +17,7 @@ const DUR = { w: 'w', h: 'h', q: 'q', e: '8', s: '16', t: '32' };
 const WRITTEN = { w: 4, h: 2, q: 1, e: .5, s: .25, t: .125 };
 const ACC = { '-2': 'bb', '-1': 'b', 0: 'n', 1: '#', 2: '##' };
 const EPS = 1e-6;
+export const CHORD_STYLE = CHORD, TAG_STYLE = TAG;
 
 let measurer;
 export function textWidth(text, { size, weight = 400, font = TEXT_FONT }) {
@@ -51,9 +52,36 @@ const diatonic = p => p.oct * 7 + STEPS.indexOf(p.step);
 const headY = d => (38 - d) * 5; // relative to the top staff line (F5)
 const validPitch = p => p && STEPS.includes(p.step) && Number.isFinite(p.oct);
 
-function beatUnit(time) {
+export function beatUnit(time) {
   const [n, d] = String(time).split('/').map(Number);
   return d === 8 && n % 3 === 0 ? 1.5 : 1;
+}
+
+// Triplet groups of a measure's items ({note, d, dots}).
+export function tupletGroups(notes) {
+  const tuplets = [];
+  let tup = [], sum = 0;
+  for (const it of notes) {
+    if (it.note.tuplet !== 3) { if (tup.length) tuplets.push(tup); tup = []; sum = 0; continue; }
+    tup.push(it);
+    sum += WRITTEN[it.d] * (2 - 1 / 2 ** it.dots);
+    if ([.375, .75, 1.5, 3, 6].some(v => Math.abs(sum - v) < EPS)) { tuplets.push(tup); tup = []; sum = 0; }
+  }
+  if (tup.length) tuplets.push(tup);
+  return tuplets;
+}
+
+// What a measure carries whatever the notation.
+export function measureInfo(score, i) {
+  const measure = score.measures[i], key = keyAt(score, i), time = timeAt(score, i);
+  const prevKey = i ? keyAt(score, i - 1) : key;
+  return {
+    i, measure, key, time,
+    tag: measure.section || null,
+    tagW: measure.section ? textWidth(measure.section, TAG) + 12 : 0,
+    keyChange: prevKey !== key ? prevKey : null,
+    timeChange: i === 0 || timeAt(score, i - 1) !== time,
+  };
 }
 
 // Everything about a measure that does not depend on where it lands on the page.
@@ -104,15 +132,7 @@ function prepare(score) {
       g.forEach(it => { it.up = up; it.beamed = true; });
     }
 
-    const tuplets = [];
-    let tup = [], sum = 0;
-    for (const it of notes) {
-      if (it.note.tuplet !== 3) { if (tup.length) tuplets.push(tup); tup = []; sum = 0; continue; }
-      tup.push(it);
-      sum += WRITTEN[it.d] * (2 - 1 / 2 ** it.dots);
-      if ([.375, .75, 1.5, 3, 6].some(v => Math.abs(sum - v) < EPS)) { tuplets.push(tup); tup = []; sum = 0; }
-    }
-    if (tup.length) tuplets.push(tup);
+    const tuplets = tupletGroups(notes);
 
     // Columns: every note onset, plus chord positions where no note starts.
     const chords = [...(measure.chords || [])].filter(c => c.text).sort((a, b) => a.at - b.at);
@@ -138,14 +158,7 @@ function prepare(score) {
       c.lyrics = (it?.note.lyrics || []).map(t => t ? textWidth(t, LYRIC) : 0);
     });
 
-    const prevKey = i ? keyAt(score, i - 1) : key;
-    prepared.push({
-      i, measure, key, time, notes, beams, tuplets, columns,
-      tag: measure.section || null,
-      tagW: measure.section ? textWidth(measure.section, TAG) + 12 : 0,
-      keyChange: prevKey !== key ? prevKey : null,
-      timeChange: i === 0 || timeAt(score, i - 1) !== time,
-    });
+    prepared.push({ ...measureInfo(score, i), notes, beams, tuplets, columns });
   });
   return prepared;
 }
@@ -168,7 +181,7 @@ function headWidth(VF, pm, first) {
 }
 
 // Positions for one line with stretch factor f. Lyrics and chords push columns apart as needed.
-function place(line, f) {
+export function place(line, f) {
   let x = 0;
   const bars = [0], xs = [];
   const lastLyric = [];
@@ -207,8 +220,9 @@ function place(line, f) {
 
 const toLine = (VF, pms) => pms.map((pm, k) => ({ pm, head: headWidth(VF, pm, k === 0) }));
 
-function breakLines(VF, pms, width, perLine) {
-  const fits = (list, f) => place(toLine(VF, list), f).width <= width;
+// `lineOf(measures)` gives the line items ({pm, head}); `keep` is how tight a printed line may be squeezed.
+export function breakLines(pms, width, perLine, lineOf, keep = .4) {
+  const fits = (list, f) => place(lineOf(list), f).width <= width;
   const segments = [];
   for (const pm of pms) {
     if (!segments.length || (pm.measure.newSystem && !perLine)) segments.push([]);
@@ -216,7 +230,7 @@ function breakLines(VF, pms, width, perLine) {
   }
   const lines = [];
   for (const seg of segments) {
-    if (!perLine && seg.length <= 6 && fits(seg, .4)) { lines.push(seg); continue; }
+    if (!perLine && seg.length <= 6 && fits(seg, keep)) { lines.push(seg); continue; }
     const greedy = cap => {
       const out = [];
       let cur = [];
@@ -247,7 +261,7 @@ function breakLines(VF, pms, width, perLine) {
   return lines;
 }
 
-function justify(line, width, isLast) {
+export function justify(line, width, isLast) {
   const natural = place(line, 1).width;
   if (natural < width * (isLast ? .72 : .4)) {
     const p = place(line, isLast ? 1 : 1.5);
@@ -298,7 +312,7 @@ function measureHeights(line, spans, curved, verses) {
 export function engrave(score, { width, measuresPerLine } = {}) {
   const VF = globalThis.Vex.Flow;
   const pms = prepare(score);
-  const lines = breakLines(VF, pms, width, measuresPerLine).map(list => toLine(VF, list));
+  const lines = breakLines(pms, width, measuresPerLine, list => toLine(VF, list)).map(list => toLine(VF, list));
   const spans = endingSpans(score.measures);
   const curves = findCurves(pms);
   // Curves go opposite the stem of their first note: these ends arch upwards.
@@ -318,7 +332,7 @@ export function engrave(score, { width, measuresPerLine } = {}) {
 }
 
 // Ties and slurs as pairs of note ids [m, n].
-function findCurves(pms) {
+export function findCurves(pms) {
   const all = pms.flatMap(pm => pm.notes);
   const curves = [];
   let slur = null;
@@ -424,7 +438,7 @@ function position(VF, note, stave, x) {
   tick.setX(x - note.getAbsoluteX());
 }
 
-function drawEndings(group, line, placed, spans, y) {
+export function drawEndings(group, line, placed, spans, y) {
   for (const s of spans) {
     const inside = line.map(({ pm }, j) => ({ i: pm.i, j })).filter(o => o.i >= s.from && o.i <= s.to);
     if (!inside.length) continue;

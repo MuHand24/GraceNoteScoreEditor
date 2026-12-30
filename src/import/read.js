@@ -29,11 +29,14 @@ export function readImages(images, { kind = 'auto', onProgress } = {}) {
 }
 
 /** pages: from loadFile (or bare gray images). -> { score, notation, readings } */
-export function readPages(pages, { kind = 'auto', onProgress } = {}) {
+export function readPages(pages, { kind = 'auto', onProgress, signal } = {}) {
   const images = pages.map(p => p.image ?? p);
   return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
     const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
-    const finish = (fn, value) => { worker.terminate(); fn(value); };
+    const abort = () => finish(reject, signal.reason);
+    const finish = (fn, value) => { signal?.removeEventListener('abort', abort); worker.terminate(); fn(value); };
+    signal?.addEventListener('abort', abort, { once: true });
     worker.onmessage = ({ data }) => {
       if (data.progress) onProgress?.(data.progress);
       else if (data.error) finish(reject, new Error(data.error));

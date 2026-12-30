@@ -1,6 +1,6 @@
 // 歌單: one tab per Sunday; key and 歌序 here belong to that week only.
 import { h, replace } from './dom.js';
-import { button, primary, iconButton, moreButton, openMenu, attachMenu, dialog, confirmDialog, promptDialog, actions, field, select, orderLine, orderEditor, empty, toast, busy } from './widgets.js';
+import { button, primary, iconButton, moreButton, openMenu, attachMenu, dialog, confirmDialog, promptDialog, actions, field, select, orderLine, orderEditor, empty, toast, busy, whenCalm, keepPlace } from './widgets.js';
 import { dateLabel, isoDate, sundayFor, currentWeek, freeSunday, moveItem, filterSongs } from './logic.js';
 import { weekItem, downloadSong, renameSong, deleteSong } from './songs.js';
 import { KEY_CHOICES } from '../core/pitch.js';
@@ -8,7 +8,15 @@ import { KEY_CHOICES } from '../core/pitch.js';
 let chosen = null;
 
 export async function show(el, ctx, { query }) {
-  let [weeks, songs] = await Promise.all([ctx.store.listWeeks(), ctx.store.listSongs()]);
+  // nothing from a background refresh is taken up while a change of ours is on its way
+  let ready = false, pending = 0, edits = 0;
+  const calm = whenCalm(el, refresh, () => !ready || pending > 0);
+  const off = ctx.store.onChange?.(names => { if (names.includes('weeks') || names.includes('songs')) calm.run(); });
+  const stop = () => { calm.stop(); off?.(); };
+  let weeks, songs;
+  try {
+    [weeks, songs] = await Promise.all([ctx.store.listWeeks(), ctx.store.listSongs()]);
+  } catch (e) { stop(); throw e; }
   const today = isoDate(new Date());
   if (query.get('date')) chosen = query.get('date');
   let saving = Promise.resolve();
@@ -17,10 +25,33 @@ export async function show(el, ctx, { query }) {
   const week = () => weeks.find(w => w.date === chosen);
   const pickDefault = () => { if (!week()) chosen = currentWeek(weeks.map(w => w.date), today); };
 
-  async function reload() {
-    try { [weeks, songs] = await Promise.all([ctx.store.listWeeks(), ctx.store.listSongs()]); } catch (e) { ctx.fail(e); }
+  // from the server after an error; our own successful writes are in the cache already
+  async function reload({ fresh = true } = {}) {
+    try { [weeks, songs] = await Promise.all([ctx.store.listWeeks({ fresh }), ctx.store.listSongs({ fresh })]); } catch (e) { ctx.fail(e); }
     pickDefault();
     draw();
+  }
+
+  async function refresh() {
+    const before = edits;
+    let next;
+    try { next = await Promise.all([ctx.store.listWeeks(), ctx.store.listSongs()]); } catch { return; }
+    if (before !== edits || calm.blocked()) return calm.run();
+    if (JSON.stringify(next) === JSON.stringify([weeks, songs])) return;
+    [weeks, songs] = next;
+    pickDefault();
+    const tabs = el.querySelector('.week-tabs')?.scrollLeft;
+    keepPlace(el, () => {
+      draw();
+      if (tabs !== undefined) el.querySelector('.week-tabs').scrollLeft = tabs;
+    });
+  }
+
+  /** A change of the weeks: a refresh waits until it is through. */
+  async function writing(work) {
+    pending++;
+    edits++;
+    try { return await work(); } finally { pending--; }
   }
 
   // Changes show at once and are saved one after another, so revisions stay in step.
@@ -28,6 +59,9 @@ export async function show(el, ctx, { query }) {
     const w = weeks.find(x => x.date === date);
     w.items = fn(w.items);
     draw();
+    // counted from now, not from when its turn comes
+    pending++;
+    edits++;
     saving = saving.then(async () => {
       const latest = weeks.find(x => x.date === date);
       if (!latest) return;
@@ -38,7 +72,7 @@ export async function show(el, ctx, { query }) {
         ctx.fail(e, '歌單沒有存到');
         await reload();
       }
-    });
+    }).finally(() => { pending--; });
   }
   const patch = (date, i, values) => change(date, items => items.map((x, k) => k === i ? { ...x, ...values } : x));
 
@@ -48,21 +82,25 @@ export async function show(el, ctx, { query }) {
     const date = sundayFor(value);
     chosen = date;
     if (week()) { draw(); return toast('這週已經有了'); }
-    try {
-      weeks.push(await ctx.store.saveWeek({ date, items: [], rev: 0 }));
-      draw();
-    } catch (e) { ctx.fail(e, '新增失敗'); await reload(); }
+    await writing(async () => {
+      try {
+        weeks.push(await ctx.store.saveWeek({ date, items: [], rev: 0 }));
+        draw();
+      } catch (e) { ctx.fail(e, '新增失敗'); await reload(); }
+    });
   }
 
   async function removeWeek() {
     const w = week();
     if (!await confirmDialog('刪除這一週？', `${dateLabel(w.date)}的歌單會刪除，總庫的歌不受影響。`, { ok: '刪除', danger: true })) return;
-    try {
-      await saving;
-      await ctx.store.deleteWeek(w.date);
-      chosen = null;
-      await reload();
-    } catch (e) { ctx.fail(e, '刪除失敗'); }
+    await saving;
+    await writing(async () => {
+      try {
+        await ctx.store.deleteWeek(w.date);
+        chosen = null;
+        await reload();
+      } catch (e) { ctx.fail(e, '刪除失敗'); }
+    });
   }
 
   async function addSongs() {
@@ -112,9 +150,10 @@ export async function show(el, ctx, { query }) {
       master && { label: '改歌序', run: () => editOrder(i) },
       master && { label: '重新命名', run: async () => {
         if (!await renameSong(ctx, item.songId, master.title)) return;
-        await reload();
+        await reload({ fresh: false });
         const title = songs.find(s => s.id === item.songId)?.title;
-        if (title && week()) patch(date, i, { title });
+        const k = weeks.find(w => w.date === date)?.items.findIndex(x => x.songId === item.songId) ?? -1;
+        if (title && k >= 0) patch(date, k, { title });
       } },
       master && { label: '下載 MusicXML（本週的調）', run: () => downloadSong(ctx, item.songId, item) },
       { label: '往前移', disabled: i === 0, run: () => change(date, x => moveItem(x, i, i - 1)) },
@@ -125,7 +164,7 @@ export async function show(el, ctx, { query }) {
         if (!await deleteSong(ctx, item.songId, master.title)) return;
         change(date, x => x.filter(y => y.songId !== item.songId));
         await saving;
-        await reload();
+        await reload({ fresh: false });
       } },
     ];
   }
@@ -178,4 +217,6 @@ export async function show(el, ctx, { query }) {
 
   pickDefault();
   draw();
+  ready = true;
+  return { destroy: stop };
 }

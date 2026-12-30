@@ -57,7 +57,8 @@ export async function addToWeek(ctx, id, title) {
   });
   if (!date) return;
   try {
-    const week = weeks.find(w => w.date === date) ?? { date, items: [], rev: 0 };
+    // saved on top of what the server holds now
+    const week = (await ctx.store.listWeeks({ fresh: true })).find(w => w.date === date) ?? { date, items: [], rev: 0 };
     if (week.items.some(i => i.songId === id)) return toast('這週已經有這首歌');
     await ctx.store.saveWeek({ ...week, items: [...week.items, await weekItem(ctx, id)] });
     toast(`已加入 ${dateLabel(date)}`);

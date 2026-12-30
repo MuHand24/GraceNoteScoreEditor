@@ -12,7 +12,10 @@ export const HEIGHT = 48; // rows of the model input
 
 /** Has the model been downloaded before? (browser) */
 export async function isStored() {
-  try { return !!await (await caches.open(CACHE)).match(FILES.model); } catch { return false; }
+  try {
+    const cache = await caches.open(CACHE);
+    return (await Promise.all(Object.values(FILES).map(f => cache.match(f)))).every(Boolean);
+  } catch { return false; }
 }
 
 async function fetchStored(file, onBytes) {

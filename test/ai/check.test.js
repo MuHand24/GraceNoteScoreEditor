@@ -172,3 +172,42 @@ test('English title, names and copyright fill only empty fields; an old answer w
   const old = (await check(read(), asker(answer(TUNE, { credits: '詞曲：王測試' })).ask)).score;
   assert.deepEqual([old.lyricist, old.composer, old.credits], ['王測試', '王測試', '詞曲：王測試']);
 });
+
+const boxed = () => read(Array.from({ length: BATCH * 2 }, () => '1/w'));
+const allWrong = answer(Array.from({ length: BATCH * 2 }, () => '2/w'));
+
+test('the crop questions go out together, and one failing keeps the answers of the others', async () => {
+  const waiting = [], timeouts = [], seen = [];
+  const ask = (pictures, prompt, { timeout }) => {
+    timeouts.push(timeout);
+    if (timeouts.length === 1) return Promise.resolve(allWrong);
+    return new Promise((ok, no) => waiting.push({ ok, no }));
+  };
+  const done = runCheck(boxed(), pages, ask, { images, onProgress: p => { if (p.stage === 'ai-recheck') seen.push(p.done); } });
+  await new Promise(r => setImmediate(r));
+  assert.equal(waiting.length, 2); // neither waits for the other
+  assert.deepEqual(timeouts, [120_000, 60_000, 60_000]);
+  waiting[1].ok(JSON.stringify({ measures: Array.from({ length: BATCH }, (_, k) => ({ n: k + 1, notes: '1/w' })) }));
+  waiting[0].no(Object.assign(new Error('slow'), { code: 'timeout' }));
+  const out = await done;
+  assert.equal(out.error, 'timeout');
+  assert.match(out.message, /時間太久.*保留程式辨識的結果/);
+  assert.equal(out.issues.length, BATCH); // the second batch settled its measures
+  assert.deepEqual(seen, [0, BATCH, BATCH * 2]);
+});
+
+test('a timeout of the page question keeps the program\'s reading; an abort rejects', async () => {
+  const slow = await runCheck(read(), pages, async () => { throw Object.assign(new Error('slow'), { code: 'timeout' }); }, { images });
+  assert.equal(slow.error, 'timeout');
+  assert.match(slow.message, /時間太久/);
+  for (const at of [1, 2]) {
+    const stop = new AbortController();
+    let calls = 0;
+    const ask = async () => {
+      if (++calls < at) return allWrong;
+      stop.abort();
+      throw stop.signal.reason;
+    };
+    await assert.rejects(runCheck(boxed(), pages, ask, { images, signal: stop.signal }), { name: 'AbortError' });
+  }
+});

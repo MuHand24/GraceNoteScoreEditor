@@ -1,13 +1,17 @@
 // Printable A4 pages (595 x 842 pt) as self-contained SVG.
 import { engrave, el, addText, swipe, textWidth, SVGNS, TEXT_FONT, LATIN_FONT } from './engrave.js';
+import { engraveJianpu } from './jianpu.js';
 import { sectionRanges } from './playback.js';
 import { colorOf } from '../core/sections.js';
 import { parseCredits, upgradeScore } from '../core/credits.js';
 
 export const PAGE = { w: 595, h: 842 };
 const MARGIN = 34;
-const SCALE = .56;          // VexFlow units -> points: staff height about 8 mm
-const GAP = 7;              // between systems, points
+// Engraving units -> points (staff height about 8 mm, jianpu digits about 4.4 mm high). The first
+// is the normal size; a smaller one is only used when it saves a page.
+const SCALES = { staff: [.56], jianpu: [.56, .52] };
+// Between systems, points: the usual gap, then tighter ones used only when they save a page.
+const GAPS = { staff: [7, 5, 3], jianpu: [13, 10, 7, 5] };
 const ORDER = { size: 12.5, weight: 700, font: LATIN_FONT };
 const TITLE_EN = { size: 13, weight: 700, font: `Arial,${TEXT_FONT}` };
 const SMALL = { size: 9.5 };
@@ -118,9 +122,9 @@ function footer(svg, lines, dateLabel) {
   if (dateLabel) addText(svg, PAGE.w - MARGIN, BASE, dateLabel, { size: 9 }, { 'text-anchor': 'end' });
 }
 
-function header(svg, score, { order, pageText, first }) {
+function header(svg, score, { order, pageText, first, jianpu }) {
   const right = PAGE.w - MARGIN, width = right - MARGIN;
-  const info = [`Key ${score.key}`];
+  const info = [jianpu ? `1=${score.key}` : `Key ${score.key}`];
   if (score.originalKey && score.originalKey !== score.key) info.push(`原調 ${score.originalKey}`);
   if (score.tempo) info.push(`♩= ${score.tempo}`);
   const infoStyle = { size: 11, weight: 700, font: `Arial,${TEXT_FONT}` };
@@ -142,35 +146,41 @@ function header(svg, score, { order, pageText, first }) {
   return y + 10;
 }
 
-export function renderSheet(score, { order, dateLabel, pageLabel, originalKey } = {}) {
+/** notation: 'staff' (五線譜) or 'jianpu' (簡譜). */
+export function renderSheet(score, { order, dateLabel, pageLabel, originalKey, notation = 'staff' } = {}) {
+  const jianpu = notation === 'jianpu';
   const VF = globalThis.Vex.Flow;
   const line = order?.length ? order : defaultOrder(score);
   const known = upgradeScore(score);
   const info = originalKey ? { ...known, originalKey } : known;
   const width = PAGE.w - MARGIN * 2;
-  const systems = engrave(score, { width: width / SCALE });
   const legal = copyrightLines(info);
   const bottom = BASE - LEADING * legal.length - 9; // above the footer
 
   // Paginate with a scratch page to learn the header height.
-  const top = first => header(newPage(), info, { order: line, first, pageText: '9/9' });
-  const paginate = gap => {
+  const top = first => header(newPage(), info, { order: line, first, pageText: '9/9', jianpu });
+  const paginate = (systems, scale, gap) => {
     const pages = [[]];
     let y = top(true);
     for (const system of systems) {
-      const h = system.height * SCALE;
+      const h = system.height * scale;
       if (pages.at(-1).length && y + h > bottom) { pages.push([]); y = top(false); }
       pages.at(-1).push(system);
       y += h + gap;
     }
     return pages;
   };
-  // Lines move a little closer only when that saves a page.
-  let gap = GAP, pages = paginate(gap);
-  for (const tighter of [5, 3]) {
-    const fewer = paginate(tighter);
-    if (fewer.length < pages.length) { gap = tighter; pages = fewer; }
+  // Lines move a little closer, then get smaller, only when that saves a page.
+  const kind = jianpu ? 'jianpu' : 'staff';
+  let best;
+  for (const scale of SCALES[kind]) {
+    const systems = (jianpu ? engraveJianpu : engrave)(score, { width: width / scale });
+    for (const gap of GAPS[kind]) {
+      const pages = paginate(systems, scale, gap);
+      if (!best || pages.length < best.pages.length) best = { pages, scale, gap };
+    }
   }
+  const { pages, scale, gap } = best;
 
   return pages.map((list, i) => {
     const holder = document.createElement('div');
@@ -182,12 +192,12 @@ export function renderSheet(score, { order, dateLabel, pageLabel, originalKey } 
     svg.setAttribute('viewBox', `0 0 ${PAGE.w} ${PAGE.h}`);
     el(svg, 'rect', { x: 0, y: 0, width: PAGE.w, height: PAGE.h, fill: '#fff', stroke: 'none' });
     const pageText = pages.length > 1 ? (pageLabel ? pageLabel(i + 1, pages.length) : `${i + 1}/${pages.length}`) : '';
-    let cy = header(svg, info, { order: line, first: i === 0, pageText });
+    let cy = header(svg, info, { order: line, first: i === 0, pageText, jianpu });
     const body = ctx.openGroup();
-    body.setAttribute('transform', `scale(${SCALE})`);
+    body.setAttribute('transform', `scale(${scale})`);
     for (const system of list) {
-      system.draw(ctx, MARGIN / SCALE, cy / SCALE);
-      cy += system.height * SCALE + gap;
+      system.draw(ctx, MARGIN / scale, cy / scale);
+      cy += system.height * scale + gap;
     }
     ctx.closeGroup();
     footer(svg, legal, dateLabel);
