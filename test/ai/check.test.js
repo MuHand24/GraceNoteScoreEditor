@@ -163,3 +163,12 @@ test('failure and quota leave a usable score with beat issues only', async () =>
 test('crop rectangle stays on the page', () => {
   assert.deepEqual(cropRect({ x0: 0, y0: 0, x1: 100, y1: 40 }, 105, 200), { x: 0, y: 0, w: 105, h: 50 });
 });
+
+test('English title, names and copyright fill only empty fields; an old answer with credits is split', async () => {
+  const extra = { title_en: 'A Made-up Song', lyricist: '王測試', composer: '李範例', translator: null, copyright: 'Copyright 2012 Example Music. CCLI #0000000' };
+  const filled = (await check({ ...read(), composer: 'typed' }, asker(answer(TUNE, extra)).ask)).score;
+  assert.deepEqual([filled.titleEn, filled.lyricist, filled.composer, filled.translator, filled.copyright],
+    ['A Made-up Song', '王測試', 'typed', '', 'Copyright 2012 Example Music. CCLI #0000000']);
+  const old = (await check(read(), asker(answer(TUNE, { credits: '詞曲：王測試' })).ask)).score;
+  assert.deepEqual([old.lyricist, old.composer, old.credits], ['王測試', '王測試', '詞曲：王測試']);
+});

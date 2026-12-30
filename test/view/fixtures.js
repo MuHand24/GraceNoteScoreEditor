@@ -91,3 +91,18 @@ export const stress = {
     ...Array.from({ length: 48 }, (_, i) => m('q:F#4 e:G#4 e:A#4 q.:B4 e:C#5', { section: i % 8 ? null : ['V2', 'C2', 'B', 'O'][(i / 8) % 4], chords: c([0, 'F#'], [2, 'B/D#']) }, 2)),
   ],
 };
+
+// Made-up header and footer texts.
+export const credited = {
+  ...song, title: '恩典之歌測試', titleEn: 'A Made-up Test Song', subtitle: '（測試經文 1:1）', lyricist: '王測試', composer: '李範例',
+  translator: 'Cy Demo', copyright: 'Copyright 2012 Example Music / BMI. CCLI #0000000', credits: '',
+};
+export const partly = { ...compound, lyricist: '王測試', composer: '王測試', credits: '詞曲：王測試  編曲：陳假名' };
+export const longNames = {
+  ...credited, title: '一個非常非常長的標題用來確認不會超出頁面邊界的測試旋律名稱',
+  titleEn: 'A Very Long Made-up English Title That Goes On And On To Check That Nothing Leaves The Page Or Collides With Anything Else',
+  lyricist: 'Alexandra Example-Sampleson, Bartholomew Placeholder, 王測試, 李範例', composer: 'Christopher Demonstration and the Imaginary Worship Collective of Nowhere',
+  translator: 'Dorothea Fictional-Translator & Evangeline Notarealperson', credits: 'Arranged by Fictional Arranger',
+  copyright: 'Copyright 2012 Example Music Publishing (Admin. by Imaginary Rights Management) / BMI, Another Invented Company Ltd. All rights reserved. Used by permission. International copyright secured. CCLI Song #0000000',
+  measures: [...stress.measures],
+};

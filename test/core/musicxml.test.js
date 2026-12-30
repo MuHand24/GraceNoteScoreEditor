@@ -60,3 +60,22 @@ test('broken input is refused', () => {
   assert.throws(() => fromMusicXML('<score-partwise><part>'));
   assert.throws(() => fromMusicXML('<html></html>'));
 });
+
+test('title, names and copyright survive writing and reading', () => {
+  const full = {
+    ...sample, titleEn: 'A Made-up Song', lyricist: '王測試', composer: 'Bo & <Example>', translator: 'Cy Demo',
+    copyright: 'Copyright 2012 Example Music / BMI. CCLI #0000000', credits: '詞：王測試  編曲：陳假名',
+  };
+  assert.deepEqual(strip(fromMusicXML(toMusicXML(full))), strip(full));
+  const emptied = { ...full, lyricist: '', composer: '' };
+  assert.deepEqual(strip(fromMusicXML(toMusicXML(emptied))), strip(emptied));
+});
+
+test('creators and rights from other programs', () => {
+  const read = identification => fromMusicXML(`<score-partwise><identification>${identification}</identification>
+    <part-list/><part id="P1"><measure number="1"/></part></score-partwise>`);
+  const s = read('<creator type="poet">Ann Sample</creator><creator type="composer">Bo Example</creator><creator type="arranger">Cy Demo</creator><rights>Copyright 2000 Example</rights>');
+  assert.deepEqual([s.lyricist, s.composer, s.credits, s.copyright], ['Ann Sample', 'Bo Example', 'Cy Demo', 'Copyright 2000 Example']);
+  const old = read('<creator type="composer">詞：王測試 曲：李範例</creator>');
+  assert.deepEqual([old.lyricist, old.composer, old.credits], ['王測試', '李範例', '詞：王測試 曲：李範例']);
+});

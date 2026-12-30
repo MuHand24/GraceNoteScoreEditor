@@ -115,7 +115,7 @@ export async function show(el, ctx, { query }) {
         chosen.push({ score: inWeek(score, r), order: r.order ?? orderOf(score), originalKey: score.originalKey ?? score.key });
       }
       const cover = overview ? { title: week ? `${dateLabel(week.date)}主日歌單` : '歌單' } : null;
-      const svgs = cover ? renderOverview({ title: cover.title, items: chosen.map(s => ({ title: s.score.title, key: s.score.key, originalKey: s.originalKey, order: s.order })) }) : [];
+      const svgs = cover ? renderOverview({ title: cover.title, items: chosen.map(s => ({ title: s.score.title, titleEn: s.score.titleEn, key: s.score.key, originalKey: s.originalKey, order: s.order })) }) : [];
       for (const { score, ...options } of chosen) svgs.push(...renderSheet(score, options));
       const name = `${safeName(week ? `${week.date} 主日歌譜` : chosen.length === 1 ? chosen[0].score.title : '歌譜')}.pdf`;
       return { songs: chosen, svgs, overview: cover, name };

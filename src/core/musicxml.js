@@ -2,6 +2,7 @@
 import { KEYS, keyAlter, keyOfFifths, midi } from './pitch.js';
 import { newId, newMeasure, newNote, noteBeats, measureBeats, fillRests, DURATIONS } from './score.js';
 import { fromPrinted } from './sections.js';
+import { parseCredits, splitCredits } from './credits.js';
 import { escapeXml, parseXml, child, all, textAt } from './xml.js';
 import { harmonyXml, harmonyText } from './chords.js';
 
@@ -142,17 +143,22 @@ export function toMusicXML(score) {
     + '<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">\n'
     + '<score-partwise version="4.0">'
     + `<work><work-title>${title}</work-title></work>`
-    + '<identification>' + (score.credits ? `<creator type="composer">${escapeXml(score.credits)}</creator>` : '')
+    + '<identification>'
+    + ['lyricist', 'composer', 'translator'].map(type => score[type] ? `<creator type="${type}">${escapeXml(score[type])}</creator>` : '').join('')
+    + (score.copyright ? `<rights>${escapeXml(score.copyright)}</rights>` : '')
     + '<encoding><software>GraceNoteScoreEditor</software><supports element="print" attribute="new-system" type="yes" value="yes"/></encoding>'
     + `<miscellaneous><miscellaneous-field name="gn-id">${escapeXml(score.id ?? '')}</miscellaneous-field>`
     + `<miscellaneous-field name="gn-source">${escapeXml(score.source ?? '')}</miscellaneous-field>`
+    + [['gn-title-en', score.titleEn], ['gn-credits', score.credits]]
+      .map(([name, value]) => value ? `<miscellaneous-field name="${name}">${escapeXml(value)}</miscellaneous-field>` : '').join('')
     + (score.originalKey ? `<miscellaneous-field name="gn-original-key">${escapeXml(score.originalKey)}</miscellaneous-field>` : '')
     + '</miscellaneous></identification>'
     // A4 page in tenths, so that the credits land where they belong
     + '<defaults><scaling><millimeters>7</millimeters><tenths>40</tenths></scaling><page-layout><page-height>1697</page-height><page-width>1200</page-width></page-layout></defaults>'
     + credit('title', score.title, 600, 1620, 22, 'center')
     + credit('subtitle', score.subtitle, 600, 1560, 12, 'center')
-    + credit('composer', score.credits, 1130, 1520, 10, 'right')
+    + credit('composer', [score.lyricist && `詞：${score.lyricist}`, score.composer && `曲：${score.composer}`, score.credits].filter(Boolean).join('\n'), 1130, 1520, 10, 'right')
+    + credit('rights', score.copyright, 600, 90, 8, 'center')
     + '<part-list><score-part id="P1"><part-name print-object="no">Melody</part-name></score-part></part-list>'
     + `<part id="P1">${out.join('\n')}</part></score-partwise>\n`;
 }
@@ -178,12 +184,25 @@ export function fromMusicXML(text) {
   const misc = Object.fromEntries(all(child(ident, 'miscellaneous'), 'miscellaneous-field').map(f => [f.attrs.name, f.text.trim()]));
   const credits = all(root, 'credit').map(c => ({ type: textAt(c, 'credit-type'), words: all(c, 'credit-words').map(w => w.text).join('') }));
   const creditOf = type => credits.find(c => c.type === type)?.words;
-  const creators = all(ident, 'creator').map(c => c.text.trim()).filter(Boolean);
+  const creators = { lyricist: [], composer: [], translator: [], other: [] };
+  for (const c of all(ident, 'creator')) {
+    const text = c.text.trim(), type = c.attrs.type === 'poet' ? 'lyricist' : c.attrs.type;
+    if (!text) continue;
+    // some files (our older ones too) put a whole credits line under "composer"
+    const { lyricist, composer } = parseCredits(text);
+    creators[lyricist || composer || !Object.hasOwn(creators, type) ? 'other' : type].push(text);
+  }
+  const typed = creators.lyricist.length || creators.composer.length || creators.translator.length;
+  // our own files keep the credits line; elsewhere it is whatever names no role
+  const legacy = misc['gn-credits'] ?? (creators.other.join('\n') || (typed || misc['gn-id'] ? '' : creditOf('composer') || ''));
   const score = {
     id: misc['gn-id'] || newId(),
     title: textAt(root, 'work', 'work-title') || textAt(root, 'movement-title') || creditOf('title')?.trim() || '',
     subtitle: creditOf('subtitle') ?? '',
-    credits: creators.join('\n') || creditOf('composer') || '',
+    credits: legacy,
+    titleEn: misc['gn-title-en'] ?? '',
+    lyricist: creators.lyricist.join('、'), composer: creators.composer.join('、'), translator: creators.translator.join('、'),
+    copyright: all(ident, 'rights').map(r => r.text.trim()).filter(Boolean).join('\n') || (misc['gn-id'] ? '' : creditOf('rights')?.trim() || ''),
     key: null, time: null, tempo: null,
     source: misc['gn-source'] || 'musicxml', measures: [],
   };
@@ -333,5 +352,6 @@ export function fromMusicXML(text) {
   score.time ??= '4/4';
   if (!score.measures.length) score.measures.push(newMeasure());
   score.measures[0].warnings.push(...general);
-  return score;
+  // our own files say what was already split; old and foreign ones do not
+  return misc['gn-credits'] === undefined ? splitCredits(score) : score;
 }

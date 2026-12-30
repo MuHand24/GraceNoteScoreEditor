@@ -1,6 +1,7 @@
 // The program reads first; a vision model reads the same pages independently; code compares them.
 // The score keeps the program's notes: differences are only reported, never applied.
 import { fromReader } from '../core/convert.js';
+import { splitCredits } from '../core/credits.js';
 import { checkBeats, noteBeats, keyAt, timeAt, expectedBeats } from '../core/score.js';
 import { KEYS, midi } from '../core/pitch.js';
 import { fromPrinted } from '../core/sections.js';
@@ -58,6 +59,8 @@ export function parseAnswer(text, notation) {
   const tempo = Number(data.tempo);
   return {
     title: str(data.title), subtitle: str(data.subtitle), credits: str(data.credits, 500),
+    titleEn: str(data.title_en), lyricist: str(data.lyricist), composer: str(data.composer), translator: str(data.translator),
+    copyright: str(data.copyright, 500),
     key: keyName(data.key), time: timeName(data.time), tempo: tempo >= 20 && tempo <= 400 ? Math.round(tempo) : null,
     measures,
   };
@@ -193,8 +196,10 @@ export function fillFromAnswer(score, answer, aiMeasures, pairs) {
     measures[i] = measure;
   }
   const out = { ...score, measures };
-  for (const field of ['title', 'subtitle', 'credits', 'tempo']) if (!out[field] && answer[field]) out[field] = answer[field];
-  return out;
+  for (const field of ['title', 'subtitle', 'credits', 'titleEn', 'lyricist', 'composer', 'translator', 'copyright', 'tempo']) {
+    if (!out[field] && answer[field]) out[field] = answer[field];
+  }
+  return splitCredits(out); // an answer in the old form names them in `credits` only
 }
 
 /* ---------- images ---------- */

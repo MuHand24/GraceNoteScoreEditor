@@ -7,7 +7,7 @@ The repo is PUBLIC. Never commit scores, sample names with people's data, emails
 ## Score model (`src/core/score.js`)
 
 ```
-Score   { id, title, subtitle, credits, key:'Bb', time:'6/8', tempo:72|null, source:'jianpu'|'staff'|'musicxml'|'blank', measures:[Measure] }
+Score   { id, title, subtitle, credits, titleEn, lyricist, composer, translator, copyright, key:'Bb', time:'6/8', tempo:72|null, source:'jianpu'|'staff'|'musicxml'|'blank', measures:[Measure] }
 Measure { id, notes:[Note], chords:[{at, text}], section:null|'V1', start:null|'repeat', end:null|'repeat'|'double'|'final',
           ending:null|1|2|3, key:null|'C', time:null|'2/4', marks:['Fine'], newSystem:bool, warnings:[string],
           src:null|{page, x0,y0,x1,y1} }      // src: pixel box on the imported page image
@@ -15,6 +15,7 @@ Note    { id, p:null|{step:'B',alter:-1,oct:4}, d:'w'|'h'|'q'|'e'|'s'|'t', dots:
 ```
 - `p` is the SOUNDING pitch: key signature and earlier accidentals in the measure already applied. `p:null` = rest. Renderers work out which accidentals to print.
 - `tie` = tied to the next note. `key` is always the major key name of the signature. `at`/durations are in quarter-note beats from the measure start. `lyrics[v]` = syllable of verse v ('' if none).
+- `titleEn`, `lyricist`, `composer`, `translator`, `copyright` are optional strings ('' by default). `subtitle` is for a scripture reference and the like. `credits` is the legacy single line, never discarded: `src/core/credits.js` splits obvious forms (詞：X 曲：Y, 詞曲：X, Words/Music/Lyrics by) into lyricist and composer when stored scores are loaded and in old-style imports and AI answers; what it does not understand is still printed. MusicXML: creator types lyricist/composer/translator, `rights` = copyright, `gn-title-en` and `gn-credits` in miscellaneous.
 - Optional `originalKey`: the key the song came in, kept when the master is transposed (absent = `key`). The library (Meta.key), week list and printed 原調 use it.
 - Optional `order`: the song's own 歌序 outside a week (absent = the printed section order).
 - Optional `review`: unresolved AI differences `[{id, mid, why, program, ai}]`, tied to measure ids.
@@ -31,7 +32,7 @@ Note    { id, p:null|{step:'B',alter:-1,oct:4}, d:'w'|'h'|'q'|'e'|'s'|'t', dots:
 
 `src/view/staff-view.js`: `renderScore(host, score, {width, scale, selected:{m,n}|null, issues:Set<measureIndex>, onPick({m,n|null}), measuresPerLine?})` draws an editable, clickable SVG with VexFlow (paper white, black ink; issue measures get a pale yellow #ffe48a background, selection a black outline) and returns `{measureBoxes, noteBoxes}` for tests and scrolling.
 `src/view/sheet.js`: `renderSheet(score, {order:['V1','C'], dateLabel, pageLabel(i,n)})` → array of A4 `<svg viewBox="0 0 595 842">` pages, self-contained (no webfonts, no external refs).
-   Every page of a song shows its 歌序 at the TOP LEFT: ONE compact text line, English letters only (e.g. `V1 V2 C C B Tag`, about 12pt bold), each letter group with a highlighter swipe of its section colour behind it: no boxes, no borders, no Chinese. The same colour marks that section in the music below, only where it starts: a small highlighted tag above the first measure, on the chord row (no stripe through the section, it takes too much room). Match order tags to measures by exact tag, else by kind. Top right: key (and `原調 X` when different) and tempo. Title centred, page `k/n` in the title only when n>1.
+   Every page of a song shows its 歌序 at the TOP LEFT: ONE compact text line, English letters only (e.g. `V1 V2 C C B Tag`, about 12pt bold), each letter group with a highlighter swipe of its section colour behind it: no boxes, no borders, no Chinese. The same colour marks that section in the music below, only where it starts: a small highlighted tag above the first measure, on the chord row (no stripe through the section, it takes too much room). Match order tags to measures by exact tag, else by kind. Top right: key (and `原調 X` when different) and tempo. Title centred, page `k/n` in the title only when n>1. Page 1 has, under the title, the English title (bold) and subtitle centred, `English Translation:` at the left and `詞：` / `曲：` (or one `詞曲：`) at the right, on shared rows where they fit; later pages only the title row. Every page ends with the copyright text (italic, as entered, omitted if empty) and `Re-engraved by GraceNoteScoreEditor`, centred; date bottom right. The overview shows the English title and no copyright.
 `src/view/pdf.js`: `exportPdf([{score, order, ...}], {fileName, overview:null|{title, items}})` → Blob: rasterises the pages at ~200 dpi (canvas) into one PDF with a small own PDF writer (FlateDecode/JPEG images); `downloadBlob(blob, name)`; `printPages(svgs)` as the vector alternative through the browser's print dialog.
 `src/view/playback.js`: `play(score, {tempo, order?, onMeasure})` → `{stop}`; WebAudio, ties joined, repeats/endings followed.
 
@@ -52,7 +53,7 @@ Note    { id, p:null|{step:'B',alter:-1,oct:4}, d:'w'|'h'|'q'|'e'|'s'|'t', dots:
 The program reads first. Gemini reads the page images independently and never sees the program's result. Code then aligns measures (page/system/order, tolerant of a missing or extra measure) and compares pitch, duration, tie:
 - same → fine. Different, or beats wrong → crop that measure (its `src` box with margin) and ask once more, batching crops.
 - second answer equals the program → fine. Otherwise an issue `{m, why, program:[Note], ai:[Note]|null}`; the score KEEPS the program's version until the user chooses. Never overwrite silently.
-- Chords, lyrics, title, credits, tempo, printed section names come from the AI answer for aligned measures (the program does not read them); only fill what is empty.
+- Chords, lyrics, title, credits, English title, lyricist, composer, translator, copyright line, tempo, printed section names come from the AI answer for aligned measures (the program does not read them); only fill what is empty.
 - Failure or quota: return the score with beat-only issues and a clear message; the app stays usable.
 
 ## Backend protocol (`backend/Code.gs`)

@@ -17,7 +17,12 @@ export const PAGE_PROMPT = `You are transcribing a printed lead sheet (one melod
 Transcribe exactly what is printed. Do not use your memory of the song, and do not correct, simplify or complete the music. Work system by system, measure by measure. Output one JSON object and nothing else.
 
 {
-  "title": "", "subtitle": "", "credits": "",
+  "title": "", "subtitle": "",
+  "title_en": null,        // the English title, if one is printed
+  "lyricist": null, "composer": null,   // names only; the same name in both for "詞曲"
+  "translator": null,      // who translated the lyrics
+  "copyright": null,       // the English copyright line, exactly as printed
+  "credits": "",           // any other credit text, e.g. the arranger
   "notation": "jianpu" or "staff",
   "key": "D",            // jianpu: the letter after "1="; staff: major key of the key signature
   "time": "4/4", "tempo": 64,   // null if not printed
@@ -40,6 +45,8 @@ Transcribe exactly what is printed. Do not use your memory of the song, and do n
 }
 
 ${TOKENS}
+
+HEADER AND FOOTER: copy names and titles as printed. "copyright" is the English line, including the year, the owner and any CCLI number; not the Chinese copyright notice. Use null for whatever is not printed.
 
 CHORDS: copy the symbol as printed. If two rows of chords are printed for different keys, use the row matching "key". Ignore guitar fingering diagrams.
 

@@ -2,12 +2,19 @@
 import { engrave, el, addText, swipe, textWidth, SVGNS, TEXT_FONT, LATIN_FONT } from './engrave.js';
 import { sectionRanges } from './playback.js';
 import { colorOf } from '../core/sections.js';
+import { parseCredits, upgradeScore } from '../core/credits.js';
 
 export const PAGE = { w: 595, h: 842 };
 const MARGIN = 34;
 const SCALE = .56;          // VexFlow units -> points: staff height about 8 mm
 const GAP = 7;              // between systems, points
 const ORDER = { size: 12.5, weight: 700, font: LATIN_FONT };
+const TITLE_EN = { size: 13, weight: 700, font: `Arial,${TEXT_FONT}` };
+const SMALL = { size: 9.5 };
+const COPYRIGHT = { size: 8.5 };
+const ENGRAVED = 'Re-engraved by GraceNoteScoreEditor';
+const BASE = PAGE.h - 16;   // baseline of the lowest footer line and the date
+const LEADING = 10.5;
 
 export const defaultOrder = score => sectionRanges(score).map(r => r.tag).filter(Boolean);
 
@@ -44,6 +51,73 @@ export function fitted(svg, x, y, text, style, maxWidth, extra) {
   return addText(svg, x, y, text, w > maxWidth ? { ...style, size: style.size * maxWidth / w } : style, extra);
 }
 
+// Break text into lines no wider than max: at spaces, between Chinese characters, or inside an overlong word.
+function wrap(text, style, max) {
+  const lines = [];
+  let line = '';
+  for (const word of String(text).match(/[\u2e80-\u9fff\uff00-\uffef]|\s+|[^\s\u2e80-\u9fff\uff00-\uffef]+/g) ?? []) {
+    if (line.trim() && textWidth((line + word).trimEnd(), style) > max) { lines.push(line.trim()); line = ''; }
+    line += word;
+    while (textWidth(line, style) > max && line.length > 1) {
+      let n = line.length - 1;
+      while (n > 1 && textWidth(line.slice(0, n), style) > max) n--;
+      lines.push(line.slice(0, n));
+      line = line.slice(n);
+    }
+  }
+  if (line.trim()) lines.push(line.trim());
+  return lines;
+}
+
+/*
+ * Under the title of page 1: English title and subtitle centred, the translator at the left, lyricist and
+ * composer at the right. The sides share the centred rows if nothing would touch, else they go below.
+ * `y` is the title baseline; returns the last baseline used.
+ */
+function creditRows(svg, score, y) {
+  const left = MARGIN, right = PAGE.w - MARGIN, width = right - left, mid = PAGE.w / 2;
+  const centre = [];
+  if (score.titleEn) centre.push({ text: score.titleEn, style: TITLE_EN, step: 17 });
+  for (const text of score.subtitle ? wrap(score.subtitle, SMALL, width) : []) centre.push({ text, style: SMALL, step: 13 });
+
+  const { lyricist, composer, translator, credits } = score;
+  const names = lyricist && lyricist === composer ? [`詞曲：${lyricist}`]
+    : [lyricist && `詞：${lyricist}`, composer && `曲：${composer}`];
+  names.push(credits && parseCredits(credits).rest);
+  const side = width * .47;
+  const rightLines = names.filter(Boolean).flatMap(t => wrap(t, SMALL, side));
+  const leftLines = translator ? wrap(`English Translation: ${translator}`, SMALL, side) : [];
+
+  let cy = y;
+  const rows = centre.map(c => ({ ...c, y: cy += c.step, w: Math.min(textWidth(c.text, c.style), width) }));
+  const count = Math.max(leftLines.length, rightLines.length);
+  // bottom-aligned with each other, next to the music
+  const place = (lines, ys) => lines.map((text, k) => ({ text, y: ys[ys.length - lines.length + k], w: textWidth(text, SMALL) }));
+  let ys = rows.map(r => r.y);
+  while (ys.length < count) ys.push((ys.at(-1) ?? y + 4) + 13);
+  let l = place(leftLines, ys), r = place(rightLines, ys);
+  const touches = s => rows.some(c => Math.abs(c.y - s.y) < 11 && s.w + c.w / 2 + 10 > width / 2);
+  if ([...l, ...r].some(touches)) {
+    ys = Array.from({ length: count }, (_, k) => cy + 13 * (k + 1));
+    l = place(leftLines, ys);
+    r = place(rightLines, ys);
+  }
+  for (const c of rows) fitted(svg, mid, c.y, c.text, c.style, width, { 'text-anchor': 'middle' });
+  for (const s of l) addText(svg, left, s.y, s.text, SMALL);
+  for (const s of r) addText(svg, right, s.y, s.text, SMALL, { 'text-anchor': 'end' });
+  return Math.max(cy, ...l.map(s => s.y), ...r.map(s => s.y));
+}
+
+// The copyright lines as entered, wrapped clear of the date.
+const copyrightLines = score => score.copyright ? wrap(score.copyright, COPYRIGHT, PAGE.w - MARGIN * 2 - 130) : [];
+
+function footer(svg, lines, dateLabel) {
+  const centred = { 'text-anchor': 'middle' };
+  lines.forEach((text, i) => addText(svg, PAGE.w / 2, BASE - LEADING * (lines.length - i), text, COPYRIGHT, { ...centred, 'font-style': 'italic' }));
+  addText(svg, PAGE.w / 2, BASE, ENGRAVED, { size: 8 }, centred);
+  if (dateLabel) addText(svg, PAGE.w - MARGIN, BASE, dateLabel, { size: 9 }, { 'text-anchor': 'end' });
+}
+
 function header(svg, score, { order, pageText, first }) {
   const right = PAGE.w - MARGIN, width = right - MARGIN;
   const info = [`Key ${score.key}`];
@@ -56,32 +130,46 @@ function header(svg, score, { order, pageText, first }) {
 
   y += 27;
   const title = [score.title || '未命名', pageText].filter(Boolean).join('  ');
-  fitted(svg, PAGE.w / 2, y, title, { size: 19, weight: 700 }, width, { 'text-anchor': 'middle' });
-  if (first) {
-    if (score.subtitle) fitted(svg, PAGE.w / 2, y += 15, score.subtitle, { size: 10.5 }, width, { 'text-anchor': 'middle' });
-    const credits = Array.isArray(score.credits) ? score.credits.join('  ') : score.credits;
-    if (credits) fitted(svg, right, y += 13, credits, { size: 9 }, width, { 'text-anchor': 'end' });
-  }
+  const titleStyle = { size: 19, weight: 700 };
+  const titleW = textWidth(title, titleStyle), enW = score.titleEn ? textWidth(score.titleEn, SMALL) : 0;
+  // later pages: the English title follows in small type if there is room
+  if (!first && enW && titleW + 10 + enW <= width) {
+    const x = (PAGE.w - titleW - 10 - enW) / 2;
+    addText(svg, x, y, title, titleStyle);
+    addText(svg, x + titleW + 10, y, score.titleEn, SMALL);
+  } else fitted(svg, PAGE.w / 2, y, title, titleStyle, width, { 'text-anchor': 'middle' });
+  if (first) y = creditRows(svg, score, y);
   return y + 10;
 }
 
 export function renderSheet(score, { order, dateLabel, pageLabel, originalKey } = {}) {
   const VF = globalThis.Vex.Flow;
   const line = order?.length ? order : defaultOrder(score);
-  const info = originalKey ? { ...score, originalKey } : score;
+  const known = upgradeScore(score);
+  const info = originalKey ? { ...known, originalKey } : known;
   const width = PAGE.w - MARGIN * 2;
   const systems = engrave(score, { width: width / SCALE });
-  const bottom = PAGE.h - (dateLabel ? 40 : 28);
+  const legal = copyrightLines(info);
+  const bottom = BASE - LEADING * legal.length - 9; // above the footer
 
   // Paginate with a scratch page to learn the header height.
   const top = first => header(newPage(), info, { order: line, first, pageText: '9/9' });
-  const pages = [[]];
-  let y = top(true);
-  for (const system of systems) {
-    const h = system.height * SCALE;
-    if (pages.at(-1).length && y + h > bottom) { pages.push([]); y = top(false); }
-    pages.at(-1).push(system);
-    y += h + GAP;
+  const paginate = gap => {
+    const pages = [[]];
+    let y = top(true);
+    for (const system of systems) {
+      const h = system.height * SCALE;
+      if (pages.at(-1).length && y + h > bottom) { pages.push([]); y = top(false); }
+      pages.at(-1).push(system);
+      y += h + gap;
+    }
+    return pages;
+  };
+  // Lines move a little closer only when that saves a page.
+  let gap = GAP, pages = paginate(gap);
+  for (const tighter of [5, 3]) {
+    const fewer = paginate(tighter);
+    if (fewer.length < pages.length) { gap = tighter; pages = fewer; }
   }
 
   return pages.map((list, i) => {
@@ -99,10 +187,10 @@ export function renderSheet(score, { order, dateLabel, pageLabel, originalKey } 
     body.setAttribute('transform', `scale(${SCALE})`);
     for (const system of list) {
       system.draw(ctx, MARGIN / SCALE, cy / SCALE);
-      cy += system.height * SCALE + GAP;
+      cy += system.height * SCALE + gap;
     }
     ctx.closeGroup();
-    if (dateLabel) addText(svg, PAGE.w - MARGIN, PAGE.h - 20, dateLabel, { size: 9 }, { 'text-anchor': 'end' });
+    footer(svg, legal, dateLabel);
     svg.remove();
     return svg;
   });

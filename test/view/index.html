@@ -8,11 +8,11 @@
 import { renderScore } from '../../src/view/staff-view.js';
 import { renderSheet } from '../../src/view/sheet.js';
 import { exportPdf, renderOverview, downloadBlob } from '../../src/view/pdf.js';
-import { song, compound, stress, tags } from './fixtures.js';
+import { song, compound, stress, tags, credited, partly, longNames } from './fixtures.js';
 
 const q = new URLSearchParams(location.search), mode = q.get('mode') || 'sheet';
 const out = document.getElementById('out');
-const which = { 2: compound, 3: stress, 4: tags }[q.get('song')] || song;
+const which = { 2: compound, 3: stress, 4: tags, 5: credited, 6: partly, 7: longNames }[q.get('song')] || song;
 const order = which === tags ? ['I', 'V1', 'PC', 'Tag', 'C', 'B', 'O', 'V2'] : which === stress ? Array(6).fill(['I', 'V1', 'PC', 'V2', 'C1', 'C2', 'B', 'Tag', 'O']).flat().slice(0, 40) : which === song ? ['V1', 'V2', 'C', 'C', 'B', 'Tag'] : ['I', 'V', 'PC', 'V'];
 try {
   if (mode === 'view') {
@@ -24,12 +24,12 @@ try {
     const only = q.get('page');
     pages.forEach((svg, i) => { if (only == null || +only === i) { svg.style.width = (+q.get('w') || 892) + 'px'; svg.style.height = 'auto'; out.appendChild(svg); } });
   } else if (mode === 'overview') {
-    const [svg] = renderOverview({ title: '1/3 主日歌單', items: [{ title: song.title, key: 'Bb', order: ['V1', 'V2', 'C', 'C', 'B', 'Tag'] }, { title: compound.title, key: 'E', order: ['I', 'V', 'PC', 'V'] }] });
+    const [svg] = renderOverview({ title: '1/3 主日歌單', items: [{ title: song.title, titleEn: 'A Made-up Test Song', key: 'Bb', order: ['V1', 'V2', 'C', 'C', 'B', 'Tag'] }, { title: compound.title, key: 'E', order: ['I', 'V', 'PC', 'V'] }] });
     svg.style.width = '892px'; svg.style.height = 'auto';
     out.appendChild(svg);
   } else if (mode === 'pdf') {
     // Posts the PDF as base64 into the page so a headless run can dump it.
-    const blob = await exportPdf([{ score: song, order }, { score: compound, order: ['V'] }], { fileName: 'week.pdf', overview: { title: '1/3 主日歌單' } });
+    const blob = await exportPdf([{ score: credited, order, dateLabel: '2027-01-03' }, { score: partly, order: ['V'] }], { fileName: 'week.pdf', overview: { title: '1/3 主日歌單' } });
     if (q.has('download')) downloadBlob(blob, 'week.pdf');
     const reader = new FileReader();
     reader.onload = () => { out.textContent = `PDFDATA:${reader.result.split(',')[1]}:END`; };

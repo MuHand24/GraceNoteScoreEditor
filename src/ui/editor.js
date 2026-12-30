@@ -460,8 +460,9 @@ export async function show(el, ctx, { id, query }) {
     drawData();
   } });
   const timeSelect = select(TIMES.includes(song.score.time) ? TIMES : [song.score.time, ...TIMES], song.score.time, { onchange: e => edit({ ...score(), time: e.target.value }) });
-  const subtitle = h('input', { type: 'text', maxlength: 200, onchange: e => edit({ ...score(), subtitle: e.target.value.trim() }) });
-  const credits = h('input', { type: 'text', maxlength: 500, onchange: e => edit({ ...score(), credits: e.target.value.trim() }) });
+  const textInput = (name, maxlength = 200) => h('input', { type: 'text', maxlength, onchange: e => edit({ ...score(), [name]: e.target.value.trim() }) });
+  const texts = Object.fromEntries(['titleEn', 'subtitle', 'lyricist', 'composer', 'translator'].map(name => [name, textInput(name)]));
+  texts.copyright = textInput('copyright', 500);
   const keyOut = h('output', { 'aria-live': 'polite' });
   const originalKey = select(KEY_CHOICES, '', { 'aria-label': '原調（只改標示，不改音符）', onchange: e => edit({ ...score(), originalKey: e.target.value }) });
   const issues = h('div', { class: 'issues' });
@@ -491,8 +492,7 @@ export async function show(el, ctx, { id, query }) {
     const set = (input, value) => { if (document.activeElement !== input) input.value = value; };
     set(titleInput, s.title);
     set(bpm, s.tempo ?? '');
-    set(subtitle, s.subtitle ?? '');
-    set(credits, Array.isArray(s.credits) ? s.credits.join(' ') : s.credits ?? '');
+    for (const [name, input] of Object.entries(texts)) set(input, s[name] ?? '');
     timeSelect.value = s.time;
   }
 
@@ -548,7 +548,9 @@ export async function show(el, ctx, { id, query }) {
       h('button', { type: 'button', 'aria-label': '降半音', onclick: () => stepKey(-1) }, '−'), keyOut,
       h('button', { type: 'button', 'aria-label': '升半音', onclick: () => stepKey(1) }, '＋')),
     h('dl', null, h('div', null, h('dt', null, '原調'), h('dd', null, originalKey))),
-    h('div', { class: 'data-fields' }, field('拍號', timeSelect), field('拍速', bpm), field('副標題', subtitle, { class: 'wide' }), field('詞曲', credits, { class: 'wide' })),
+    h('div', { class: 'data-fields' }, field('拍號', timeSelect), field('拍速', bpm), field('英文歌名', texts.titleEn, { class: 'wide' }), field('副標題（經文等）', texts.subtitle, { class: 'wide' }),
+      field('作詞', texts.lyricist), field('作曲', texts.composer), field('英文翻譯', texts.translator, { class: 'wide' }),
+      h('div', { class: 'wide' }, field('版權（英文）', texts.copyright), h('p', { class: 'muted small' }, '會印在每頁最下面'))),
     issues);
   columns.append(sourceSection, scorePane, data);
 

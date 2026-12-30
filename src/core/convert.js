@@ -109,6 +109,7 @@ export function fromReader(pages, meta = {}) {
   if (!measures.length) measures.push(newMeasure());
   return {
     id: meta.id ?? newId(), title: meta.title ?? '', subtitle: meta.subtitle ?? '', credits: meta.credits ?? '',
+    titleEn: meta.titleEn ?? '', lyricist: meta.lyricist ?? '', composer: meta.composer ?? '', translator: meta.translator ?? '', copyright: meta.copyright ?? '',
     key: startKey, time: startTime, tempo: meta.tempo ?? null,
     source: meta.source ?? (jianpuPages ? 'jianpu' : 'staff'), measures,
   };

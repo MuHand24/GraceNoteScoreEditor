@@ -1,6 +1,6 @@
 // PDF export: pages are rasterised at about 200 dpi and wrapped by a small PDF writer.
 import { renderSheet, orderLine, newPage, fitted, defaultOrder, PAGE } from './sheet.js';
-import { addText, el, SVGNS } from './engrave.js';
+import { addText, el, textWidth, SVGNS } from './engrave.js';
 
 const A4 = { w: 595.28, h: 841.89 };
 const DPI = 200;
@@ -92,7 +92,10 @@ export function renderOverview({ title = '', items = [] }) {
   items.forEach((item, i) => {
     if (y > PAGE.h - 70) start();
     addText(svg, margin, y, `${i + 1}.`, { size: 15, weight: 700 });
-    fitted(svg, margin + 26, y, item.title || '', { size: 15, weight: 700 }, width - 150);
+    const heading = { size: 15, weight: 700 };
+    fitted(svg, margin + 26, y, item.title || '', heading, width - 150);
+    const after = Math.min(textWidth(item.title || '', heading), width - 150) + 8;
+    if (item.titleEn && width - 150 - after > 40) fitted(svg, margin + 26 + after, y, item.titleEn, { size: 10.5 }, width - 150 - after);
     const changed = item.originalKey && item.originalKey !== item.key;
     if (item.key) addText(svg, margin + width, y, `Key ${item.key}${changed ? `  原調 ${item.originalKey}` : ''}`, { size: 12, weight: 700 }, { 'text-anchor': 'end' });
     const last = item.order?.length ? orderLine(svg, margin + 26, y + 21, item.order, width - 26) : y;
@@ -110,6 +113,7 @@ export async function exportPdf(songs, { fileName = '', overview = null } = {}) 
       const song = songs[i];
       return {
         title: item.title ?? song?.score.title,
+        titleEn: item.titleEn ?? song?.score.titleEn,
         key: item.key ?? song?.score.key,
         originalKey: item.originalKey ?? song?.originalKey ?? song?.score.originalKey,
         order: item.order?.length ? item.order : song?.order?.length ? song.order : song ? defaultOrder(song.score) : [],

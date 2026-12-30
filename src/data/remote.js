@@ -2,6 +2,7 @@
 import { StoreError } from './errors.js';
 import { blobToBase64, base64ToBlob } from './base64.js';
 import { toMusicXML } from '../core/musicxml.js';
+import { upgradeScore } from '../core/credits.js';
 
 const TOKEN = 'gnse.session';
 
@@ -35,7 +36,10 @@ export function createRemoteStore(config, deps = {}) {
   }
 
   const saveSong = (score, { rev } = {}) => call('saveSong', { score, musicxml: toMusicXML(score), rev });
-  const getSong = id => call('getSong', { id });
+  const getSong = async id => {
+    const song = await call('getSong', { id });
+    return { ...song, score: upgradeScore(song.score) };
+  };
 
   return {
     get user() { return user; },

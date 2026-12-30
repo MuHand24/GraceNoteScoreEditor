@@ -37,9 +37,9 @@ export function fillRests(beats) {
 
 const beatsOfTime = time => { const [num, den] = time.split('/').map(Number); return num * 4 / den; };
 
-export function blankScore({ id, title = '', subtitle = '', credits = '', key = 'C', time = '4/4', tempo = null, measures = 4 } = {}) {
+export function blankScore({ id, title = '', subtitle = '', credits = '', titleEn = '', lyricist = '', composer = '', translator = '', copyright = '', key = 'C', time = '4/4', tempo = null, measures = 4 } = {}) {
   return {
-    id: id ?? newId(), title, subtitle, credits, key, time, tempo, source: 'blank',
+    id: id ?? newId(), title, subtitle, credits, titleEn, lyricist, composer, translator, copyright, key, time, tempo, source: 'blank',
     measures: Array.from({ length: measures }, () => newMeasure({ notes: fillRests(beatsOfTime(time)) })),
   };
 }
