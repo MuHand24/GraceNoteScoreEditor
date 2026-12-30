@@ -582,6 +582,7 @@ export function readJianpu(img) {
   for (const m of measures) {
     m.beats = m.list.reduce((s, n) => s + beatsOf(n), 0);
     m.notes = m.list.map(token).join(' ');
+    m.xs = m.list.flatMap(n => token(n).split(' ').map(() => Math.round(n.cx / scale)));
     if (m.list.some(n => n.score < .8)) m.warnings.push('low digit confidence');
     if (m.list.some(n => n.second)) m.warnings.push('second voice ignored');
     for (const n of m.list) for (const w of n.warnings) if (!m.warnings.includes(w)) m.warnings.push(w);

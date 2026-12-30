@@ -11,6 +11,8 @@ import { transposeChord, KEY_CHOICES } from '../core/pitch.js';
 import { TAGS } from '../core/sections.js';
 import { renderScore } from '../view/staff-view.js';
 import { play } from '../view/playback.js';
+import { readOriginals, firstUseNote } from '../ocr/reread.js';
+import { applyText } from '../ocr/apply.js';
 
 const LAST = 'gnse.lastSong';
 const TIMES = ['2/4', '3/4', '4/4', '2/2', '3/8', '6/8', '9/8', '12/8'];
@@ -181,8 +183,30 @@ export async function show(el, ctx, { id, query }) {
     ], scoreScroll);
   }
 
+  /** Read the originals again; only empty fields and lyrics are filled, as one step that 復原 takes back. */
+  async function rereadText() {
+    if (reading) return toast('正在讀取中');
+    reading = true;
+    try {
+      const first = await firstUseNote();
+      toast(first ? `讀取文字中…${first}` : '讀取文字中…');
+      const text = await readOriginals(originals, ['jianpu', 'staff'].includes(score().source) ? score().source : 'auto');
+      if (gone) return;
+      closeInline(true);
+      const next = applyText(score(), text);
+      if (JSON.stringify(next) === JSON.stringify(score())) toast('沒有可以補上的文字');
+      else { edit(next); toast('已補上讀到的文字，可以按「復原」取消'); }
+    } catch (e) {
+      console.error(e);
+      if (!gone) toast('沒有讀到文字（離線或裝置不支援）', 'error');
+    } finally {
+      reading = false;
+    }
+  }
+
   function scoreMenu(x, y, from) {
-    if (!selected) return toast('先點一個音符或小節');
+    const reread = originals.length && { label: '重新讀取文字', run: rereadText };
+    if (!selected) return reread ? openMenu(x, y, '整首歌', [reread], from) : toast('先點一個音符或小節');
     const { m, n } = selected;
     const hasNote = n !== null;
     openMenu(x, y, hasNote ? `第 ${m + 1} 小節・${noteText(view().measures[m].notes[n])}` : `第 ${m + 1} 小節`, [
@@ -197,6 +221,8 @@ export async function show(el, ctx, { id, query }) {
       { label: '在前面插入小節', run: () => addMeasure(m) },
       { label: '在後面插入小節', run: () => addMeasure(m + 1) },
       { label: '刪除小節', danger: true, run: () => removeMeasure(m) },
+      reread && '-',
+      reread,
     ], from);
   }
 
@@ -358,7 +384,7 @@ export async function show(el, ctx, { id, query }) {
   const sourceScroll = h('div', { class: 'source-scroll' });
   const sourceSection = h('section', { class: 'source-pane', 'aria-label': '原圖', hidden: true }, h('div', { class: 'pane-label' }, '原圖'), sourceScroll);
   const urls = [];
-  let sourcePages = [];
+  let sourcePages = [], originals = [], reading = false;
 
   function pickFromImage(page, e, img) {
     const r = img.getBoundingClientRect();
@@ -639,6 +665,7 @@ export async function show(el, ctx, { id, query }) {
 
   store.getOriginals(id).then(blobs => {
     if (gone || !blobs.length) return;
+    originals = blobs;
     sourcePages = blobs.map((blob, i) => {
       const url = URL.createObjectURL(blob);
       urls.push(url);

@@ -1,5 +1,6 @@
 // A chosen file -> page images for the reader, or MusicXML text. Browser only.
 import { readMxl, decodeText } from './unzip.js';
+import { pageText } from './pdftext.js';
 
 const MAX_WIDTH = 2500, MAX_PIXELS = 16e6, MAX_PAGES = 20, DPI = 200;
 const vendor = path => new URL(`../../vendor/pdfjs/${path}`, import.meta.url).href;
@@ -54,7 +55,9 @@ async function loadPdf(buffer) {
       const viewport = page.getViewport({ scale: DPI / 72 * fit(full.width, full.height) });
       const { canvas } = makeCanvas(Math.ceil(viewport.width - .01), Math.ceil(viewport.height - .01));
       await page.render({ canvas, viewport, background: '#fff' }).promise;
-      pages.push(toPage(canvas));
+      // a text layer spares the text recognition
+      const text = await pageText(page, viewport).catch(() => []);
+      pages.push({ ...toPage(canvas), text });
     }
     return pages;
   } finally {
@@ -62,7 +65,7 @@ async function loadPdf(buffer) {
   }
 }
 
-/** -> { kind:'pages', pages:[{ image:{width,height,data}, canvas }] } | { kind:'musicxml', text } */
+/** -> { kind:'pages', pages:[{ image:{width,height,data}, canvas, text? }] } | { kind:'musicxml', text } */
 export async function loadFile(file) {
   const name = (file.name ?? '').toLowerCase(), type = file.type ?? '';
   if (name.endsWith('.mxl') || type === 'application/vnd.recordare.musicxml') {

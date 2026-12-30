@@ -483,6 +483,7 @@ export function readStaff(img, hints = {}) {
       return `${pitch}/${e.dur}${'.'.repeat(e.dots)}${mark}`;
     });
     m.notes = tokens.join(' ');
+    m.xs = list.map(e => Math.round(read[e.line].strip.toPage(e.x, MID).x));
     const [num, den] = m.time.split('/').map(Number), full = num * 4 / den;
     if (Math.abs(beats - full) > 1e-6) m.warnings.push(`beats ${+beats.toFixed(3)}, expected ${full}`);
     delete m.time;

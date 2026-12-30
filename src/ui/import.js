@@ -1,14 +1,17 @@
-// 匯入: a queue of files, one song each: program reading → AI check → human proofreading.
+// 匯入: a queue of files, one song each: program reading → text recognition → AI check → human proofreading.
 import { h, replace, icon } from './dom.js';
 import { primary, button, segmented, errorText, toast } from './widgets.js';
 import { attachReview, reviewItems, KIND_NAMES } from './logic.js';
 import { loadFile } from '../import/load.js';
 import { readPages } from '../import/read.js';
 import { runCheck } from '../ai/check.js';
+import { readTextInWorker, closeText } from '../ocr/client.js';
+import { firstUseNote } from '../ocr/reread.js';
+import { applyText } from '../ocr/apply.js';
 import { fromMusicXML } from '../core/musicxml.js';
 import { newId } from '../core/score.js';
 
-const STEPS = ['程式讀譜', 'AI 對照', '人工校對'];
+const STEPS = ['程式讀譜', '讀文字', 'AI 對照', '人工校對'];
 
 // The queue outlives the page: processing goes on while other pages are open.
 const jobs = [];
@@ -45,6 +48,7 @@ async function run(ctx) {
     }
     redraw();
   }
+  closeText(); // the model's memory, once the batch is through
   running = false;
 }
 
@@ -53,7 +57,7 @@ const jpeg = canvas => new Promise((ok, no) => canvas.toBlob(b => b ? ok(b) : no
 async function work(ctx, job) {
   const step = (n, note = '') => { job.step = n; job.note = note; redraw(); };
   step(0);
-  job.aiNote = '';
+  job.aiNote = job.textNote = '';
   let score = job.score, pages = job.pages ?? [];
   if (!score) {
     let issues = [];
@@ -63,21 +67,22 @@ async function work(ctx, job) {
     if (xml) {
       score = fromMusicXML(xml.text);
       job.label = 'MusicXML';
-      job.ai = 'skip';
+      job.ai = job.text = 'skip';
     } else {
       pages = loaded.flatMap(l => l.pages);
       const read = await readPages(pages, { kind: job.kind, onProgress: p => step(0, p.total > 1 ? `第 ${Math.min(p.done + 1, p.total)}／${p.total} 頁` : '') });
       score = read.score;
       job.label = KIND_NAMES[read.notation];
       if (!score.measures.length) throw new Error('沒有讀到任何小節。請換清楚一點的圖，或改選樂譜類型。');
+      score = await addText(job, score, pages, read.readings, step);
       if (job.skipAi || !ctx.store.capabilities.ai) {
         job.ai = 'skip';
         job.aiNote = job.skipAi ? '這份沒有送給 AI。' : '沒有 AI 對照，請直接人工校對。';
       } else {
-        step(1);
+        step(2);
         try {
           const checked = await runCheck(score, pages, (images, prompt) => ctx.store.ask(images, prompt), {
-            onProgress: p => { if (p.stage === 'ai-recheck') step(1, `複查 ${p.done}／${p.total} 小節`); },
+            onProgress: p => { if (p.stage === 'ai-recheck') step(2, `複查 ${p.done}／${p.total} 小節`); },
           });
           ({ score, issues } = checked);
           job.aiNote = checked.message ?? '';
@@ -93,7 +98,7 @@ async function work(ctx, job) {
     job.score = score; // a retry after a failed save must not read and ask again
     job.pages = pages;
   }
-  step(2, '儲存中…');
+  step(3, '儲存中…');
   const meta = await ctx.store.saveSong(score, {});
   job.id = meta.id;
   job.name = meta.title;
@@ -104,7 +109,28 @@ async function work(ctx, job) {
   }
   job.left = reviewItems(score).length;
   job.score = job.pages = null;
-  step(2);
+  step(3);
+}
+
+/** The printed words and header texts. The import goes on without them when this fails (offline, say). */
+async function addText(job, score, pages, readings, step) {
+  step(1);
+  try {
+    const first = await firstUseNote();
+    step(1, first);
+    const text = await readTextInWorker(pages, readings, {
+      onProgress: p => step(1, p.download !== undefined
+        ? `${first || '載入文字辨識'}${first && p.download < 1 ? `（${Math.round(p.download * 100)}%）` : ''}`
+        : p.total > 1 ? `第 ${Math.min(Math.floor(p.done) + 1, p.total)}／${p.total} 頁` : `${Math.round(p.done * 100)}%`),
+    });
+    return applyText(score, text);
+  } catch (e) {
+    console.error(e);
+    closeText();
+    job.text = 'skip';
+    job.textNote = '沒有讀到文字（離線或裝置不支援），歌詞和抬頭請自己填。';
+    return score;
+  }
 }
 
 export async function show(el, ctx) {
@@ -126,8 +152,8 @@ export async function show(el, ctx) {
     if (!jobs.length) { replace(queue, h('div', { class: 'empty' }, h('p', null, '還沒有檔案。選好樂譜後，進度會出現在這裡。'))); return; }
     replace(queue, [...jobs].reverse().map(job => {
       const steps = h('ol', { class: 'steps' }, STEPS.map((name, i) => {
-        const skipped = i === 1 && job.ai === 'skip';
-        const state = job.state === 'waiting' ? '' : job.state === 'done' ? (i < 2 ? 'done' : 'now') : i < job.step ? 'done' : i === job.step ? (job.state === 'failed' ? 'failed' : 'now') : '';
+        const skipped = i === 1 && job.text === 'skip' || i === 2 && job.ai === 'skip';
+        const state = job.state === 'waiting' ? '' : job.state === 'done' ? (i < 3 ? 'done' : 'now') : i < job.step ? 'done' : i === job.step ? (job.state === 'failed' ? 'failed' : 'now') : '';
         const suffix = skipped ? ' 略過' : state === 'now' && job.state === 'working' ? '中' : '';
         return h('li', { class: `${state} ${skipped ? 'skipped' : ''}`, 'aria-current': state === 'now' ? 'step' : null }, name + suffix);
       }));
@@ -136,6 +162,7 @@ export async function show(el, ctx) {
           h('strong', null, job.name), h('span', { class: 'muted small' }, job.label ?? (job.files.length > 1 ? `${job.files.length} 張圖` : '')),
           steps,
           job.note ? h('p', { class: job.state === 'failed' ? 'warn small' : 'muted small' }, job.note) : null,
+          job.textNote ? h('p', { class: 'warn small' }, job.textNote) : null,
           job.aiNote ? h('p', { class: 'muted small' }, job.aiNote) : null,
           job.state === 'waiting' ? h('p', { class: 'muted small' }, '排隊中') : null),
         job.state === 'done' && primary(job.left ? `校對 ${job.left} 處` : '開啟校對', 'arrowRight', null, { href: `#/edit/${encodeURIComponent(job.id)}` }),

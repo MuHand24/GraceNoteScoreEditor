@@ -1,0 +1,60 @@
+// What readText found → the score, filling only what is empty. Pure.
+
+/** The score measure printed where the reading's measure is (they differ after editing). */
+function targets(score, boxes) {
+  const byPlace = score.measures.some(m => m.src);
+  return boxes.map((box, i) => {
+    if (!byPlace) return score.measures.length === boxes.length ? i : -1;
+    let best = -1, most = 0;
+    score.measures.forEach((m, j) => {
+      const s = m.src;
+      if (!box || !s || s.page !== box.page) return;
+      const w = Math.min(s.x1, box.x1) - Math.max(s.x0, box.x0), h = Math.min(s.y1, box.y1) - Math.max(s.y0, box.y0);
+      const share = w > 0 && h > 0 ? w * h / ((box.x1 - box.x0) * (box.y1 - box.y0)) : 0;
+      if (share > most && share > .5) { most = share; best = j; }
+    });
+    return best;
+  });
+}
+
+/** A title read with less certainty than this leaves the name of the file. */
+const TITLE_SURE = .6, DOUBTFUL = .85;
+
+/** title: the name to replace (the file name of a fresh import), else only an empty title is filled. */
+export function applyText(score, text, { fileTitle } = {}) {
+  const out = { ...score }, at = targets(score, text.boxes);
+  const measures = score.measures.map(m => ({ ...m }));
+  const warn = (m, note) => {
+    if (measures[m] && !measures[m].warnings?.includes(note)) measures[m].warnings = [...measures[m].warnings ?? [], note];
+  };
+  for (const [name, value] of Object.entries(text.fields)) {
+    if (name === 'title') {
+      if ((out.title && out.title !== fileTitle) || (text.conf.title ?? 0) < TITLE_SURE) continue;
+      out.title = value;
+      if (text.conf.title < DOUBTFUL) warn(0, '歌名不太確定，請對照原圖');
+    } else if (!out[name]) {
+      out[name] = value;
+      if (name === 'copyright' && text.conf.copyright < DOUBTFUL) warn(0, '版權文字不太確定，請對照原圖');
+    }
+  }
+  const filled = new Set();
+  for (const { m, n, verse, text: syllable } of text.lyrics) {
+    const measure = measures[at[m]], note = measure?.notes[n];
+    if (!note || !note.p || score.measures[at[m]].notes[n].lyrics[verse]) continue;
+    const lyrics = [...note.lyrics];
+    while (lyrics.length < verse) lyrics.push('');
+    lyrics[verse] = syllable;
+    measure.notes = measure.notes.map((x, i) => i === n ? { ...x, lyrics } : x);
+    filled.add(at[m]);
+  }
+  for (const { m, text: note } of text.doubts) {
+    // nothing to check where the words were there already
+    if (filled.has(at[m]) || note.includes('沒有對到') && filled.size) warn(at[m], note);
+  }
+  for (const { m, tag } of text.sections) {
+    const measure = measures[at[m]];
+    if (measure && !measure.section) measure.section = tag;
+  }
+  out.measures = measures;
+  return out;
+}

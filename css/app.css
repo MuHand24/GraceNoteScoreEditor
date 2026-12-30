@@ -194,7 +194,7 @@ dialog h2 { margin-bottom: 12px; overflow-wrap: anywhere; }
 .job-main { flex: 1 1 280px; min-width: 0; }
 .job-main strong { font-weight: 600; font-size: 20px; overflow-wrap: anywhere; margin-right: 12px; }
 .job-main p { margin: 6px 0 0; }
-.steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; list-style: none; margin: 8px 0 0; padding: 0; font-size: 15px; }
+.steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; list-style: none; margin: 8px 0 0; padding: 0; font-size: 15px; }
 .steps li { padding-top: 6px; border-top: 4px solid var(--line); color: var(--muted); }
 .steps li.done { border-color: #fff; color: #fff; }
 .steps li.now { border-color: var(--yellow); color: #fff; }

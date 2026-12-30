@@ -21,7 +21,7 @@
 ## 1. 建立後端（Google Apps Script）
 
 1. 開啟 <https://script.google.com> → **新專案**，左上角把名稱改成 `GraceNoteScoreEditor`。
-2. 點左側齒輪 **專案設定** → 勾選 **在編輯器中顯示「appsscript.json」資訊清單檔案**。
+2. 點左側齒輪 **專案設定** → 勾選 **在編輯器中顯示「appsscript.json」資訊清單檔案**。這個檔案預設是隱藏的，沒勾就不會出現在左側檔案清單。
 3. 回到左側 **編輯器**（`< >`）：
    - 打開 `Code.gs`，全部刪除，貼上本專案 `backend/Code.gs` 的全部內容。
    - 打開 `appsscript.json`，全部刪除，貼上 `backend/appsscript.json` 的全部內容。
@@ -45,14 +45,12 @@
 2. 左上選單 → **Google Auth Platform**（或「API 和服務」→「OAuth 同意畫面」）→ **開始使用**：
    - 應用程式名稱、支援 Email、聯絡 Email：填你的。
    - 目標對象：**外部**。
-3. **資料存取權（範圍）**：只需要 `openid`、`.../auth/userinfo.email`、`.../auth/userinfo.profile`。不要加其他範圍。
+3. **資料存取權（範圍）**：不用設定，直接跳過。登入只會用到 Email 和姓名，不必另外加範圍。
 4. **目標對象** → **發布應用程式**，讓狀態變成「正式版（In production）」。
    否則只有你手動列入的「測試使用者」能登入。只用上面三個基本範圍通常不需要 Google 審查（⚠️ 未驗證；若你另外上傳標誌，可能會要求品牌驗證，所以先不要放標誌）。
 5. **用戶端（Clients）** → **建立用戶端** → 應用程式類型 **網頁應用程式**。
-6. **已授權的 JavaScript 來源**加入這兩個（沒有結尾斜線、沒有路徑）：
-   - `https://muhand24.github.io`
-   - `http://localhost:8123`
-   （「已授權的重新導向 URI」不用填。若本機測試登入時顯示來源錯誤，再多加一個 `http://localhost`。⚠️ 未驗證）
+6. **已授權的 JavaScript 來源**加入 `https://muhand24.github.io`（沒有結尾斜線、沒有路徑）。
+   「已授權的重新導向 URI」不用填。只有要在自己電腦上測試登入的開發者，才需要再加 `http://localhost:8123`。
 7. 建立後複製 **用戶端 ID**。畫面上的「用戶端密鑰」用不到，不必複製。
 
 新的設定有時要等幾分鐘到幾小時才生效。

@@ -25,10 +25,10 @@ export function readImages(images, { kind = 'auto', onProgress } = {}) {
     results.push(result);
   });
   onProgress?.({ stage: 'read', done: images.length, total: images.length });
-  return { score: fromReader(results), notation };
+  return { score: fromReader(results), notation, readings: results };
 }
 
-/** pages: from loadFile (or bare gray images). -> { score, notation } */
+/** pages: from loadFile (or bare gray images). -> { score, notation, readings } */
 export function readPages(pages, { kind = 'auto', onProgress } = {}) {
   const images = pages.map(p => p.image ?? p);
   return new Promise((resolve, reject) => {

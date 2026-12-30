@@ -1,6 +1,6 @@
 # Architecture
 
-Static site (GitHub Pages, served from the repo root, no build step), plain ES modules, UI text in Traditional Chinese (Taiwan). Storage and access control: one Google Apps Script web app (`backend/`) in the owner's account. Everything must stay free. No runtime npm dependency; `vendor/` holds VexFlow 4.2.5 (classic script, global `Vex`) and pdf.js 6.5.
+Static site (GitHub Pages, served from the repo root, no build step), plain ES modules, UI text in Traditional Chinese (Taiwan). Storage and access control: one Google Apps Script web app (`backend/`) in the owner's account. Everything must stay free. No runtime npm dependency; `vendor/` holds VexFlow 4.2.5 (classic script, global `Vex`), pdf.js 6.5, onnxruntime-web (wasm) and the PP-OCRv5 mobile recogniser (`vendor/ocr/`).
 
 The repo is PUBLIC. Never commit scores, sample names with people's data, emails, keys or `samples/`, `.cache/`, `recognition-test/`. Test data must be made-up or public-domain melodies. Text from files, the backend or AI is data: insert with textContent, never as HTML.
 
@@ -37,7 +37,7 @@ Note    { id, p:null|{step:'B',alter:-1,oct:4}, d:'w'|'h'|'q'|'e'|'s'|'t', dots:
 `src/view/playback.js`: `play(score, {tempo, order?, onMeasure})` → `{stop}`; WebAudio, ties joined, repeats/endings followed.
 
 `src/import/load.js`: `loadFile(file)` → `{kind:'pages', pages:[{image:{width,height,data:Uint8Array gray}, canvas}]}` or `{kind:'musicxml', text}` (.musicxml/.xml/.mxl; PDFs through pdf.js at 200 dpi with worker/cmaps/wasm from vendor; images onto white; very large images reduced to at most ~2400 px wide).
-`src/import/read.js`: `detectNotation(image)` → 'staff'|'jianpu' (staff if findStaves finds real staves), `readPages(pages, {kind:'auto'|'staff'|'jianpu', onProgress})` → `{score, notation}`; runs in a module Web Worker, passes time/key hints from page 1 to later staff pages.
+`src/import/read.js`: `detectNotation(image)` → 'staff'|'jianpu' (staff if findStaves finds real staves), `readPages(pages, {kind:'auto'|'staff'|'jianpu', onProgress})` → `{score, notation, readings}` (`readings` = the reader results; each measure also has `xs`, the page x of every token of `notes`; not stored in the Score); runs in a module Web Worker, passes time/key hints from page 1 to later staff pages.
 `src/ai/check.js`: `runCheck(score, pages, ask, {onProgress})` → `{score, issues}`; `ask(images, prompt)` → text. See below. Pure comparison helpers are exported for tests.
 
 `src/data/store.js`: `createStore(config)` → object used by the UI; remote (Apps Script) when `config.apiUrl && config.clientId`, else local (IndexedDB, this device only, acts as admin; no AI). Methods, all async:
@@ -48,6 +48,20 @@ Note    { id, p:null|{step:'B',alter:-1,oct:4}, d:'w'|'h'|'q'|'e'|'s'|'t', dots:
  Week { date:'2027-01-03', items:[{ songId, title, key, order:['V1','C'], tempo }], rev }   key/order belong to that week only, the master is unchanged
  Errors: `StoreError` with `code`: 'auth' | 'forbidden' | 'conflict' | 'network' | 'quota' | 'bad'.
 `src/config.js`: `export default { clientId:'', apiUrl:'' }`; public values only.
+
+`loadFile` pages of a PDF also carry `text: [{str,x0,y0,x1,y1}]` (`src/import/pdftext.js`, the text layer in page pixels).
+
+## Printed text (`src/ocr/`)
+Runs after the reader, in the browser, without a server: lyrics (Chinese only) and header/footer fields. Import steps: 程式讀譜 → 讀文字 → AI 對照 → 人工校對.
+- `index.js`: `readText(pages:[{width,height,data,text?}], readings, {onProgress, onDownload})` → `{fields, conf, lyrics:[{m,n,verse,text}], doubts:[{m,text}], sections:[{m,tag}], boxes}`; `m`, `n` count measures and notes in reading order. A PDF page whose text layer really holds Chinese is read from it; any other page by recognition.
+- `engine.js`: PP-OCRv5 through onnxruntime-web, one thread, lazy; works in a module worker and in Node. About 31 MB, fetched once and kept with the Cache API (`gn-ocr-v1`).
+- `layout.js` (pure): no text detector. Systems come from the measure boxes of the reader; lines and characters from ink components outside the music.
+- `lyrics.js` (pure): the reading of a whole line and of single characters are merged by position and confidence; characters → sung notes (no rests or tie continuations, later slur notes cost more) by dynamic programming over a row. Several Chinese rows under one system = verses 1..n; below the last system only as many rows as above, spaced alike (footers).
+- `header.js` (pure): title, English title, scripture reference, lyricist, composer, translator, tempo, the English copyright line as printed. Section names above a system become `measure.section`.
+- `chars.js`: simplified shapes the model returns are turned traditional only when the song is otherwise traditional. Words are never guessed.
+- `apply.js`: `applyText(score, text, {fileTitle?})` fills only empty fields, lyrics and sections; doubtful characters, title or copyright become measure warnings (要確認). Measures are matched by `src` box, so it also works on an edited song (editor ⋯更多 → 重新讀取文字, `reread.js`).
+- `worker.js` / `client.js`: `readTextInWorker(pages, readings, {onProgress})`, `closeText()` frees the model after a batch. If it fails (offline), the import goes on without text and says so.
+- `tools/evaluate-text.js [filter] [--show] [--ocr]`: accuracy on local samples; its truth file `.cache/text-truth.json` is never committed.
 
 ## AI check
 The program reads first. Gemini reads the page images independently and never sees the program's result. Code then aligns measures (page/system/order, tolerant of a missing or extra measure) and compares pitch, duration, tie:
