@@ -1,1 +1,1 @@
-{ "name": "grace-note-score-editor", "private": true, "type": "module" }
+{ "name": "grace-note-score-editor", "version": "1.0.0", "private": true, "type": "module" }
