@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { newMeasure, noteBeats, transposeScore, blankScore } from '../../src/core/score.js';
+import { KEY_CHOICES, STEPS, keyAlter } from '../../src/core/pitch.js';
 import { fromReader } from '../../src/core/convert.js';
 import { jianpuNotes, noteValue } from '../../src/view/jianpu.js';
 import { notes } from './fixtures.js';
@@ -84,6 +85,31 @@ test('key change in the middle of a song', () => {
   const s = score('G', '4/4', 'q:G4 q:B4 q:D5 q:G4', { notes: 'q:Ab4 q:C5 q:Eb5 q:Db5', key: 'Ab' }, 'q:G4 h.:Ab4');
   assert.deepEqual(written(s), ['1 3 5 1', '1 3 5 4', '7, 1']);
   roundTrip(s);
+  const moved = transposeScore(s, 'Db');
+  assert.equal(moved.measures[1].key, 'D');
+  assert.equal(jianpuNotes(moved)[1][0].digit, '1');
+  assert.equal(jianpuNotes(moved)[1][0].accidental, null);
+});
+
+test('transposing a key-changing song preserves jianpu digits and accidentals across all keys', () => {
+  const noteOf = (key, deg, extra = 0) => {
+    const i = STEPS.indexOf(key[0]) + deg;
+    const step = STEPS[i % 7];
+    const alter = keyAlter(key, step) + extra;
+    const sign = alter > 0 ? '#'.repeat(alter) : alter < 0 ? 'b'.repeat(-alter) : '';
+    return `q:${step}${sign}${4 + Math.floor(i / 7)}`;
+  };
+  const sig = s => jianpuNotes(s).map(m => m.map(n => [n.digit, n.accidental]));
+  for (const [k1, k2] of [['G', 'Ab'], ['C', 'E'], ['B', 'Db'], ['F', 'G']]) {
+    const s = score(k1, '4/4',
+      [0, 2, 4, 3].map((d, i) => noteOf(k1, d, i === 3 ? 1 : 0)).join(' '),
+      { key: k2, notes: [0, 1, 2, 5].map(d => noteOf(k2, d)).join(' ') },
+      [4, 6, 6, 0].map((d, i) => noteOf(k2, d, i === 1 ? -1 : 0)).join(' '));
+    const want = sig(s);
+    for (const to of KEY_CHOICES) {
+      assert.deepEqual(sig(transposeScore(s, to)), want, `${k1}->${k2} to ${to}`);
+    }
+  }
 });
 
 test('six-eight and an empty song', () => {

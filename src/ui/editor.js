@@ -117,7 +117,7 @@ export async function show(el, ctx, { id, query }) {
     return null;
   }
 
-  const setPitch = p => patchNote({ p: mapper().back(p), slash: false });
+  const setPitch = p => patchNote({ p: mapper().back(p, selected.m), slash: false });
   const setValue = d => need() && patchNote({ d, dots: 0 });
   const toggleDot = () => need() && patchNote({ dots: note().dots ? 0 : 1 });
   function toggleRest() {
@@ -162,7 +162,7 @@ export async function show(el, ctx, { id, query }) {
     const list = score().measures[selected.m].notes;
     const at = selected.n === null ? list.length : selected.n + 1;
     const like = list[at - 1];
-    const p = like?.p ?? mapper().back(nearestPitch('B', null, viewKey()));
+    const p = like?.p ?? mapper().back(nearestPitch('B', null, viewKey()), selected.m);
     const m = selected.m;
     selected = { m, n: at };
     edit(insertNote(score(), m, at, newNote({ p, d: like?.d ?? 'q', dots: like?.dots ?? 0 })));
@@ -348,7 +348,8 @@ export async function show(el, ctx, { id, query }) {
       let text = input.value.trim();
       if (text === value) return;
       if (type === 'chord') {
-        if (text && week && now().key !== score().key) text = transposeChord(text, now().key, score().key);
+        const from = keyAt(view(), m), to = keyAt(score(), m);
+        if (text && from !== to) text = transposeChord(text, from, to);
         edit(setChord(score(), m, at, text));
       } else edit(setLyric(score(), m, n, verse, text));
     };
@@ -573,7 +574,7 @@ export async function show(el, ctx, { id, query }) {
   function drawIssues() {
     const items = reviewItems(score());
     const map = mapper();
-    const shown = list => list.map(n => n.p ? { ...n, p: map.to(n.p) } : n);
+    const shown = (list, m) => list.map(n => n.p ? { ...n, p: map.to(n.p, m) } : n);
     const choice = (top, bottom, run) => h('button', { type: 'button', class: 'choice', onclick: run }, h('strong', null, top), h('span', null, bottom));
     replace(issues,
       h('h2', null, items.length ? `${items.length} 處要確認` : '校對完成'),
@@ -581,7 +582,7 @@ export async function show(el, ctx, { id, query }) {
         const head = h('button', { type: 'button', class: 'link measure-link', onclick: () => goTo(it.m) }, `第 ${it.m + 1} 小節`);
         let choices;
         if (it.kind === 'diff' && it.ai) {
-          const d = diffLabels(shown(it.program), shown(it.ai));
+          const d = diffLabels(shown(it.program, it.m), shown(it.ai, it.m));
           choices = h('div', { class: 'choices' },
             choice(d.program, '採用程式', () => edit(dismissItem(score(), it))),
             choice(d.ai, '採用 AI', () => { selected = { m: it.m, n: null }; edit(adoptAI(score(), it)); }));

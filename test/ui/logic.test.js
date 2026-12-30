@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { blankScore, setMeasure, setNote, newNote, transposeScore } from '../../src/core/score.js';
-import { midi } from '../../src/core/pitch.js';
+import { blankScore, setMeasure, setNote, newNote, transposeScore, keyAt } from '../../src/core/score.js';
+import { KEY_CHOICES, keyAlter, midi, transposeChord } from '../../src/core/pitch.js';
 import * as L from '../../src/ui/logic.js';
 
 const note = (step, oct, more) => newNote({ p: { step, oct, alter: 0 }, d: 'q', ...more });
@@ -43,6 +43,71 @@ test('pitches typed in the week key go back to the master key', () => {
   });
   assert.equal(L.inWeek(score, { key: 'A', tempo: 90 }).tempo, 90);
   assert.equal(L.inWeek(score, { key: 'C' }), score);
+});
+
+test('editing in a week key and transposing review after a key change', () => {
+  let score = setMeasure(blankScore({ title: 'Mod', key: 'G', measures: 3 }), 0, {
+    notes: [note('G', 4), note('B', 4)],
+    chords: [{ at: 0, text: 'G' }],
+  });
+  score = setMeasure(score, 1, {
+    key: 'Ab',
+    notes: [newNote({ p: { step: 'A', alter: -1, oct: 4 }, d: 'q' }), newNote({ p: { step: 'C', alter: 0, oct: 5 }, d: 'q' })],
+    chords: [{ at: 0, text: 'Fm' }],
+  });
+  score = setMeasure(score, 2, {
+    notes: [newNote({ p: { step: 'E', alter: -1, oct: 5 }, d: 'q' })],
+  });
+
+  const view = L.inWeek(score, { key: 'Db' });
+  assert.equal(keyAt(view, 1), 'D');
+  const map = L.pitchMapper(score, view);
+  assert.deepEqual(map.to(score.measures[1].notes[0].p, 1), { step: 'D', alter: 0, oct: 4 });
+  assert.deepEqual(map.back({ step: 'D', alter: 0, oct: 4 }, 1), { step: 'A', alter: -1, oct: 4 });
+
+  // Edit a note in measure 2 (after the key change) using the week key (D major): F#4 -> C5 in Ab
+  const editedPitch = L.stepPitch(view.measures[1].notes[0].p, 2, keyAt(view, 1)); // F#4 in D
+  assert.deepEqual(editedPitch, { step: 'F', alter: 1, oct: 4 });
+  const stored = setNote(score, 2, 0, { p: map.back(editedPitch, 2) });
+  assert.deepEqual(stored.measures[2].notes[0].p, { step: 'C', alter: 0, oct: 5 });
+  assert.deepEqual(L.inWeek(stored, { key: 'Db' }).measures[2].notes[0].p, editedPitch);
+
+  // Chord typed in the week key after the key change maps back using keyAt on both sides
+  const chordBack = transposeChord('Bm7', keyAt(view, 1), keyAt(score, 1));
+  assert.equal(chordBack, 'Fm7');
+  assert.equal(L.inWeek(setMeasure(score, 1, { chords: [{ at: 0, text: chordBack }] }), { key: 'Db' }).measures[1].chords[0].text, 'Bm7');
+
+  // Review diffs on a measure after the key change move in that measure's key
+  const reviewed = L.attachReview(score, [{
+    m: 1, why: '和 AI 讀到的不同',
+    program: [score.measures[1].notes[0]],
+    ai: [newNote({ p: { step: 'B', alter: -1, oct: 4 }, d: 'q' })],
+  }]);
+  const movedReview = L.transposeReview(reviewed, transposeScore(reviewed, 'Db'));
+  assert.deepEqual(movedReview.review[0].program[0].p, { step: 'D', alter: 0, oct: 4 });
+  assert.deepEqual(movedReview.review[0].ai[0].p, { step: 'E', alter: 0, oct: 4 });
+
+  // First pitched note occurring after the key change still maps both sections accurately
+  const restFirst = setMeasure(score, 0, { notes: [newNote({ d: 'w' })] });
+  const restView = L.inWeek(restFirst, { key: 'Db' });
+  const restMap = L.pitchMapper(restFirst, restView);
+  assert.deepEqual(restMap.back({ step: 'D', alter: -1, oct: 4 }, 0), { step: 'G', alter: 0, oct: 4 });
+  assert.deepEqual(restMap.back({ step: 'D', alter: 0, oct: 4 }, 1), { step: 'A', alter: -1, oct: 4 });
+
+  // Round-trip pitchMapper across all 4 key changes and 12 target keys
+  const tonic = key => ({ step: key[0], alter: keyAlter(key, key[0]), oct: 4 });
+  for (const [k1, k2] of [['G', 'Ab'], ['C', 'E'], ['B', 'Db'], ['F', 'G']]) {
+    let s = setMeasure(blankScore({ key: k1, measures: 2 }), 0, { notes: [newNote({ p: tonic(k1) })] });
+    s = setMeasure(s, 1, { key: k2, notes: [newNote({ p: tonic(k2) })] });
+    for (const to of KEY_CHOICES) {
+      const v = L.inWeek(s, { key: to });
+      const pm = L.pitchMapper(s, v);
+      for (const m of [0, 1]) {
+        assert.deepEqual(pm.to(s.measures[m].notes[0].p, m), v.measures[m].notes[0].p, `to ${k1}->${k2} ${to} m${m}`);
+        assert.deepEqual(pm.back(v.measures[m].notes[0].p, m), s.measures[m].notes[0].p, `back ${k1}->${k2} ${to} m${m}`);
+      }
+    }
+  }
 });
 
 test('stepping and typing pitches follow the key signature', () => {

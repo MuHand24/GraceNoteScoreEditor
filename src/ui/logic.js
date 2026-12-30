@@ -1,6 +1,6 @@
 // Pure helpers of the UI (no DOM), tested in test/ui.
-import { KEY_CHOICES, STEPS, midi, keyAlter, transposePitch } from '../core/pitch.js';
-import { noteBeats, checkBeats, newNote, insertMeasure, setMeasure, transposeScore, newId } from '../core/score.js';
+import { KEY_CHOICES, STEPS, midi, keyAlter, interval, transposePitch } from '../core/pitch.js';
+import { noteBeats, checkBeats, newNote, insertMeasure, setMeasure, transposeScore, newId, keyAt } from '../core/score.js';
 import { sectionRanges } from '../view/playback.js';
 
 /* ---------- dates and weeks ---------- */
@@ -84,28 +84,23 @@ export function inWeek(score, { key, tempo } = {}) {
 }
 
 /**
- * How pitches move between a score and its transposition: { to(p), back(p) }.
- * The octave direction is read off the first pitched note of the two scores.
+ * How pitches move between a score and its transposition: { to(p, m?), back(p, m?) }.
+ * The semitone distance is read off the first pitched note of the two scores.
  */
 export function pitchMapper(from, to) {
-  let shift = 0;
+  let delta = interval(from.key, to.key).semis;
+  if (delta > 6) delta -= 12;
   outer: for (let m = 0; m < from.measures.length; m++) {
     for (let n = 0; n < from.measures[m].notes.length; n++) {
       const a = from.measures[m].notes[n].p, b = to.measures[m]?.notes[n]?.p;
-      if (a && b) { shift = Math.round((midi(b) - midi(transposePitch(a, from.key, to.key))) / 12); break outer; }
+      if (a && b) { delta = midi(b) - midi(a); break outer; }
     }
   }
-  const forward = p => from.key === to.key ? p : transposePitch(p, from.key, to.key, shift);
+  const shift = (a, b, want) => Math.round((want - interval(a, b).semis) / 12);
+  const move = (p, a, b, want) => !p || (a === b && !want) ? p : transposePitch(p, a, b, shift(a, b, want));
   return {
-    to: forward,
-    back(p) {
-      if (!p || from.key === to.key) return p;
-      for (const s of [0, -1, 1, -2, 2]) {
-        const q = transposePitch(p, to.key, from.key, s);
-        if (midi(forward(q)) === midi(p)) return q;
-      }
-      return transposePitch(p, to.key, from.key);
-    },
+    to: (p, m = 0) => move(p, keyAt(from, m), keyAt(to, m), delta),
+    back: (p, m = 0) => move(p, keyAt(to, m), keyAt(from, m), -delta),
   };
 }
 
@@ -230,6 +225,13 @@ export function adoptAI(score, item) {
 export function transposeReview(before, after) {
   if (!before.review?.length) return after;
   const map = pitchMapper(before, after);
-  const move = list => list && list.map(n => n.p ? { ...n, p: map.to(n.p) } : n);
-  return { ...after, review: before.review.map(r => ({ ...r, program: move(r.program), ai: move(r.ai) })) };
+  const at = new Map(before.measures.map((m, i) => [m.id, i]));
+  const move = (list, m) => list && list.map(n => n.p ? { ...n, p: map.to(n.p, m) } : n);
+  return {
+    ...after,
+    review: before.review.map(r => {
+      const m = at.get(r.mid) ?? 0;
+      return { ...r, program: move(r.program, m), ai: move(r.ai, m) };
+    }),
+  };
 }

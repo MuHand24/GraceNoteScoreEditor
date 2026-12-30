@@ -163,13 +163,19 @@ export function transposeScore(score, toKey) {
   if (!(toKey in KEYS)) throw new Error(`unknown key ${toKey}`);
   if (toKey === score.key) return score;
   const from = score.key, turn = KEYS[toKey] - KEYS[from], shift = octaveShift(score, toKey);
+  const delta = interval(from, toKey).semis + 12 * shift;
+  let oldKey = from, newKey = toKey;
   return {
     ...score, key: toKey,
-    measures: score.measures.map(m => ({
-      ...m,
-      key: m.key && keyOfFifths(KEYS[m.key] + turn),
-      notes: m.notes.map(n => n.p ? { ...n, p: transposePitch(n.p, from, toKey, shift) } : n),
-      chords: m.chords.map(c => ({ ...c, text: transposeChord(c.text, from, toKey) })),
-    })),
+    measures: score.measures.map(m => {
+      const key = m.key && keyOfFifths(KEYS[m.key] + turn);
+      if (m.key) { oldKey = m.key; newKey = key; }
+      const localShift = (delta - interval(oldKey, newKey).semis) / 12;
+      return {
+        ...m, key,
+        notes: m.notes.map(n => n.p ? { ...n, p: transposePitch(n.p, oldKey, newKey, localShift) } : n),
+        chords: m.chords.map(c => ({ ...c, text: transposeChord(c.text, oldKey, newKey) })),
+      };
+    }),
   };
 }

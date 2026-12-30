@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as S from '../../src/core/score.js';
-import { KEY_CHOICES, midi } from '../../src/core/pitch.js';
+import { KEY_CHOICES, STEPS, keyAlter, midi } from '../../src/core/pitch.js';
 import { kindOf, colorOf, fromPrinted, TAGS } from '../../src/core/sections.js';
 
 const q = (step, extra) => S.newNote({ p: { step, alter: 0, oct: 4 }, ...extra });
@@ -72,6 +72,68 @@ test('transposing changes everything and comes back', () => {
     assert.deepEqual(strip(S.transposeScore(moved, from)), strip(a), `${from} ${to} ${oct}`);
     const jump = midi(moved.measures[0].notes[0].p) - midi(a.measures[0].notes[0].p);
     assert.ok(Math.abs(jump) <= 11);
+  }
+});
+
+test('transposing a song that changes key in the middle', () => {
+  const bug = {
+    ...score(
+      { notes: [S.newNote({ p: { step: 'G', alter: 0, oct: 4 } })], chords: [{ at: 0, text: 'G' }] },
+      { key: 'Ab', notes: [S.newNote({ p: { step: 'A', alter: -1, oct: 4 } })], chords: [{ at: 0, text: 'Fm' }] }),
+    key: 'G',
+  };
+  const movedBug = S.transposeScore(bug, 'Db');
+  assert.equal(movedBug.measures[1].key, 'D');
+  assert.deepEqual(movedBug.measures[1].notes[0].p, { step: 'D', alter: 0, oct: 5 });
+  assert.equal(movedBug.measures[1].chords[0].text, 'Bm');
+
+  const scalePitch = (key, deg, oct = 4) => {
+    const i = STEPS.indexOf(key[0]) + deg;
+    const step = STEPS[i % 7];
+    return { step, alter: keyAlter(key, step), oct: oct + Math.floor(i / 7) };
+  };
+  const nameOf = p => p.step + (p.alter > 0 ? '#' : p.alter < 0 ? 'b' : '');
+  const rootDegrees = (text, key) => {
+    const base = STEPS.indexOf(key[0]);
+    const tonic = midi({ step: key[0], alter: key[1] === '#' ? 1 : key[1] === 'b' ? -1 : 0, oct: 4 });
+    return [...text.matchAll(/(^|\/)([A-G])([#b]?)/g)].map(([, , step, acc]) => {
+      const semi = midi({ step, alter: acc === '#' ? 1 : acc === 'b' ? -1 : 0, oct: 4 });
+      return [(STEPS.indexOf(step) - base + 7) % 7, (semi - tonic + 12) % 12];
+    });
+  };
+  const sectionNotes = (key, degs) => degs.map(d => S.newNote({ p: scalePitch(key, d) }));
+  const sectionChords = key => [
+    { at: 0, text: nameOf(scalePitch(key, 0)) },
+    { at: 1, text: `${nameOf(scalePitch(key, 5))}m` },
+    { at: 2, text: `${nameOf(scalePitch(key, 3))}maj7` },
+    { at: 3, text: `${nameOf(scalePitch(key, 4))}7/${nameOf(scalePitch(key, 2))}` },
+  ];
+
+  for (const [k1, k2] of [['G', 'Ab'], ['C', 'E'], ['B', 'Db'], ['F', 'G']]) {
+    const orig = {
+      ...score(
+        { notes: sectionNotes(k1, [0, 1, 2, 3, 4, 5, 6]), chords: sectionChords(k1) },
+        { key: k2, notes: sectionNotes(k2, [0, 1, 2, 3]), chords: sectionChords(k2) },
+        { notes: sectionNotes(k2, [4, 5, 6, 0]), chords: sectionChords(k2) }),
+      key: k1,
+    };
+    const origMidis = orig.measures.flatMap(m => m.notes.map(n => midi(n.p)));
+    for (const to of KEY_CHOICES) {
+      const tag = `${k1}->${k2} to ${to}`;
+      const moved = S.transposeScore(orig, to);
+      const movedMidis = moved.measures.flatMap(m => m.notes.map(n => midi(n.p)));
+      const deltas = movedMidis.map((v, i) => v - origMidis[i]);
+      assert.ok(deltas.every(d => d === deltas[0]), `uniform semitones: ${tag}`);
+      moved.measures.forEach((m, mi) => {
+        const curKey = S.keyAt(moved, mi), origKey = S.keyAt(orig, mi);
+        for (const n of m.notes) assert.ok(Math.abs(n.p.alter) <= 1, `no double accidental: ${tag} m${mi}`);
+        m.chords.forEach((c, ci) => {
+          assert.deepEqual(rootDegrees(c.text, curKey), rootDegrees(orig.measures[mi].chords[ci].text, origKey), `chord degree: ${tag} m${mi} ${c.text}`);
+        });
+      });
+      const back = S.transposeScore(moved, k1);
+      assert.deepEqual(back.measures.flatMap(m => m.notes.map(n => midi(n.p))), origMidis, `round-trip midi: ${tag}`);
+    }
   }
 });
 
