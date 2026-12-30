@@ -8,12 +8,12 @@
 import { renderScore } from '../../src/view/staff-view.js';
 import { renderSheet } from '../../src/view/sheet.js';
 import { exportPdf, renderOverview, downloadBlob } from '../../src/view/pdf.js';
-import { song, compound, stress } from './fixtures.js';
+import { song, compound, stress, tags } from './fixtures.js';
 
 const q = new URLSearchParams(location.search), mode = q.get('mode') || 'sheet';
 const out = document.getElementById('out');
-const which = { 2: compound, 3: stress }[q.get('song')] || song;
-const order = which === stress ? Array(6).fill(['I', 'V1', 'PC', 'V2', 'C1', 'C2', 'B', 'Tag', 'O']).flat().slice(0, 40) : which === song ? ['V1', 'V2', 'C', 'C', 'B', 'Tag'] : ['I', 'V', 'PC', 'V'];
+const which = { 2: compound, 3: stress, 4: tags }[q.get('song')] || song;
+const order = which === tags ? ['I', 'V1', 'PC', 'Tag', 'C', 'B', 'O', 'V2'] : which === stress ? Array(6).fill(['I', 'V1', 'PC', 'V2', 'C1', 'C2', 'B', 'Tag', 'O']).flat().slice(0, 40) : which === song ? ['V1', 'V2', 'C', 'C', 'B', 'Tag'] : ['I', 'V', 'PC', 'V'];
 try {
   if (mode === 'view') {
     const host = out.appendChild(document.createElement('div'));

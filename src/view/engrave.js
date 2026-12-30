@@ -60,11 +60,10 @@ function beatUnit(time) {
 function prepare(score) {
   const ms = score.measures;
   const prepared = [];
-  let section = null, prevTie = null;
+  let prevTie = null;
   ms.forEach((measure, i) => {
     const key = keyAt(score, i), time = timeAt(score, i);
     const want = expectedBeats(score, i) || 4;
-    if (measure.section) section = measure.section;
     const accState = new Map();
     let at = 0;
     const notes = measure.notes.map((note, n) => {
@@ -141,8 +140,9 @@ function prepare(score) {
 
     const prevKey = i ? keyAt(score, i - 1) : key;
     prepared.push({
-      i, measure, key, time, section, notes, beams, tuplets, columns,
-      sectionStart: !!measure.section,
+      i, measure, key, time, notes, beams, tuplets, columns,
+      tag: measure.section || null,
+      tagW: measure.section ? textWidth(measure.section, TAG) + 12 : 0,
       keyChange: prevKey !== key ? prevKey : null,
       timeChange: i === 0 || timeAt(score, i - 1) !== time,
     });
@@ -175,6 +175,8 @@ function place(line, f) {
   let lastChord = null;
   line.forEach(({ pm, head }) => {
     const cols = pm.columns, pos = [];
+    // The section tag sits on the chord row, so a chord may not start before the tag ends.
+    if (pm.tag) lastChord = Math.max(lastChord ?? 0, x + pm.tagW);
     let prevX = null, prev = null;
     for (const c of cols) {
       let cx;
@@ -263,7 +265,7 @@ function justify(line, width, isLast) {
 }
 
 // Vertical room above and below the staff for one line.
-function measureHeights(line, spans, verses) {
+function measureHeights(line, spans, curved, verses) {
   let top = 0, bottom = 40;
   for (const { pm } of line) {
     for (const it of pm.notes) {
@@ -271,21 +273,22 @@ function measureHeights(line, spans, verses) {
       const stem = it.rest || it.d === 'w' ? 8 : 38;
       top = Math.min(top, it.up ? y - stem : y - 7);
       bottom = Math.max(bottom, it.up || it.rest ? y + 7 : y + stem);
+      if (curved.has(`${it.m},${it.n}`)) top = Math.min(top, y - 24); // a tie or slur arching above
     }
     if (pm.tuplets.length) top = Math.min(top, -22, ...pm.tuplets.flat().map(it => (it.up ? headY(it.dia) - 56 : headY(it.dia) - 24)));
   }
   const has = f => line.some(({ pm }) => f(pm));
   const chordY = Math.min(-19, top - 7);
-  let above = has(pm => pm.columns.some(c => c.chord)) ? chordY - 19 : top - 4;
+  let above = has(pm => pm.columns.some(c => c.chord)) ? chordY - 17 : top - 4;
   above = Math.min(above, -20);
   const markRow = has(pm => pm.measure.marks?.length || spans.some(s => s.from <= pm.i && s.to >= pm.i));
   const markY = above - 4;
   if (markRow) above -= 24;
-  const tagY = above - 6;
-  if (has(pm => pm.section)) above -= 27;
-  const lyricY = bottom + 21;
+  // Section tags share the chord row; without chords they only need their own height.
+  if (has(pm => pm.tag)) above = Math.min(above, chordY - 17);
+  const lyricY = bottom + 20;
   const below = verses ? lyricY + (verses - 1) * 22 + 7 : bottom + 6;
-  return { top: -above + 2, below, chordY, markY, tagY, lyricY };
+  return { top: -above + 2, below, chordY, markY, lyricY };
 }
 
 /**
@@ -298,11 +301,13 @@ export function engrave(score, { width, measuresPerLine } = {}) {
   const lines = breakLines(VF, pms, width, measuresPerLine).map(list => toLine(VF, list));
   const spans = endingSpans(score.measures);
   const curves = findCurves(pms);
+  // Curves go opposite the stem of their first note: these ends arch upwards.
+  const curved = new Set(curves.filter(c => !c.a.up).flatMap(c => [`${c.a.m},${c.a.n}`, `${c.b.m},${c.b.n}`]));
   return lines.map((line, index) => {
     const placed = justify(line, width, index === lines.length - 1);
     const shrink = Math.min(1, width / placed.width);
     const verses = Math.max(0, ...line.flatMap(({ pm }) => pm.notes.map(it => (it.note.lyrics || []).reduce((n, t, v) => t ? v + 1 : n, 0))));
-    const h = measureHeights(line, spans, verses);
+    const h = measureHeights(line, spans, curved, verses);
     return {
       measures: line.map(({ pm }) => pm.i),
       width: placed.width * shrink,
@@ -339,22 +344,12 @@ function drawLine(VF, ctx, { line, placed, h, spans, curves, x, y, k, opts }) {
     if (opts.issues?.has(pm.i)) el(group, 'rect', { x: x0 + 1, y: staffY - 14, width: x1 - x0 - 2, height: 68, fill: '#ffe48a', stroke: 'none' });
   });
 
-  // Section stripe and tag (behind everything else).
+  // Section tags: only where a section starts.
   line.forEach(({ pm }, j) => {
-    if (!pm.section) return;
-    const x0 = placed.bars[j], x1 = placed.bars[j + 1], color = colorOf(pm.section);
-    const ty = staffY + h.tagY;
-    let from = x0;
-    if (pm.sectionStart) {
-      const w = textWidth(pm.section, TAG) + 12;
-      swipe(group, x0 + 2, ty - 16, w, 19, color);
-      addText(group, x0 + 8, ty, pm.section, TAG);
-      from = x0 + w + 4;
-    }
-    // Neighbouring measures of one section join; a new section leaves a gap.
-    const next = line[j + 1]?.pm;
-    const to = x1 - (next && next.sectionStart ? 8 : 0);
-    if (to > from) el(group, 'rect', { x: from, y: ty - 4, width: to - from + .5, height: 7, fill: color, stroke: 'none' });
+    if (!pm.tag) return;
+    const x0 = placed.bars[j], ty = staffY + h.chordY;
+    swipe(group, x0 + 2, ty - 16, pm.tagW, 19, colorOf(pm.tag));
+    addText(group, x0 + 8, ty, pm.tag, TAG);
   });
 
   line.forEach(({ pm }, j) => {

@@ -6,7 +6,7 @@ import { colorOf } from '../core/sections.js';
 export const PAGE = { w: 595, h: 842 };
 const MARGIN = 34;
 const SCALE = .56;          // VexFlow units -> points: staff height about 8 mm
-const GAP = 10;             // between systems, points
+const GAP = 7;              // between systems, points
 const ORDER = { size: 12.5, weight: 700, font: LATIN_FONT };
 
 export const defaultOrder = score => sectionRanges(score).map(r => r.tag).filter(Boolean);

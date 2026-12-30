@@ -44,6 +44,23 @@ export const song = {
   ],
 };
 
+// Sections that start mid-line: with a chord on beat 1, under an ending bracket, before high notes and slurs, without chords.
+export const tags = {
+  id: 'd', title: '段落標籤測試', subtitle: '', credits: '', key: 'G', time: '4/4', tempo: null, source: 'blank',
+  measures: [
+    m('q:G4 q:A4 q:B4 q:C5', { section: 'I', chords: c([0, 'G']) }),
+    m('q:G4 q:A4 q:B4 q:C5', { section: 'V1', chords: c([0, 'Cmaj7']) }),
+    m('q:D5 q:E5 h:D5', { start: 'repeat' }),
+    m('q:G5( q:B5 h:A5)', { section: 'PC', chords: c([0, 'Am7'], [2, 'D']) }),
+    m('w:B4', { ending: 1, end: 'repeat', section: 'Tag', chords: c([0, 'G']), newSystem: true }),
+    m('w:A5~', { ending: 2, section: 'C', chords: c([0, 'D']), marks: ['Fine'] }),
+    m('h:A5 h:G4'),
+    m('q:C6 q:B5 h:G5', { section: 'B' }),
+    m('q:E5( q:F#5 h:G5)', { section: 'O', newSystem: true }, 0),
+    m('h:F#5~ h:F#5', { section: 'V2', end: 'final' }, 0),
+  ],
+};
+
 export const compound = {
   id: 'b', title: '六八拍測試', subtitle: '', credits: '', key: 'E', time: '6/8', tempo: 60, source: 'blank',
   measures: [
