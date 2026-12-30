@@ -4,6 +4,7 @@ import { loadEngine } from './engine.js';
 import { systemsOf, textComponents, rowsOf, phrasesOf, charactersOf, mayBeChinese, wordsOf, cropLine, rowsFromText } from './layout.js';
 import { combine, pairUp, needsSecondLook, sungNotes, alignRow } from './lyrics.js';
 import { readHeader, sectionTag } from './header.js';
+import { chordTokens, withSigns, mainChords, placeChords, inKey, lostSign, oddSpelling } from './chords.js';
 import { isHan, isLetter, usual, isTraditional, toTraditional } from './chars.js';
 
 const median = a => { const s = [...a].sort((p, q) => p - q); return s.length ? s[s.length >> 1] : 0; };
@@ -23,11 +24,33 @@ async function readPhrase(engine, image, box, margin) {
   return (await engine.read(crop.data, crop.width)).map(o => ({ c: o.c, conf: o.conf, seen: o.seen, x: crop.toPage(o.at) }));
 }
 
+/**
+ * A comma at the very end of a line is often left out of its reading: where the ink has one there, read again with
+ * more white after it and take only the punctuation.
+ */
+async function trailingComma(engine, image, phrase, components) {
+  const last = phrase.chars.at(-1), h = phrase.y1 - phrase.y0;
+  if (!last || !isHan(last.c)) return;
+  // small and low: the last piece of the phrase, or one just after it that its row did not take in
+  const commaLike = c => c.x1 - c.x0 <= h * .3 && c.y1 - c.y0 <= h * .45 && c.y0 + c.y1 >= 2 * phrase.y0 + 1.2 * h;
+  const end = phrase.parts.reduce((a, b) => b.x1 > a.x1 ? b : a);
+  if (!commaLike(end) && !components.some(c => c.x0 >= phrase.x1 && c.x0 < phrase.x1 + h * .4 && c.y0 < phrase.y1 && commaLike(c))) return;
+  for (const margin of [.25, .15]) {
+    const again = await readPhrase(engine, image, { x0: phrase.x0, y0: phrase.y0, x1: phrase.x1 + h * .5, y1: phrase.y1 }, margin);
+    const [before, mark] = again.slice(-2);
+    if (before?.c === last.c && /[,，、;；]/.test(mark?.c ?? '')) return void phrase.chars.push(mark);
+  }
+}
+
+/** Rows of ink outside the music, cut into phrases. */
+function inkRows(image, systems, unit, components = textComponents(image, unit)) {
+  const inMusic = c => { const y = (c.y0 + c.y1) / 2; return systems.some(s => y > s.top && y < s.floor); };
+  return rowsOf(components.filter(c => !inMusic(c)), unit).map(row => ({ y0: row.y0, y1: row.y1, h: row.h, phrases: phrasesOf(row) }));
+}
+
 /** Rows of a page with their phrases read, leaving out the music itself. */
 async function ocrRows(engine, image, systems, unit, tick) {
-  const inMusic = c => { const y = (c.y0 + c.y1) / 2; return systems.some(s => y > s.top && y < s.floor); };
-  const rows = rowsOf(textComponents(image, unit).filter(c => !inMusic(c)), unit)
-    .map(row => ({ y0: row.y0, y1: row.y1, h: row.h, phrases: phrasesOf(row) }));
+  const components = textComponents(image, unit), rows = inkRows(image, systems, unit, components);
   // between two systems, long lines that cannot be Chinese (translations) are not worth reading
   const wanted = rows.flatMap(row => {
     const cy = (row.y0 + row.y1) / 2;
@@ -39,6 +62,7 @@ async function ocrRows(engine, image, systems, unit, tick) {
   let done = 0;
   for (const phrase of wanted) {
     phrase.chars = await readPhrase(engine, image, phrase);
+    await trailingComma(engine, image, phrase, components);
     tick(++done / wanted.length);
   }
   return rows;
@@ -147,6 +171,126 @@ async function rowCharacters(engine, image, row) {
   return out;
 }
 
+/**
+ * A chord's small signs (a raised sharp, an m set apart) can fall into another row: the box of a phrase,
+ * widened over the ink that hangs on to it.
+ */
+function grown(phrase, components) {
+  const h = phrase.y1 - phrase.y0, box = { x0: phrase.x0, y0: phrase.y0, x1: phrase.x1, y1: phrase.y1 };
+  for (const c of components) { // left to right
+    if (c.x0 < phrase.x0 || c.x0 > box.x1 + h * .4 || c.x1 <= box.x1 && c.y0 >= box.y0 && c.y1 <= box.y1) continue;
+    if (c.x1 - c.x0 > h * 1.3 || c.y1 - c.y0 > h * 1.5 || c.y0 < phrase.y0 - h * .7 || c.y1 > phrase.y1 + h * .3 || c.y1 < phrase.y0) continue;
+    box.x1 = Math.max(box.x1, c.x1); box.y0 = Math.min(box.y0, c.y0); box.y1 = Math.max(box.y1, c.y1);
+  }
+  return box;
+}
+
+// a reading with a sharp or flat more is the better one: small signs are lost far more often than made up
+const score = tokens => tokens.filter(t => t.text).length * 10 - tokens.filter(t => !t.text).length * 5
+  + 2 * tokens.reduce((n, t) => n + (t.text?.match(/[#b]/g)?.length ?? 0), 0) + Math.min(1, ...tokens.map(t => t.conf));
+
+/** The chords of one phrase: [{ x0, x1, text, conf }], x0 the left edge of the symbol. */
+async function chordsOfPhrase(engine, image, phrase, components) {
+  if (/\p{Script=Han}/u.test((phrase.chars ?? []).map(o => o.c).join(''))) return [];
+  let chars = phrase.chars ?? await readPhrase(engine, image, phrase);
+  const read = (list, box) => chordTokens(withSigns(image, phrase.parts, box, list));
+  let tokens = read(chars, phrase);
+  // worth a second look: it begins like a chord and is not surely read, or ink hangs on to it
+  const printed = chars.map(o => o.c).join('').trim();
+  if (/^[(（]?\s*[A-G\/]/.test(printed) && (tokens.length || printed.length <= 12)) {
+    const box = grown(phrase, components), more = box.x1 > phrase.x1 + 1 || box.y0 < phrase.y0 - 1;
+    if (more || !tokens.length || tokens.some(t => !t.text || t.conf < .97)) {
+      for (const margin of [.25, .15, .4]) {
+        if (!more && margin === .25) continue;
+        const again = await readPhrase(engine, image, box, margin), found = read(again, box);
+        if (found.length && (!tokens.length || score(found) > score(tokens) || more && margin === .25 && score(found) > score(tokens) - .2)) tokens = found, chars = again;
+        if (found.length && found.every(t => t.text && t.conf >= .97)) break;
+      }
+      if (more) phrase = { ...phrase, x1: box.x1 };
+    }
+  }
+  if (!tokens.length) return [];
+  // the recogniser's places are rough: the left edge of the ink where a symbol begins is exact
+  const edges = [...phrase.parts].sort((a, b) => a.x0 - b.x0).reduce((list, c) => {
+    if (list.length && c.x0 - list.at(-1).x1 < (phrase.y1 - phrase.y0) * .3) list.at(-1).x1 = Math.max(list.at(-1).x1, c.x1);
+    else list.push({ x0: c.x0, x1: c.x1 });
+    return list;
+  }, []);
+  const lefts = tokens.map((t, k) => k ? edges.reduce((best, e) => Math.abs(e.x0 - t.x) < Math.abs(best - t.x) ? e.x0 : best, t.x - (phrase.y1 - phrase.y0) * .3) : phrase.x0);
+  return tokens.map((t, k) => ({ x0: lefts[k], x1: lefts[k + 1] ?? phrase.x1, text: t.text, conf: t.conf }));
+}
+
+/** The page without its long thin level lines: a symbol resting on a volta bracket is otherwise one piece with it. */
+function withoutRules(image, unit) {
+  const { width, height } = image, data = image.data.slice(), thick = Math.max(3, unit * .2);
+  const dark = i => image.data[i] < 165;
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    let end = x;
+    while (end < width && dark(y * width + end)) end++;
+    if (end - x > unit * 3) for (let i = x; i < end; i++) {
+      let run = 1;
+      for (let v = y - 1; v >= 0 && run <= thick && dark(v * width + i); v--) run++;
+      for (let v = y + 1; v < height && run <= thick && dark(v * width + i); v++) run++;
+      if (run <= thick) data[y * width + i] = 255;
+    }
+    x = end;
+  }
+  return { width, height, data };
+}
+
+/** A phrase cut at the gaps wider than a space, if it has any. */
+function pieces(phrase) {
+  const out = [], h = phrase.y1 - phrase.y0;
+  for (const c of [...phrase.parts].sort((a, b) => a.x0 - b.x0)) {
+    const last = out.at(-1);
+    if (last && c.x0 - last.x1 < h * .7) {
+      last.parts.push(c);
+      Object.assign(last, { x1: Math.max(last.x1, c.x1), y0: Math.min(last.y0, c.y0), y1: Math.max(last.y1, c.y1) });
+    } else out.push({ ...c, parts: [c] });
+  }
+  return out.length > 1 ? out : [];
+}
+
+/** The chords above each system, placed on beats. -> [{ m, at, text, conf, doubt }] (text null: not readable) */
+async function readChords(engine, page, systems, unit, key, read) {
+  const image = withoutRules(page, unit), components = textComponents(image, unit).sort((a, b) => a.x0 - b.x0), out = [];
+  const rows = inkRows(image, systems, unit, components);
+  // what the lyrics and header already read need not be read again
+  const place = p => `${p.x0} ${p.y0} ${p.x1} ${p.y1}`, known = new Map(read.flatMap(r => r.phrases).map(p => [place(p), p.chars]));
+  for (let i = 0; i < systems.length; i++) {
+    const system = systems[i], above = [];
+    for (const row of rows) {
+      const cy = (row.y0 + row.y1) / 2;
+      // a box stretched by stacked digits or a high note reaches into the chords of the next system
+      if (cy >= system.top || cy < system.top - unit * 5 || i && cy <= (systems[i - 1].top + systems[i - 1].floor) / 2) continue;
+      const chords = [];
+      for (const phrase of row.phrases) {
+        if (phrase.x1 < system.x0 - unit || phrase.x0 > system.x1 + unit) continue;
+        phrase.chars = known.get(place(phrase));
+        if (!phrase.chars?.length) phrase.chars = await readPhrase(engine, image, phrase);
+        const whole = await chordsOfPhrase(engine, image, phrase, components);
+        if (whole.length) chords.push(...whole);
+        // chords beside a note in Chinese or a section label: read what stands apart on its own
+        // (never out of the key signature line "1=D")
+        // (words alone, lyrics and the key line "1=D" hold none)
+        else {
+          const printed = phrase.chars.map(o => o.c).join('');
+          if (/[A-G]/.test(printed) && /\p{Script=Han}|[【】[\]⊕]|D\.?[CS]|coda|chorus|bridge|verse|intro|outro/iu.test(printed) && !/[=＝]/.test(printed)) {
+            for (const piece of pieces(phrase)) chords.push(...await chordsOfPhrase(engine, image, piece, components));
+          }
+        }
+      }
+      const sure = chords.filter(c => c.text && c.conf > .5);
+      if (sure.length) above.push({ y0: row.y0, y1: row.y1, chords: chords.filter(c => c.conf > .5 || !c.text) });
+    }
+    for (const c of placeChords(mainChords(above, key).map(c => ({
+      // B where the key has B♭ (or F for F♯) is a lost sign more often than a borrowed chord
+      ...c, doubt: !c.text || c.conf < .8 || oddSpelling(c.text) || !inKey(c.text, key) && (c.conf < .97 || lostSign(c.text, key)),
+    })), system.measures, system.unit)) out.push(c);
+  }
+  return out;
+}
+
 /** Which rows under each system are its Chinese lyrics. -> per system, rows top to bottom. */
 function lyricRows(systems, rows) {
   const regions = systems.map((s, i) => {
@@ -188,7 +332,7 @@ function lyricRows(systems, rows) {
  *      sections:[{ m, tag }], boxes:[{ page, x0, y0, x1, y1 }|null] }   m, n: measure and note in reading order.
  */
 export async function readText(pages, readings, { onProgress, onDownload } = {}) {
-  const lyrics = [], doubts = [], sections = [], head = [], outside = [], boxes = [];
+  const lyrics = [], doubts = [], sections = [], head = [], outside = [], boxes = [], chords = [];
   let offset = 0;
   for (let p = 0; p < pages.length; p++) {
     const image = pages[p], reading = readings[p];
@@ -225,6 +369,13 @@ export async function readText(pages, readings, { onProgress, onDownload } = {})
 
     const chosen = lyricRows(systems, rows);
     const sung = new Set(chosen.flat());
+    try {
+      // chords are read from the picture even where there is a text layer: music fonts leave their signs out of it
+      const reader = engine ?? await loadEngine({ onDownload });
+      chords.push(...await readChords(reader, image, systems, unit, reading.key, engine ? rows : []));
+    } catch (e) {
+      if (engine) throw e; // a text layer still gives everything else
+    }
     for (let i = 0; i < systems.length; i++) {
       const system = systems[i], notes = sungNotes(system.measures);
       for (let verse = 0; verse < chosen[i].length; verse++) {
@@ -264,5 +415,5 @@ export async function readText(pages, readings, { onProgress, onDownload } = {})
   for (const l of lyrics) delete l.seen;
   // keep the list to be checked short: the least certain first
   const few = doubts.sort((a, b) => a.conf - b.conf).slice(0, 10).map(({ m, text }) => ({ m, text }));
-  return { fields, conf, lyrics, doubts: few, sections, boxes };
+  return { fields, conf, lyrics, doubts: few, sections, boxes, chords };
 }

@@ -183,7 +183,7 @@ export async function show(el, ctx, { id, query }) {
     ], scoreScroll);
   }
 
-  /** Read the originals again; only empty fields and lyrics are filled, as one step that 復原 takes back. */
+  /** Read the originals again; only empty fields, lyrics and chords are filled, as one step that 復原 takes back. */
   async function rereadText() {
     if (reading) return toast('正在讀取中');
     reading = true;

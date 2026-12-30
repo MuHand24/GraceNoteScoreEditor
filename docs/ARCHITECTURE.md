@@ -52,23 +52,24 @@ Note    { id, p:null|{step:'B',alter:-1,oct:4}, d:'w'|'h'|'q'|'e'|'s'|'t', dots:
 `loadFile` pages of a PDF also carry `text: [{str,x0,y0,x1,y1}]` (`src/import/pdftext.js`, the text layer in page pixels).
 
 ## Printed text (`src/ocr/`)
-Runs after the reader, in the browser, without a server: lyrics (Chinese only) and header/footer fields. Import steps: 程式讀譜 → 讀文字 → AI 對照 → 人工校對.
-- `index.js`: `readText(pages:[{width,height,data,text?}], readings, {onProgress, onDownload})` → `{fields, conf, lyrics:[{m,n,verse,text}], doubts:[{m,text}], sections:[{m,tag}], boxes}`; `m`, `n` count measures and notes in reading order. A PDF page whose text layer really holds Chinese is read from it; any other page by recognition.
+Runs after the reader, in the browser, without a server: lyrics (Chinese only), chord symbols and header/footer fields. Import steps: 程式讀譜 → 讀文字 → AI 對照 → 人工校對.
+- `index.js`: `readText(pages:[{width,height,data,text?}], readings, {onProgress, onDownload})` → `{fields, conf, lyrics:[{m,n,verse,text}], doubts:[{m,text}], sections:[{m,tag}], boxes, chords:[{m,at,text,conf,doubt}]}` (`text` null = a symbol that could not be read); `m`, `n` count measures and notes in reading order. A PDF page whose text layer really holds Chinese is read from it; any other page by recognition. Chords are recognised from the picture on every page (music fonts leave ♯/♭ out of text layers).
 - `engine.js`: PP-OCRv5 through onnxruntime-web, one thread, lazy; works in a module worker and in Node. About 31 MB, fetched once and kept with the Cache API (`gn-ocr-v1`).
 - `layout.js` (pure): no text detector. Systems come from the measure boxes of the reader; lines and characters from ink components outside the music.
 - `lyrics.js` (pure): the reading of a whole line and of single characters are merged by position and confidence; characters → sung notes (no rests or tie continuations, later slur notes cost more) by dynamic programming over a row. Several Chinese rows under one system = verses 1..n; below the last system only as many rows as above, spaced alike (footers).
+- `chords.js` (pure): strict chord grammar with repairs of confused shapes; raised ♯/♭ found in the ink; of the rows above a system the main one (an alternative row over it is dropped); beats by interpolating between the notes' places up to the barline, preferring onsets and whole beats.
 - `header.js` (pure): title, English title, scripture reference, lyricist, composer, translator, tempo, the English copyright line as printed. Section names above a system become `measure.section`.
 - Latin text in header and footer lines: word spaces come from the ink gaps next to the line's own letter gaps; Latin runs inside a Chinese line are read once more as lines of their own, to recover dropped letters.
 - `chars.js`: simplified shapes the model returns are turned traditional only when the song is otherwise traditional. Words are never guessed.
-- `apply.js`: `applyText(score, text, {fileTitle?})` fills only empty fields, lyrics and sections; doubtful characters, title, names or copyright become measure warnings (要確認). Measures are matched by `src` box, so it also works on an edited song (editor ⋯更多 → 重新讀取文字, `reread.js`).
+- `apply.js`: `applyText(score, text, {fileTitle?})` fills only empty fields, lyrics, sections and chords (measures that have none); doubtful characters, chords, title, names or copyright become measure warnings (要確認). Measures are matched by `src` box, so it also works on an edited song (editor ⋯更多 → 重新讀取文字, `reread.js`).
 - `worker.js` / `client.js`: `readTextInWorker(pages, readings, {onProgress})`, `closeText()` frees the model after a batch. If it fails (offline), the import goes on without text and says so.
-- `tools/evaluate-text.js [filter] [--show] [--ocr]`: accuracy on local samples; its truth file `.cache/text-truth.json` is never committed.
+- `tools/evaluate-text.js [filter] [--show] [--ocr]`: accuracy on local samples; its truth files `.cache/text-truth.json` and `.cache/chords-truth.json` are never committed.
 
 ## AI check
 The program reads first. Gemini reads the page images independently and never sees the program's result. Code then aligns measures (page/system/order, tolerant of a missing or extra measure) and compares pitch, duration, tie:
 - same → fine. Different, or beats wrong → crop that measure (its `src` box with margin) and ask once more, batching crops.
 - second answer equals the program → fine. Otherwise an issue `{m, why, program:[Note], ai:[Note]|null}`; the score KEEPS the program's version until the user chooses. Never overwrite silently.
-- Chords, lyrics, title, credits, English title, lyricist, composer, translator, copyright line, tempo, printed section names come from the AI answer for aligned measures (the program does not read them); only fill what is empty.
+- Chords, lyrics, title, credits, English title, lyricist, composer, translator, copyright line, tempo, printed section names come from the AI answer for aligned measures, only where the program's text reading left them empty (chords: only when it found none in the whole song).
 - Failure or quota: return the score with beat-only issues and a clear message; the app stays usable.
 
 ## Backend protocol (`backend/Code.gs`)

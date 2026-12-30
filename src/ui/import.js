@@ -128,7 +128,7 @@ async function addText(job, score, pages, readings, step) {
     console.error(e);
     closeText();
     job.text = 'skip';
-    job.textNote = '沒有讀到文字（離線或裝置不支援），歌詞和抬頭請自己填。';
+    job.textNote = '沒有讀到文字（離線或裝置不支援），歌詞、和弦和抬頭請自己填。';
     return score;
   }
 }

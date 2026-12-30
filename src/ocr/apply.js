@@ -54,6 +54,21 @@ export function applyText(score, text, { fileTitle } = {}) {
     // nothing to check where the words were there already
     if (filled.has(at[m]) || note.includes('沒有對到') && filled.size) warn(at[m], note);
   }
+  // chords only into measures that have none; the doubtful ones are listed, least certain first
+  const found = new Map(), unsure = [];
+  for (const chord of text.chords ?? []) {
+    const m = at[chord.m];
+    if (!measures[m] || score.measures[m].chords?.length) continue;
+    if (chord.text) {
+      if (!found.has(m)) found.set(m, []);
+      found.get(m).push({ at: chord.at, text: chord.text });
+    }
+    if (chord.doubt || !chord.text) unsure.push({ ...chord, m });
+  }
+  for (const [m, chords] of found) measures[m].chords = chords.sort((a, b) => a.at - b.at);
+  for (const c of unsure.sort((a, b) => a.conf - b.conf).slice(0, 10)) {
+    warn(c.m, c.text ? `和弦「${c.text}」不太確定` : `第 ${Math.floor(c.at) + 1} 拍的和弦讀不出來`);
+  }
   for (const { m, tag } of text.sections) {
     const measure = measures[at[m]];
     if (measure && !measure.section) measure.section = tag;

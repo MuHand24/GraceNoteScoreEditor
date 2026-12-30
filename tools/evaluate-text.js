@@ -10,12 +10,18 @@ import { readImages } from '../src/import/read.js';
 import { resizeToWidth } from '../src/reader/image.js';
 import { pageText } from '../src/import/pdftext.js';
 import { readText } from '../src/ocr/index.js';
+import { systemsOf } from '../src/ocr/layout.js';
 import { isHan } from '../src/ocr/chars.js';
 
 const root = new URL('..', import.meta.url), U = p => new URL(encodeURI(p).replaceAll('#', '%23'), root);
 const args = process.argv.slice(2), show = args.includes('--show'), noLayer = args.includes('--ocr');
 const filter = args.find(a => !a.startsWith('--')) ?? '';
-const truths = JSON.parse(readFileSync(U('.cache/text-truth.json'), 'utf8')).filter(t => t.sample.includes(filter));
+const read = name => { try { return JSON.parse(readFileSync(U(`.cache/${name}`), 'utf8')); } catch { return []; } };
+// .cache/chords-truth.json = [{ sample, notation?, held?, systems:["D@0 Bm@2|G@0", …] }]  one string per system,
+// measures split by |, each chord as symbol@quarter beats from the measure start. held: not used for tuning.
+const chordTruth = read('chords-truth.json'), textTruth = read('text-truth.json');
+const truths = [...textTruth, ...chordTruth.filter(c => !textTruth.some(t => t.sample === c.sample)).map(c => ({ sample: c.sample, notation: c.notation, pages: [] }))]
+  .filter(t => t.sample.includes(filter));
 const pgms = readdirSync(U('.cache/pgm/'));
 const DPI = 200, MAX_WIDTH = 2500, MAX_PIXELS = 16e6;
 
@@ -51,6 +57,33 @@ function match(a, b) {
   const out = [];
   for (let i = 0, j = 0; i < n && j < m;) if (a[i] === b[j]) out.push([i++, j++]); else if (c[i + 1][j] >= c[i][j + 1]) i++; else j++;
   return out;
+}
+
+const chordTotals = {};
+
+/** Symbols right (in order), right beat too, invented, missed, flagged, wrong without a flag. */
+function checkChords(truth, result, readings) {
+  const systems = readings.flatMap(systemsOfReading);
+  const measures = truth.systems.flatMap((line, s) => line.split('|').map((text, k) => ({ text, m: systems[s]?.[k] ?? -1 })));
+  const want = measures.flatMap(({ text, m }) => text.split(' ').filter(Boolean).map(t => ({ m, text: t.slice(0, t.lastIndexOf('@')), at: +t.slice(t.lastIndexOf('@') + 1) })));
+  const got = result.chords.filter(c => c.text), bare = t => t.replace(/[()]/g, '');
+  // matched within the same measure first, so that a repeated symbol is not paired far away
+  const pairs = match(want.map(w => `${w.m} ${bare(w.text)}`), got.map(g => `${g.m} ${bare(g.text)}`));
+  const hit = new Set(pairs.map(p => p[0])), used = new Set(pairs.map(p => p[1]));
+  const onBeat = pairs.filter(([i, j]) => Math.abs(want[i].at - got[j].at) < .05);
+  const good = new Set(onBeat.map(p => p[1]));
+  const n = {
+    want: want.length, symbols: pairs.length, beats: onBeat.length, invented: got.length - used.size, missed: want.length - hit.size,
+    flagged: result.chords.filter(c => c.doubt).length, silent: got.filter((g, j) => !good.has(j) && !g.doubt).length,
+  };
+  const show = c => `${c.m + 1}:${c.text}@${c.at}`;
+  return { n, wrong: [...want.filter((_, i) => !hit.has(i)).map(c => `-${show(c)}`), ...got.filter((_, j) => !good.has(j)).map(c => `+${show(c)}${c.doubt ? '?' : ''}`)] };
+}
+
+/** Per system of one page, the numbers of its measures (counted over the whole song). */
+function systemsOfReading(reading, page, all) {
+  const offset = all.slice(0, page).reduce((n, r) => n + r.measures.length, 0);
+  return systemsOf(reading, offset).map(s => s.measures.map(m => m.index));
 }
 
 const total = { chars: 0, right: 0, noted: 0, placed: 0, fields: 0, fieldsOk: 0 };
@@ -93,6 +126,13 @@ for (const truth of truths) {
   console.log(`${truth.sample}: chars ${right}/${chars} extra ${extra}, on right note ${noted ? `${placed}/${noted}` : '-'}, fields ${fields.length - bad.length}/${fields.length}, doubts ${result.doubts.length}, sections ${result.sections.map(s => `${s.tag}@${s.m + 1}`).join(' ')}, read ${Math.round(t1 - t0)}ms text ${Math.round(t2 - t1)}ms`);
   if (missed.length) console.log(`   missed: ${missed.join('')}`);
   for (const [k, v] of bad) console.log(`   ${k}: want ${JSON.stringify(v)} got ${JSON.stringify(result.fields[k] ?? '')}`);
+  const chords = chordTruth.find(c => c.sample === truth.sample);
+  if (chords) {
+    const { n, wrong: list } = checkChords(chords, result, readings), group = chords.held ? 'held out' : 'tuned';
+    for (const [k, v] of Object.entries(n)) (chordTotals[group] ??= {})[k] = (chordTotals[group][k] ?? 0) + v;
+    console.log(`   chords ${JSON.stringify(n)}`);
+    if (list.length) console.log(`   chords wrong: ${list.join(' ')}`);
+  }
   if (show) {
     console.log('   fields', JSON.stringify(result.fields), JSON.stringify(result.conf));
     for (let v = 0; verses(v).length; v++) console.log(`   v${v + 1}`, result.lyrics.filter(l => l.verse === v).sort((a, b) => a.m - b.m || a.n - b.n).map(l => `${l.m}:${l.n}${l.text}`).join(' '));
@@ -100,3 +140,4 @@ for (const truth of truths) {
   }
 }
 console.log(`TOTAL chars ${total.right}/${total.chars} (${(100 * total.right / total.chars).toFixed(1)}%), on right note ${total.placed}/${total.noted} (${(100 * total.placed / total.noted).toFixed(1)}%), fields ${total.fieldsOk}/${total.fields}`);
+for (const [group, n] of Object.entries(chordTotals)) console.log(`CHORDS ${group}: symbols ${n.symbols}/${n.want} (${(100 * n.symbols / n.want).toFixed(1)}%), on beat ${n.beats}/${n.want} (${(100 * n.beats / n.want).toFixed(1)}%), invented ${n.invented}, missed ${n.missed}, flagged ${n.flagged}, wrong unflagged ${n.silent}`);
