@@ -159,6 +159,8 @@ function octaveShift(score, toKey) {
   return inRange(mean) && !inRange(near) && inRange(mean + semis + 12 * otherShift) ? otherShift : shift;
 }
 
+const SIMPLE_KEY = { Cb: 'B', 'C#': 'Db' };
+
 export function transposeScore(score, toKey) {
   if (!(toKey in KEYS)) throw new Error(`unknown key ${toKey}`);
   if (toKey === score.key) return score;
@@ -168,7 +170,8 @@ export function transposeScore(score, toKey) {
   return {
     ...score, key: toKey,
     measures: score.measures.map(m => {
-      const key = m.key && keyOfFifths(KEYS[m.key] + turn);
+      const raw = m.key && keyOfFifths(KEYS[m.key] + turn);
+      const key = raw && (SIMPLE_KEY[raw] ?? raw);
       if (m.key) { oldKey = m.key; newKey = key; }
       const localShift = (delta - interval(oldKey, newKey).semis) / 12;
       return {

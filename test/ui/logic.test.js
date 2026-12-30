@@ -94,9 +94,9 @@ test('editing in a week key and transposing review after a key change', () => {
   assert.deepEqual(restMap.back({ step: 'D', alter: -1, oct: 4 }, 0), { step: 'G', alter: 0, oct: 4 });
   assert.deepEqual(restMap.back({ step: 'D', alter: 0, oct: 4 }, 1), { step: 'A', alter: -1, oct: 4 });
 
-  // Round-trip pitchMapper across all 4 key changes and 12 target keys
+  // Round-trip pitchMapper across all 7 key changes and 12 target keys
   const tonic = key => ({ step: key[0], alter: keyAlter(key, key[0]), oct: 4 });
-  for (const [k1, k2] of [['G', 'Ab'], ['C', 'E'], ['B', 'Db'], ['F', 'G']]) {
+  for (const [k1, k2] of [['G', 'Ab'], ['C', 'E'], ['B', 'Db'], ['F', 'G'], ['G', 'A'], ['G', 'Bb'], ['G', 'Gb']]) {
     let s = setMeasure(blankScore({ key: k1, measures: 2 }), 0, { notes: [newNote({ p: tonic(k1) })] });
     s = setMeasure(s, 1, { key: k2, notes: [newNote({ p: tonic(k2) })] });
     for (const to of KEY_CHOICES) {

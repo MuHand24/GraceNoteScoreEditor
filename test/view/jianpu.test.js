@@ -100,7 +100,7 @@ test('transposing a key-changing song preserves jianpu digits and accidentals ac
     return `q:${step}${sign}${4 + Math.floor(i / 7)}`;
   };
   const sig = s => jianpuNotes(s).map(m => m.map(n => [n.digit, n.accidental]));
-  for (const [k1, k2] of [['G', 'Ab'], ['C', 'E'], ['B', 'Db'], ['F', 'G']]) {
+  for (const [k1, k2] of [['G', 'Ab'], ['C', 'E'], ['B', 'Db'], ['F', 'G'], ['G', 'A'], ['G', 'Bb'], ['G', 'Gb']]) {
     const s = score(k1, '4/4',
       [0, 2, 4, 3].map((d, i) => noteOf(k1, d, i === 3 ? 1 : 0)).join(' '),
       { key: k2, notes: [0, 1, 2, 5].map(d => noteOf(k2, d)).join(' ') },
