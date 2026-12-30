@@ -15,29 +15,28 @@ var TABS = {
   members: ['email', 'role']
 };
 var NUMERIC = { chars: true, tempo: true, rev: true };
-var ROLES = ['admin', 'leader', 'member'];
+var ROLES = ['admin', 'member'];
 var IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
 var ORIGINAL_TYPES = IMAGE_TYPES.concat(['image/gif', 'application/pdf', 'application/octet-stream', 'application/xml', 'text/xml',
   'application/zip', 'application/vnd.recordare.musicxml', 'application/vnd.recordare.musicxml+xml']);
 
 var ALL = ROLES;
-var EDITORS = ['admin', 'leader'];
 var ADMINS = ['admin'];
 var ACTIONS = {
   me: { roles: ALL, run: actionMe },
   listSongs: { roles: ALL, run: actionListSongs },
   getSong: { roles: ALL, run: actionGetSong },
-  saveSong: { roles: EDITORS, write: true, run: actionSaveSong },
-  deleteSong: { roles: EDITORS, write: true, run: actionDeleteSong },
-  putOriginal: { roles: EDITORS, write: true, run: actionPutOriginal },
+  saveSong: { roles: ALL, write: true, run: actionSaveSong },
+  deleteSong: { roles: ALL, write: true, run: actionDeleteSong },
+  putOriginal: { roles: ALL, write: true, run: actionPutOriginal },
   getOriginals: { roles: ALL, run: actionGetOriginals },
   listWeeks: { roles: ALL, run: actionListWeeks },
-  saveWeek: { roles: EDITORS, write: true, run: actionSaveWeek },
-  deleteWeek: { roles: EDITORS, write: true, run: actionDeleteWeek },
+  saveWeek: { roles: ALL, write: true, run: actionSaveWeek },
+  deleteWeek: { roles: ALL, write: true, run: actionDeleteWeek },
   listMembers: { roles: ADMINS, run: actionListMembers },
   saveMember: { roles: ADMINS, write: true, run: actionSaveMember },
   removeMember: { roles: ADMINS, write: true, run: actionRemoveMember },
-  ask: { roles: EDITORS, run: actionAsk }
+  ask: { roles: ALL, run: actionAsk }
 };
 
 /* ---------- one-time setup (run by the owner from the editor) ---------- */
@@ -145,7 +144,7 @@ function actionLogin(req) {
   if (!member) fail('forbidden', '這個帳號還沒有使用權限，請管理員加入');
   var name = String(claims.name || email).slice(0, 100);
   var session = signSession({ e: email, n: name, x: now() + SESSION_SECONDS });
-  return { session: session, user: { email: email, name: name, role: member.role }, ai: aiAvailable(member.role) };
+  return { session: session, user: { email: email, name: name, role: member.role }, ai: aiAvailable() };
 }
 
 function verifyGoogleToken(credential) {
@@ -207,18 +206,25 @@ function authorise(claims, roles) {
 }
 
 function actionMe(req, user) {
-  return { user: user, ai: aiAvailable(user.role) };
+  return { user: user, ai: aiAvailable() };
 }
 
-function aiAvailable(role) {
-  return EDITORS.indexOf(role) >= 0 && !!PropertiesService.getScriptProperties().getProperty('GEMINI_API_KEY');
+function aiAvailable() {
+  return !!PropertiesService.getScriptProperties().getProperty('GEMINI_API_KEY');
 }
 
 /* ---------- members ---------- */
 
 function findMember(email) {
   var found = readRows('members').filter(function (m) { return normaliseEmail(m.email) === email; })[0];
-  return found && ROLES.indexOf(found.role) >= 0 ? found : null;
+  if (!found) return null;
+  found.role = normaliseRole(found.role);
+  return ROLES.indexOf(found.role) >= 0 ? found : null;
+}
+
+/** Sheets from the three-role version hold 'leader', which is now a member. */
+function normaliseRole(role) {
+  return role === 'leader' ? 'member' : role;
 }
 
 function normaliseEmail(email) {
@@ -228,7 +234,7 @@ function normaliseEmail(email) {
 }
 
 function actionListMembers() {
-  return readRows('members').map(function (m) { return { email: m.email, role: m.role }; });
+  return readRows('members').map(function (m) { return { email: m.email, role: normaliseRole(m.role) }; });
 }
 
 function actionSaveMember(req) {

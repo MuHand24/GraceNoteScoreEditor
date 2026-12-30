@@ -11,10 +11,9 @@ import * as exporter from './ui/export.js';
 import * as library from './ui/library.js';
 import * as members from './ui/members.js';
 
-const EDITORS = ['admin', 'leader'];
 const ROUTES = {
-  import: { page: importPage, label: '匯入', icon: 'upload', roles: EDITORS },
-  edit: { page: editor, label: '編輯', icon: 'music', roles: EDITORS },
+  import: { page: importPage, label: '匯入', icon: 'upload' },
+  edit: { page: editor, label: '編輯', icon: 'music' },
   week: { page: week, label: '歌單', icon: 'calendar' },
   export: { page: exporter, label: '匯出', icon: 'pdf' },
   library: { page: library, label: '總庫', icon: 'library' },
@@ -28,7 +27,6 @@ let current = null, currentHash = null, sequence = 0, main = null, rail = null;
 const ctx = {
   store, config,
   get user() { return store.user; },
-  get canEdit() { return EDITORS.includes(store.user?.role); },
   go(hash) { if (location.hash === hash) route(); else location.hash = hash; },
   /** Show an error; a lost session goes back to the login page. */
   fail(e, what) {

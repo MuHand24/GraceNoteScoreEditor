@@ -107,21 +107,21 @@ export async function show(el, ctx, { query }) {
   function items(item, i, master) {
     const date = chosen, n = week().items.length;
     return [
-      master && ctx.canEdit && { label: '開啟編輯', run: () => ctx.go(editUrl(item, date)) },
+      master && { label: '開啟編輯', run: () => ctx.go(editUrl(item, date)) },
       master && { label: '預覽和匯出 PDF', run: () => ctx.go(viewUrl(item, date)) },
-      master && ctx.canEdit && { label: '改歌序', run: () => editOrder(i) },
-      master && ctx.canEdit && { label: '重新命名', run: async () => {
+      master && { label: '改歌序', run: () => editOrder(i) },
+      master && { label: '重新命名', run: async () => {
         if (!await renameSong(ctx, item.songId, master.title)) return;
         await reload();
         const title = songs.find(s => s.id === item.songId)?.title;
         if (title && week()) patch(date, i, { title });
       } },
       master && { label: '下載 MusicXML（本週的調）', run: () => downloadSong(ctx, item.songId, item) },
-      ctx.canEdit && { label: '往前移', disabled: i === 0, run: () => change(date, x => moveItem(x, i, i - 1)) },
-      ctx.canEdit && { label: '往後移', disabled: i === n - 1, run: () => change(date, x => moveItem(x, i, i + 1)) },
-      ctx.canEdit && '-',
-      ctx.canEdit && { label: '從這週移除', run: () => change(date, x => x.filter((_, k) => k !== i)) },
-      master && ctx.canEdit && { label: '從總庫刪除', danger: true, run: async () => {
+      { label: '往前移', disabled: i === 0, run: () => change(date, x => moveItem(x, i, i - 1)) },
+      { label: '往後移', disabled: i === n - 1, run: () => change(date, x => moveItem(x, i, i + 1)) },
+      '-',
+      { label: '從這週移除', run: () => change(date, x => x.filter((_, k) => k !== i)) },
+      master && { label: '從總庫刪除', danger: true, run: async () => {
         if (!await deleteSong(ctx, item.songId, master.title)) return;
         change(date, x => x.filter(y => y.songId !== item.songId));
         await saving;
@@ -134,23 +134,21 @@ export async function show(el, ctx, { query }) {
     const master = songs.find(s => s.id === item.songId);
     const date = chosen, title = master?.title || item.title || '未命名';
     const menu = (x, y, from) => openMenu(x, y, title, items({ ...item, title }, i, master), from);
-    const keyControl = ctx.canEdit && master
+    const keyControl = master
       ? select(KEY_CHOICES.includes(item.key) ? KEY_CHOICES : [item.key, ...KEY_CHOICES], item.key, { class: 'key-select', 'aria-label': `${title} 這週的調`, onchange: e => patch(date, i, { key: e.target.value }) })
       : h('strong', { class: 'key big' }, item.key);
     const article = h('article', { class: 'song-row' },
       h('span', { class: 'no' }, String(i + 1)),
       h('div', { class: 'song-main' },
         h('h2', null, title),
-        master ? (ctx.canEdit
-          ? h('button', { type: 'button', class: 'order-button', title: '改歌序', 'aria-label': `歌序 ${item.order.join(' ') || '未排'}，按一下修改`, onclick: () => editOrder(i) }, orderLine(item.order))
-          : orderLine(item.order))
+        master ? h('button', { type: 'button', class: 'order-button', title: '改歌序', 'aria-label': `歌序 ${item.order.join(' ') || '未排'}，按一下修改`, onclick: () => editOrder(i) }, orderLine(item.order))
           : h('p', { class: 'warn' }, '這首歌已從總庫刪除')),
       h('div', { class: 'song-key' }, keyControl,
         h('div', { class: 'muted small' }, !master ? '' : master.key === item.key ? '同原調' : `原調 ${master.key}`)),
       h('div', { class: 'row-actions' },
-        ctx.canEdit && iconButton('arrowUp', `${title} 往前移`, () => change(date, x => moveItem(x, i, i - 1)), { disabled: i === 0 }),
-        ctx.canEdit && iconButton('arrowDown', `${title} 往後移`, () => change(date, x => moveItem(x, i, i + 1)), { disabled: i === week().items.length - 1 }),
-        master && h('a', { class: 'btn', href: ctx.canEdit ? editUrl(item, date) : viewUrl(item, date) }, '開啟'),
+        iconButton('arrowUp', `${title} 往前移`, () => change(date, x => moveItem(x, i, i - 1)), { disabled: i === 0 }),
+        iconButton('arrowDown', `${title} 往後移`, () => change(date, x => moveItem(x, i, i + 1)), { disabled: i === week().items.length - 1 }),
+        master && h('a', { class: 'btn', href: editUrl(item, date) }, '開啟'),
         moreButton(`${title} 的選單`, menu)));
     attachMenu(article, menu);
     return article;
@@ -163,15 +161,15 @@ export async function show(el, ctx, { query }) {
       h('div', { class: 'page-head' }, h('h1', null, w ? `${dateLabel(w.date)}主日` : '歌單'),
         w && h('div', { class: 'head-actions' },
           w.items.length ? h('a', { class: 'btn', href: `#/export?week=${w.date}` }, '整週匯出 PDF') : null,
-          ctx.canEdit && primary('從總庫加歌', 'plus', addSongs))),
+          primary('從總庫加歌', 'plus', addSongs))),
       h('nav', { class: 'week-tabs', 'aria-label': '週次' },
         sorted().map(x => h('button', { type: 'button', 'aria-pressed': x.date === chosen, onclick: () => { chosen = x.date; draw(); el.querySelector('.week-tabs [aria-pressed="true"]')?.focus(); } },
           dateLabel(x.date), x.date === thisSunday ? ' 本週' : '')),
-        ctx.canEdit && button('＋ 新增週次', e => busy(e.currentTarget, newWeek), { class: 'new-week' })),
-      !w ? empty(ctx.canEdit ? '還沒有歌單。按「新增週次」開始排歌。' : '還沒有歌單。')
+        button('＋ 新增週次', e => busy(e.currentTarget, newWeek), { class: 'new-week' })),
+      !w ? empty('還沒有歌單。按「新增週次」開始排歌。')
         : [
-          w.items.length ? w.items.map(card) : empty(ctx.canEdit ? '這週還沒有歌。按「從總庫加歌」挑第一首。' : '這週還沒有歌。'),
-          ctx.canEdit && h('div', { class: 'week-foot' },
+          w.items.length ? w.items.map(card) : empty('這週還沒有歌。按「從總庫加歌」挑第一首。'),
+          h('div', { class: 'week-foot' },
             h('p', { class: 'muted small' }, '這裡改的調和歌序只用在這一週，總庫的原版不變。'),
             h('button', { type: 'button', class: 'link danger', onclick: removeWeek }, '刪除這一週')),
         ]);

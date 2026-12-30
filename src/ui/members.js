@@ -2,12 +2,12 @@
 import { h, replace } from './dom.js';
 import { primary, field, select, busy, confirmDialog, toast, empty } from './widgets.js';
 
-const ROLES = [['leader', '主領：編輯樂譜、排歌單'], ['member', '團員：查看和下載'], ['admin', '管理員：所有功能']];
-const SHORT = [['leader', '主領'], ['member', '團員'], ['admin', '管理員']];
+const ROLES = [['member', '敬拜團成員'], ['admin', '管理員']];
+const ABOUT = { member: '匯入、編輯樂譜、排歌單、AI 檢查和匯出。', admin: '敬拜團成員的所有功能，再加上管理成員名單。' };
 
 export async function show(el, ctx) {
   if (!ctx.store.capabilities.shared) {
-    replace(el, h('h1', null, '成員'), empty('單機模式沒有成員管理。設定好後端之後，這裡可以加入團員。'));
+    replace(el, h('h1', null, '成員'), empty('單機模式沒有成員管理。設定好後端之後，這裡可以加入敬拜團成員。'));
     return;
   }
   let people = await ctx.store.listMembers();
@@ -25,7 +25,7 @@ export async function show(el, ctx) {
       h('thead', null, h('tr', null, h('th', { scope: 'col' }, 'Email'), h('th', { scope: 'col' }, '權限'), h('th', null, h('span', { class: 'sr' }, '操作')))),
       h('tbody', null, people.map(p => {
         const mine = p.email === ctx.user.email;
-        const role = select(SHORT, p.role, { 'aria-label': `${p.email} 的權限`, disabled: mine });
+        const role = select(ROLES, p.role, { 'aria-label': `${p.email} 的權限`, disabled: mine });
         role.addEventListener('change', () => { role.disabled = true; save({ email: p.email, role: role.value }, '權限已更新'); });
         return h('tr', null,
           h('th', { scope: 'row' }, p.email), h('td', null, role),
@@ -40,7 +40,7 @@ export async function show(el, ctx) {
   }
 
   const mail = h('input', { type: 'email', placeholder: 'name@example.com', autocomplete: 'off' });
-  const role = select(ROLES, 'leader');
+  const role = select(ROLES, 'member');
   const add = () => {
     const email = mail.value.trim().toLowerCase();
     if (!email || !mail.checkValidity()) return toast('請輸入正確的 email', 'error');
@@ -49,7 +49,8 @@ export async function show(el, ctx) {
   };
   const submit = primary('加入成員', 'plus', add);
   mail.addEventListener('keydown', e => { if (e.key === 'Enter') add(); });
-  const form = h('div', { class: 'panel member-form' }, h('h2', null, '加入成員'), field('Google 帳號的 email', mail), field('權限', role), h('div', null, submit));
+  const form = h('div', { class: 'panel member-form' }, h('h2', null, '加入成員'), field('Google 帳號的 email', mail), field('權限', role),
+    ROLES.map(([value, label]) => h('p', { class: 'muted small' }, `${label}：${ABOUT[value]}`)), h('div', null, submit));
 
   replace(el, h('h1', null, '成員'), h('p', { class: 'muted' }, '只有名單上的 Google 帳號可以進來。'),
     h('div', { class: 'member-columns' }, list, form));

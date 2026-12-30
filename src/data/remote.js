@@ -5,6 +5,8 @@ import { toMusicXML } from '../core/musicxml.js';
 import { upgradeScore } from '../core/credits.js';
 
 const TOKEN = 'gnse.session';
+// a backend or sheet from the three-role version may still say 'leader'
+const current = person => person?.role === 'leader' ? { ...person, role: 'member' } : person;
 
 export function createRemoteStore(config, deps = {}) {
   const doFetch = deps.fetch ?? ((...a) => fetch(...a));
@@ -12,7 +14,7 @@ export function createRemoteStore(config, deps = {}) {
   let user = null, ai = false;
 
   const forget = () => { storage.removeItem(TOKEN); user = null; ai = false; };
-  const accept = data => { user = data.user; ai = !!data.ai; return user; };
+  const accept = data => { user = current(data.user); ai = !!data.ai; return user; };
 
   async function call(action, body = {}) {
     const session = storage.getItem(TOKEN);
@@ -77,7 +79,7 @@ export function createRemoteStore(config, deps = {}) {
     listWeeks: () => call('listWeeks'),
     saveWeek: week => call('saveWeek', { week }),
     async deleteWeek(date) { await call('deleteWeek', { date }); },
-    listMembers: () => call('listMembers'),
+    listMembers: async () => (await call('listMembers')).map(current),
     saveMember: ({ email, role }) => call('saveMember', { email, role }),
     async removeMember(email) { await call('removeMember', { email }); },
     /** images: [{ mimeType, data: base64 }] */

@@ -33,20 +33,20 @@ export async function show(el, ctx) {
   }
 
   const items = song => [
-    ctx.canEdit && { label: '開啟編輯', run: () => ctx.go(`#/edit/${encodeURIComponent(song.id)}`) },
+    { label: '開啟編輯', run: () => ctx.go(`#/edit/${encodeURIComponent(song.id)}`) },
     { label: '預覽和匯出 PDF', run: () => ctx.go(`#/export?song=${encodeURIComponent(song.id)}`) },
-    ctx.canEdit && { label: '加入歌單', run: async () => { await addToWeek(ctx, song.id, song.title); reload(); } },
-    ctx.canEdit && { label: '重新命名', run: async () => { if (await renameSong(ctx, song.id, song.title)) reload(); } },
+    { label: '加入歌單', run: async () => { await addToWeek(ctx, song.id, song.title); reload(); } },
+    { label: '重新命名', run: async () => { if (await renameSong(ctx, song.id, song.title)) reload(); } },
     { label: '下載 MusicXML', run: () => downloadSong(ctx, song.id) },
-    ctx.canEdit && '-',
-    ctx.canEdit && { label: '刪除', danger: true, run: async () => { if (await deleteSong(ctx, song.id, song.title)) reload(); } },
+    '-',
+    { label: '刪除', danger: true, run: async () => { if (await deleteSong(ctx, song.id, song.title)) reload(); } },
   ];
 
   function draw() {
     const rows = sortSongs(filterSongs(songs, filters), sort.by, sort.dir);
     count.textContent = `${rows.length} 首`;
     if (!songs.length) {
-      replace(table, empty(ctx.canEdit ? '總庫還沒有歌。匯入第一份樂譜吧。' : '總庫還沒有歌。'));
+      replace(table, empty('總庫還沒有歌。匯入第一份樂譜吧。'));
       return;
     }
     if (!rows.length) { replace(table, empty('沒有符合的歌。放寬一個條件，或清除條件。')); return; }
@@ -59,7 +59,7 @@ export async function show(el, ctx) {
         h('th', { class: 'c-more' }, h('span', { class: 'sr' }, '選單')))),
       h('tbody', null, rows.map(song => {
         const title = song.title || '未命名';
-        const href = ctx.canEdit ? `#/edit/${encodeURIComponent(song.id)}` : `#/export?song=${encodeURIComponent(song.id)}`;
+        const href = `#/edit/${encodeURIComponent(song.id)}`;
         const more = (x, y, from) => openMenu(x, y, title, items(song), from);
         const row = h('tr', null,
           h('th', { scope: 'row', class: 'c-title' }, h('a', { href }, title)),
@@ -72,7 +72,7 @@ export async function show(el, ctx) {
   }
 
   replace(el,
-    h('div', { class: 'page-head' }, h('h1', null, '樂譜總庫'), ctx.canEdit && primary('匯入樂譜', 'plus', null, { href: '#/import' })),
+    h('div', { class: 'page-head' }, h('h1', null, '樂譜總庫'), primary('匯入樂譜', 'plus', null, { href: '#/import' })),
     panel,
     h('div', { class: 'list-head' }, count,
       h('span', { class: 'muted small' }, '按右鍵、長按或點 ⋯ 看更多操作'),
