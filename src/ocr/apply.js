@@ -20,6 +20,9 @@ function targets(score, boxes) {
 /** A title read with less certainty than this leaves the name of the file. */
 const TITLE_SURE = .6, DOUBTFUL = .85;
 
+/** Fields copied onto the score whose doubtful reading is listed to be checked. */
+const CHECKED = { lyricist: '作詞者', composer: '作曲者', translator: '譯詞者', copyright: '版權文字' };
+
 /** title: the name to replace (the file name of a fresh import), else only an empty title is filled. */
 export function applyText(score, text, { fileTitle } = {}) {
   const out = { ...score }, at = targets(score, text.boxes);
@@ -34,7 +37,7 @@ export function applyText(score, text, { fileTitle } = {}) {
       if (text.conf.title < DOUBTFUL) warn(0, '歌名不太確定，請對照原圖');
     } else if (!out[name]) {
       out[name] = value;
-      if (name === 'copyright' && text.conf.copyright < DOUBTFUL) warn(0, '版權文字不太確定，請對照原圖');
+      if (CHECKED[name] && text.conf[name] < DOUBTFUL) warn(0, `${CHECKED[name]}不太確定，請對照原圖`);
     }
   }
   const filled = new Set();

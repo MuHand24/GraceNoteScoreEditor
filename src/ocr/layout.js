@@ -132,12 +132,13 @@ export function mayBeChinese(phrase, unit) {
   return square > 0 && square >= list.length * .2;
 }
 
-/** Ink clusters of a phrase at gaps that look like spaces between words. */
+/** Ink clusters of a phrase at gaps that look like spaces between words: wide next to the line's own letter gaps. */
 export function wordsOf(phrase) {
-  const out = [];
-  for (const c of columns(phrase)) {
+  const out = [], list = columns(phrase);
+  const space = Math.max(phrase.h * .2, Math.min(phrase.h * .28, 1.8 * median(list.slice(1).map((c, i) => c.x0 - list[i].x1))));
+  for (const c of list) {
     const last = out.at(-1);
-    if (last && c.x0 - last.x1 < phrase.h * .2) { last.parts.push(...c.parts); last.x1 = c.x1; }
+    if (last && c.x0 - last.x1 < space) { last.parts.push(...c.parts); last.x1 = c.x1; }
     else out.push({ x1: c.x1, parts: [...c.parts] });
   }
   return out.map(({ parts }) => union(parts));
@@ -162,11 +163,11 @@ export function charactersOf(phrase, size) {
 }
 
 /**
- * The recogniser's input for a box of the page: cut to the ink, white margin of a quarter of the height,
+ * The recogniser's input for a box of the page: cut to the ink, white margin (by default a quarter of the height),
  * scaled to HEIGHT. -> { data, width, toPage(at) } where at is 0..1 along the input.
  */
-export function cropLine(image, box) {
-  const h = box.y1 - box.y0, pad = Math.max(2, h * .25);
+export function cropLine(image, box, margin = .25) {
+  const h = box.y1 - box.y0, pad = Math.max(2, h * margin);
   const k = (h + 2 * pad) / HEIGHT; // page pixels per input pixel
   const width = Math.max(16, Math.ceil((box.x1 - box.x0 + 2 * pad) / k));
   const left = box.x0 - pad, top = box.y0 - pad, data = new Uint8Array(width * HEIGHT);

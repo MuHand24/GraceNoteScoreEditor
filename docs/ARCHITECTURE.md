@@ -58,8 +58,9 @@ Runs after the reader, in the browser, without a server: lyrics (Chinese only) a
 - `layout.js` (pure): no text detector. Systems come from the measure boxes of the reader; lines and characters from ink components outside the music.
 - `lyrics.js` (pure): the reading of a whole line and of single characters are merged by position and confidence; characters → sung notes (no rests or tie continuations, later slur notes cost more) by dynamic programming over a row. Several Chinese rows under one system = verses 1..n; below the last system only as many rows as above, spaced alike (footers).
 - `header.js` (pure): title, English title, scripture reference, lyricist, composer, translator, tempo, the English copyright line as printed. Section names above a system become `measure.section`.
+- Latin text in header and footer lines: word spaces come from the ink gaps next to the line's own letter gaps; Latin runs inside a Chinese line are read once more as lines of their own, to recover dropped letters.
 - `chars.js`: simplified shapes the model returns are turned traditional only when the song is otherwise traditional. Words are never guessed.
-- `apply.js`: `applyText(score, text, {fileTitle?})` fills only empty fields, lyrics and sections; doubtful characters, title or copyright become measure warnings (要確認). Measures are matched by `src` box, so it also works on an edited song (editor ⋯更多 → 重新讀取文字, `reread.js`).
+- `apply.js`: `applyText(score, text, {fileTitle?})` fills only empty fields, lyrics and sections; doubtful characters, title, names or copyright become measure warnings (要確認). Measures are matched by `src` box, so it also works on an edited song (editor ⋯更多 → 重新讀取文字, `reread.js`).
 - `worker.js` / `client.js`: `readTextInWorker(pages, readings, {onProgress})`, `closeText()` frees the model after a batch. If it fails (offline), the import goes on without text and says so.
 - `tools/evaluate-text.js [filter] [--show] [--ocr]`: accuracy on local samples; its truth file `.cache/text-truth.json` is never committed.
 

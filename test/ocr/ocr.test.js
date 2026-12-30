@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { combine, sungNotes, alignRow } from '../../src/ocr/lyrics.js';
 import { readHeader, sectionTag } from '../../src/ocr/header.js';
-import { rowsOf, phrasesOf, charactersOf, rowsFromText, cropLine } from '../../src/ocr/layout.js';
+import { rowsOf, phrasesOf, charactersOf, rowsFromText, cropLine, wordsOf } from '../../src/ocr/layout.js';
 import { readText, usableText } from '../../src/ocr/index.js';
 import { applyText } from '../../src/ocr/apply.js';
 import { isTraditional, toTraditional, usual } from '../../src/ocr/chars.js';
@@ -138,4 +138,32 @@ test('the recogniser reads a drawn character', async () => {
   bar(8, 14, 40, 17); bar(8, 30, 40, 33); bar(8, 14, 11, 33); bar(37, 14, 40, 33); bar(22, 6, 26, 43);
   const engine = await loadEngine();
   assert.equal((await engine.read(gray, width)).map(o => o.c).join(''), '中');
+});
+
+test('a small English line under the title is its English title; a key label in brackets is not', () => {
+  const small = phrase('Made Up Words Here', 420, 180, 24, 620);
+  assert.equal(readHeader([phrase('測試歌名', 400, 100, 70, 640), small], []).fields.titleEn, 'Made Up Words Here');
+  const keyed = readHeader([phrase('測試歌名（G調）', 400, 100, 60, 700)], []).fields;
+  assert.deepEqual([keyed.title, keyed.titleEn], ['測試歌名', undefined]);
+});
+
+test('chord symbols under the title are no English title', () => {
+  assert.equal(readHeader([phrase('測試歌名', 400, 100, 70, 640), phrase('D/A Dm7/A', 420, 180, 24, 620)], []).fields.titleEn, undefined);
+});
+
+test('full-width semicolons in a reference stay as printed', () => {
+  assert.equal(readHeader([phrase('詩1:2，3:4；約5:6', 400, 200, 30)], []).fields.subtitle, '詩1:2，3:4；約5:6');
+});
+
+test('a space between words is one that is wide next to the letter gaps of the line', () => {
+  const parts = [];
+  let x = 0;
+  for (const gap of [0, 6, 6, 6, 13, 6, 6, 6]) { x += gap; parts.push(box(x, 0, x + 10, 26)); x += 10; }
+  assert.equal(wordsOf({ parts, h: 26 }).length, 2);
+});
+
+test('a doubtful name is listed to be checked', () => {
+  const score = { title: '', measures: [{ notes: [] }] };
+  const out = applyText(score, { fields: { lyricist: 'Ann A.' }, conf: { lyricist: .7 }, lyrics: [], doubts: [], sections: [], boxes: [null] });
+  assert.deepEqual(out.measures[0].warnings, ['作詞者不太確定，請對照原圖']);
 });

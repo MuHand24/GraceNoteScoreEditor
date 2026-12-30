@@ -8,6 +8,7 @@ const han = text => [...text].filter(isHan).length;
 const letters = text => (text.match(/[A-Za-z]/g) ?? []).length;
 const SCRIPTURE = /\d+\s*[:：]\s*\d+/;
 const CREDIT = /[詞词曲譯译]\s*[:：]|[詞词曲譯译]\s*(\d{4})?$|translat|\b(words|music|lyrics)\b/i;
+const CHORD = /^\(?[A-G][#b♯♭]?(maj|min|m|sus|dim|aug|add)?\d*(\/[A-G][#b♯♭]?)?\)?$/;
 const COPYRIGHT = /^\s*(copyright\b|©|ⓒ|[(（]c[)）])/i;
 
 /** 'Verse 1' in a box above the music → 'V1'. Single letters are chords, not names. */
@@ -46,7 +47,7 @@ function titleOf(phrases) {
   const split = /^(.*?)\s*[（(]\s*([A-Za-z][^）)]*)[）)]?\s*$/.exec(text);
   return {
     text: (split ? split[1] : text).replace(/\s+(?=\p{Script=Han})|(?<=\p{Script=Han})\s+/gu, '').trim(),
-    english: split?.[2].trim() ?? '',
+    english: split && !han(split[2]) ? split[2].trim() : '',
     conf: Math.min(...line.map(p => p.conf)),
     large: !others.length || tall(big) >= 1.2 * others[others.length >> 1],
     box: { x0: line[0].x0, x1: line.at(-1).x1, y1: big.y1, h: tall(big) },
@@ -55,12 +56,13 @@ function titleOf(phrases) {
 
 function englishTitle(phrases, box) {
   const below = phrases.filter(p => !han(p.text) && letters(p.text) >= 2 && !/translat|[=＝@:：]|www\.|copyright|©/i.test(p.text)
-    && p.y0 > box.y1 - box.h * .2 && p.y0 - box.y1 < box.h * 1.6 && p.h > box.h * .45).sort((a, b) => a.y0 - b.y0);
+    && p.y0 > box.y1 - box.h * .2 && p.y0 - box.y1 < box.h * 1.6 && tall(p) > box.h * .3).sort((a, b) => a.y0 - b.y0);
   const first = below.find(p => p.x0 < box.x1 && p.x1 > box.x0);
   if (!first) return null;
   const line = below.filter(p => Math.abs(p.y0 + p.y1 - first.y0 - first.y1) < first.h).sort((a, b) => a.x0 - b.x0);
   const text = line.map(p => p.text.trim()).join(' ');
-  return letters(text) >= 5 ? { text, conf: Math.min(...line.map(p => p.conf)) } : null;
+  // the chord symbols over the first line can stand as close to the title as a subtitle does
+  return letters(text) >= 5 && !text.split(/\s+/).every(word => CHORD.test(word)) ? { text, conf: Math.min(...line.map(p => p.conf)) } : null;
 }
 
 /** head: phrases above the first system of page 1; all: every phrase outside the music. */
@@ -84,7 +86,7 @@ export function readHeader(head, all) {
     }
     const tempo = /(?:^|[^0-9\s])\s*[=＝]\s*(\d{2,3})(?!\d)/.exec(text) ?? /速度\s*[:：]?\s*(\d{2,3})/.exec(text);
     if (tempo && +tempo[1] >= 40 && +tempo[1] <= 240) put('tempo', +tempo[1], p.conf);
-    if (SCRIPTURE.test(text) && han(text)) put('subtitle', text.replace(/^[〔\[【（(\s]+|[〕\]】）)\s]+$/g, '').replace(/\s*[;；]\s*/g, '; ').replace(/(\d)\s*,\s*/g, '$1, ').replace(/(\d)\s*([:：])\s*(?=\d)/g, '$1$2'), p.conf);
+    if (SCRIPTURE.test(text) && han(text)) put('subtitle', text.replace(/^[〔\[【（(\s]+|[〕\]】）)\s]+$/g, '').replace(/\s*；\s*/g, '；').replace(/\s*;\s*/g, '; ').replace(/(\d)\s*,\s*/g, '$1, ').replace(/(\d)\s*([:：])\s*(?=\d)/g, '$1$2'), p.conf);
     const translator = /(?:english\s*)?translat(?:ion|ed|or)(?:\s+by)?\s*[:：]\s*(.+)$/i.exec(text) ?? /(?:英文翻譯|翻譯|譯詞)\s*[:：]\s*(.+)$/.exec(text);
     if (translator) { put('translator', translator[1].trim(), p.conf); continue; }
     if (!CREDIT.test(text)) continue;

@@ -18,8 +18,8 @@ export function usableText(items) {
   return han >= 8 && broken < all.length * .02;
 }
 
-async function readPhrase(engine, image, box) {
-  const crop = cropLine(image, box);
+async function readPhrase(engine, image, box, margin) {
+  const crop = cropLine(image, box, margin);
   return (await engine.read(crop.data, crop.width)).map(o => ({ c: o.c, conf: o.conf, seen: o.seen, x: crop.toPage(o.at) }));
 }
 
@@ -44,6 +44,45 @@ async function ocrRows(engine, image, systems, unit, tick) {
   return rows;
 }
 
+const latin = list => list.filter(o => isLetter(o.c) && !isHan(o.c));
+
+/**
+ * In a line of mixed scripts the recogniser may drop a letter of the Latin part (an initial before its full stop).
+ * Each Latin run is read once more as a line of its own, with two margins, and the surer reading is taken when it
+ * holds every letter of the line's reading and more. Readings that disagree otherwise leave the letters doubtful.
+ */
+async function rereadRuns(engine, image, phrase, words, alone) {
+  const runs = [];
+  alone.forEach((read, w) => {
+    if (read.some(o => isHan(o.c))) runs.push(null);
+    else { if (!runs.at(-1)) runs.push([]); runs.at(-1).push(words[w]); }
+  });
+  for (const run of runs) {
+    if (!run) continue;
+    const x0 = run[0].x0, x1 = run.at(-1).x1, near = phrase.h * .25;
+    const from = phrase.chars.findIndex(o => o.x > x0 - near && o.x < x1 + near && !isHan(o.c));
+    if (from < 0) continue;
+    let to = from;
+    while (to < phrase.chars.length && phrase.chars[to].x < x1 + near && !isHan(phrase.chars[to].c)) to++;
+    const old = phrase.chars.slice(from, to);
+    if (!latin(old).length) continue;
+    let best = null, sure = 0;
+    for (const margin of [.25, .15]) {
+      const read = await readPhrase(engine, image, { x0, x1, y0: phrase.y0, y1: phrase.y1 }, margin);
+      const least = Math.min(...read.filter(o => o.c !== ' ').map(o => o.conf));
+      if (read.length && least > sure) { best = read; sure = least; }
+    }
+    if (!best || sure < .5 || best.some(o => isHan(o.c))) continue;
+    const had = latin(old).map(o => o.c), has = latin(best).map(o => o.c), same = commonPairs(had, has).length;
+    if (same === had.length && has.length === had.length) continue;
+    if (same === had.length) {
+      // the space before the run is not part of it
+      if (old[0].c === ' ') best.unshift(old[0]);
+      phrase.chars.splice(from, old.length, ...best);
+    } else for (const o of latin(old)) o.conf = Math.min(o.conf, .8);
+  }
+}
+
 /**
  * Spaces the recogniser dropped from Latin text: read the clusters of ink one by one and put a space
  * where the line's reading passes from one cluster to the next. Letters confirmed this way count as sure.
@@ -51,11 +90,10 @@ async function ocrRows(engine, image, systems, unit, tick) {
 async function restoreSpaces(engine, image, phrase) {
   const words = wordsOf(phrase);
   if (words.length < 2) return;
-  const alone = [];
-  for (let w = 0; w < words.length; w++) {
-    const read = await readPhrase(engine, image, { ...words[w], y0: phrase.y0, y1: phrase.y1 });
-    for (const o of read) if (o.c !== ' ') alone.push({ c: o.c, w });
-  }
+  const reads = [];
+  for (const word of words) reads.push(await readPhrase(engine, image, { ...word, y0: phrase.y0, y1: phrase.y1 }));
+  if (phrase.chars.some(o => isHan(o.c))) await rereadRuns(engine, image, phrase, words, reads);
+  const alone = reads.flatMap((read, w) => read.filter(o => o.c !== ' ').map(o => ({ c: o.c, w })));
   const line = phrase.chars.filter(o => o.c !== ' ');
   const pairs = commonPairs(line.map(o => o.c), alone.map(o => o.c)), word = new Map(pairs.map(([i, j]) => [line[i], alone[j].w]));
   const out = [];
@@ -63,7 +101,7 @@ async function restoreSpaces(engine, image, phrase) {
   for (const o of phrase.chars) {
     const before = out.at(-1), w = word.get(o);
     if (w !== undefined && previous !== null && w !== previous && before && before.c !== ' ' && o.c !== ' ' && !(isHan(before.c) && isHan(o.c)) && !(/\d/.test(before.c) && /\d/.test(o.c))
-      && !/^[,.;:!?)\]]/.test(o.c)) out.push({ c: ' ', conf: 1, x: (before.x + o.x) / 2 });
+      && !/^[,.;:!?)\]）]/.test(o.c) && !/[(\[（，、。；：！？]$/.test(before.c)) out.push({ c: ' ', conf: 1, x: (before.x + o.x) / 2 });
     out.push(word.has(o) ? { ...o, conf: Math.max(o.conf, .9) } : o);
     if (o.c !== ' ') previous = w ?? null;
   }
