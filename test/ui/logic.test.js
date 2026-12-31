@@ -41,8 +41,25 @@ test('pitches typed in the week key go back to the master key', () => {
     assert.deepEqual(map.to(n.p), view.measures[0].notes[i].p);
     assert.equal(midi(map.back(view.measures[0].notes[i].p)), midi(n.p));
   });
-  assert.equal(L.inWeek(score, { key: 'A', tempo: 90 }).tempo, 90);
+  assert.equal(L.inWeek(score, { key: 'A' }).key, 'A');
   assert.equal(L.inWeek(score, { key: 'C' }), score);
+});
+
+test('inWeek applies the week key and keeps the song tempo', () => {
+  const withTempo = { ...tune(), tempo: 112 };
+  const moved = L.inWeek(withTempo, { key: 'A', tempo: 90 });
+  assert.equal(moved.key, 'A');
+  assert.equal(moved.tempo, 112);
+
+  const sameKey = L.inWeek(withTempo, { key: 'C', tempo: 90 });
+  assert.equal(sameKey, withTempo);
+  assert.equal(sameKey.tempo, 112);
+
+  const withoutTempo = tune();
+  const movedNoTempo = L.inWeek(withoutTempo, { key: 'A', tempo: 90 });
+  assert.equal(movedNoTempo.key, 'A');
+  assert.equal(movedNoTempo.tempo, null);
+  assert.equal(L.inWeek(withoutTempo, { key: 'C', tempo: 90 }), withoutTempo);
 });
 
 test('editing in a week key and transposing review after a key change', () => {
@@ -146,4 +163,42 @@ test('a measure only the AI saw is inserted after its neighbour', () => {
 test('file names are safe', () => {
   assert.equal(L.safeName('a/b:c?'), 'a b c');
   assert.equal(L.safeName(''), '樂譜');
+});
+
+test('whereLabel: the week with the number of the song, or the master', () => {
+  assert.equal(L.whereLabel('2027-01-03', 0), '1 月 3 日歌單，第 1 首');
+  assert.equal(L.whereLabel(undefined, -1), '總庫原版');
+});
+
+test('withLineBreaks: breaks at the given lines only, other measures untouched', () => {
+  const score = { title: 't', measures: [{ id: 'a', newSystem: false }, { id: 'b', newSystem: true }, { id: 'c', newSystem: false }] };
+  const out = L.withLineBreaks(score, [[0, 1], [2]]);
+  assert.deepEqual(out.measures.map(m => m.newSystem), [true, false, true]);
+  assert.equal(score.measures[1].newSystem, true);
+  assert.equal(out.title, 't');
+});
+
+test('layoutSignature: the same for another pitch, not for another value or syllable', () => {
+  const s = tune();
+  const patch = fields => L.layoutSignature(setNote(s, 0, 0, fields));
+  assert.equal(patch({ p: { step: 'G', oct: 5, alter: 0 } }), L.layoutSignature(s));
+  assert.notEqual(patch({ p: null }), L.layoutSignature(s));
+  assert.notEqual(patch({ d: 'e' }), L.layoutSignature(s));
+  assert.notEqual(patch({ lyrics: ['Hal'] }), L.layoutSignature(s));
+});
+
+test('layoutSignature: a sign before a note takes width, a move within the key does not', () => {
+  const s = tune();
+  const sharp = setNote(s, 0, 0, { p: { step: 'C', oct: 4, alter: 1 } });
+  assert.notEqual(L.layoutSignature(sharp), L.layoutSignature(s));
+  const d = transposeScore(s, 'D');
+  const moved = setNote(d, 0, 0, { p: { step: 'F', oct: 4, alter: 1 } });
+  assert.equal(L.layoutSignature(moved), L.layoutSignature(d));
+  assert.notEqual(L.layoutSignature(setNote(d, 0, 0, { p: { step: 'F', oct: 4, alter: 0 } })), L.layoutSignature(d));
+});
+
+test('history entries keep their number, a new one follows the last', () => {
+  assert.equal(L.entryNumber(undefined, -1), 0);
+  assert.equal(L.entryNumber(undefined, 2), 3);
+  assert.equal(L.entryNumber(0, 4), 0);
 });

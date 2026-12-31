@@ -20,6 +20,9 @@ export const sundayFor = iso => addDays(iso, (7 - fromIso(iso).getDay()) % 7);
 
 export const dateLabel = iso => { const d = fromIso(iso); return `${d.getMonth() + 1} 月 ${d.getDate()} 日`; };
 
+/** Where 編輯 is: the week the song was opened from with its number there, or the master. */
+export const whereLabel = (date, index) => date ? `${dateLabel(date)}歌單，第 ${index + 1} 首` : '總庫原版';
+
 /** The week to show first: this Sunday or the next one that exists, else the latest. */
 export function currentWeek(dates, today) {
   const sorted = [...dates].sort();
@@ -77,10 +80,9 @@ export function keyStep(key, dir) {
   return KEY_CHOICES[(i + dir + 12) % 12];
 }
 
-/** The score as played in a week: its key and tempo, the master untouched. */
-export function inWeek(score, { key, tempo } = {}) {
-  const out = key && key !== score.key ? transposeScore(score, key) : score;
-  return tempo && tempo !== out.tempo ? { ...out, tempo } : out;
+/** The score as played in a week: its key, the master untouched. */
+export function inWeek(score, { key } = {}) {
+  return key && key !== score.key ? transposeScore(score, key) : score;
 }
 
 /**
@@ -129,6 +131,36 @@ export function neighbour(score, { m, n }, dir) {
   if (next < 0 || next >= score.measures.length) return null;
   return { m: next, n: count(next) ? (dir > 0 ? 0 : count(next) - 1) : null };
 }
+
+/** The score with exactly these lines (arrays of measure indices) as its line breaks, for drawing on screen. */
+export function withLineBreaks(score, lines) {
+  const starts = new Set(lines.map(line => line[0]));
+  return { ...score, measures: score.measures.map((m, i) => !!m.newSystem === starts.has(i) ? m : { ...m, newSystem: starts.has(i) }) };
+}
+
+/**
+ * What the choice of lines on screen depends on. Of a pitch only the sign that is written before the note
+ * counts, as it takes width: moving notes up and down in the key keeps the lines, and the engraver shrinks
+ * a line that no longer fits.
+ */
+export function layoutSignature(score) {
+  return JSON.stringify([score.key, score.time, score.measures.map((measure, m) => {
+    const { id, src, notes, ...rest } = measure;
+    const key = keyAt(score, m), written = new Map();
+    return [rest, notes.map(({ id, p, ...note }) => {
+      if (!p) return [note, null];
+      const at = p.step + p.oct, alter = p.alter || 0;
+      const sign = alter === (written.get(at) ?? keyAlter(key, p.step)) ? '' : alter;
+      written.set(at, alter);
+      return [note, sign];
+    })];
+  })]);
+}
+
+/* ---------- history ---------- */
+
+/** The number of a history entry: the one it carries, else the one after the entry it was added to. */
+export const entryNumber = (stamp, last) => stamp ?? last + 1;
 
 /* ---------- names ---------- */
 
@@ -234,4 +266,14 @@ export function transposeReview(before, after) {
       return { ...r, program: move(r.program, m), ai: move(r.ai, m) };
     }),
   };
+}
+
+/** The song 編輯 had open last, {id, week}: stored as JSON, by older versions as the bare id. */
+export function lastSong(stored) {
+  if (!stored) return null;
+  try {
+    const v = JSON.parse(stored);
+    if (typeof v?.id === 'string') return { id: v.id, week: typeof v.week === 'string' ? v.week : null };
+  } catch { /* a bare id */ }
+  return { id: stored, week: null };
 }

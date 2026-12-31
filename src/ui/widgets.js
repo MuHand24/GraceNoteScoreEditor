@@ -36,13 +36,13 @@ export async function busy(button, work) {
 
 export const button = (label, onclick, props = {}) => h('button', { type: 'button', ...props, class: `btn ${props.class ?? ''}`, onclick }, label);
 
-/** The yellow action with its darker icon square. */
-export const primary = (label, iconName, onclick, props = {}) => h(props.href ? 'a' : 'button', { type: props.href ? null : 'button', ...props, class: `primary ${props.class ?? ''}`, onclick },
-  h('span', { class: 'primary-label' }, label), h('span', { class: 'primary-icon' }, icon(iconName)));
+/** The main action of a screen, black; the icon is optional. */
+export const primary = (label, iconName, onclick, props = {}) => h(props.href ? 'a' : 'button', { type: props.href ? null : 'button', ...props, class: `btn main ${props.class ?? ''}`, onclick },
+  iconName && icon(iconName), h('span', { class: 'primary-label' }, label));
 
-export const iconButton = (name, label, onclick, props = {}) => h('button', { type: 'button', 'aria-label': label, title: label, ...props, class: `btn square ${props.class ?? ''}`, onclick }, icon(name));
+export const iconButton = (name, label, onclick, props = {}) => h('button', { type: 'button', 'aria-label': label, title: label, ...props, class: `btn sq ${props.class ?? ''}`, onclick }, icon(name));
 
-export const moreButton = (label, open) => h('button', { type: 'button', class: 'more', 'aria-label': label, 'aria-haspopup': 'menu', onclick: e => {
+export const moreButton = (label, open) => h('button', { type: 'button', class: 'btn plain sq more', 'aria-label': label, 'aria-haspopup': 'menu', onclick: e => {
   e.stopPropagation();
   const r = e.currentTarget.getBoundingClientRect();
   open(r.right - 220, r.bottom + 2, e.currentTarget);
@@ -59,7 +59,7 @@ export const select = (options, value, props = {}) => h('select', { ...props, va
 
 /** A row of toggle buttons; `onPick(value)` on change. */
 export function segmented(label, options, value, onPick, props = {}) {
-  const group = h('div', { role: 'group', 'aria-label': label, class: `segmented ${props.class ?? ''}` });
+  const group = h('div', { role: 'group', 'aria-label': label, class: `seg ${props.class ?? ''}` });
   const draw = current => replace(group, options.map(o => {
     const [v, text] = Array.isArray(o) ? o : [o, o];
     return h('button', { type: 'button', 'aria-pressed': v === current, onclick: () => { draw(v); group.querySelector('[aria-pressed="true"]').focus(); onPick(v); } }, text);
@@ -91,6 +91,8 @@ export function openMenu(x, y, title, items, returnTo = document.activeElement) 
   const away = e => { if (!menu.contains(e.target)) close(false); };
   const resized = () => close(false);
   const keys = e => {
+    // the menu has the keyboard, but the browser's own save must not open under it
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') e.preventDefault();
     if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); e.stopPropagation(); close(true); return; }
     const all = buttons(), i = all.indexOf(document.activeElement);
     const next = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: all.length - 1 }[e.key];
@@ -175,14 +177,14 @@ export const actions = (...buttons) => h('div', { class: 'dialog-actions' }, but
 
 export const confirmDialog = (title, text, { ok = '確定', cancel = '取消', danger = false } = {}) => dialog(title, close => [
   h('p', null, text),
-  actions(button(cancel, () => close(false)), button(ok, () => close(true), { class: danger ? 'danger-fill' : 'yellow' })),
+  actions(button(cancel, () => close(false)), button(ok, () => close(true), { class: danger ? 'danger-fill' : 'main' })),
 ]).then(Boolean);
 
 export const promptDialog = (title, label, value = '', { ok = '確定', type = 'text' } = {}) => dialog(title, close => {
   const input = h('input', { type, value, maxlength: 200, required: true, autofocus: true });
   const submit = () => { const v = input.value.trim(); if (v) close(v); };
   input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); submit(); } });
-  return h('div', null, field(label, input), actions(button('取消', () => close()), button(ok, submit, { class: 'yellow' })));
+  return h('div', null, field(label, input), actions(button('取消', () => close()), button(ok, submit, { class: 'main' })));
 });
 
 /* ---------- 歌序 ---------- */
@@ -190,7 +192,7 @@ export const promptDialog = (title, label, value = '', { ok = '確定', type = '
 /** One section tag with its highlighter stroke. */
 export function swipe(tag) {
   const s = h('span', { class: 'swipe' }, tag);
-  s.style.setProperty('--c', colorOf(tag) ?? '#d9dce3');
+  s.style.setProperty('--c', colorOf(tag) ?? 'var(--sec-i)');
   return s;
 }
 
@@ -244,7 +246,7 @@ export function orderEditor(order, onChange) {
     const plus = h('button', { type: 'button', class: 'add-tag', 'aria-label': '加一段', title: '加一段', 'aria-haspopup': 'menu', onclick: e => {
       const r = e.currentTarget.getBoundingClientRect();
       openMenu(r.left, r.bottom + 2, '加一段', TAGS.map(tag => ({ label: tag, swipe: tag, run: () => change([...current, tag], current.length + 1) })), e.currentTarget);
-    } }, '+');
+    } }, icon('plus', 20));
     replace(line, tags, plus);
   }
   draw();

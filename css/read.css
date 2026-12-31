@@ -1,0 +1,285 @@
+/* 看譜 */
+
+/* The width the score is laid out for does not change when the page grows past the window. And focusing a
+   button of the sticky header must not move the music: nothing else here needs the scroll padding. */
+:root:has(.p-read) {
+  scrollbar-gutter: stable;
+  scroll-padding-top: 0;
+}
+
+.rhead {
+  position: sticky;
+  top: var(--stick);
+  z-index: var(--z-sticky);
+  border-bottom: 1px solid var(--color-ink);
+  background: var(--color-paper);
+}
+
+.rhead > .container {
+  display: grid;
+  grid-template-columns: auto minmax(0, auto) auto minmax(min-content, auto) minmax(0, 1fr) auto;
+  grid-template-areas: "back title key meta order acts";
+  align-items: center;
+  gap: var(--space-2xs) var(--space-md);
+  min-height: 72px;
+  padding-block: var(--space-xs);
+}
+
+.rback {
+  grid-area: back;
+}
+
+.rhead h1 {
+  grid-area: title;
+  display: -webkit-box;
+  overflow: hidden;
+  font-size: var(--text-xl);
+  line-height: 1.3;
+  text-wrap: wrap; /* balancing and clamping together show part of a third line */
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.rkey {
+  grid-area: key;
+  color: var(--color-ink);
+  font-size: var(--text-3xl);
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.rmeta {
+  grid-area: meta;
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: var(--space-sm);
+  color: var(--color-muted);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+
+/* a very long 歌序 scrolls in its own two lines: the header stays low */
+.rorder {
+  grid-area: order;
+  min-width: 0;
+  max-height: 3.6rem;
+  overflow-y: auto;
+}
+
+.rhead .acts {
+  grid-area: acts;
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--space-xs);
+}
+
+.read-body {
+  padding-top: var(--space-md);
+  padding-bottom: calc(var(--space-xl) + var(--dock) + var(--tail));
+}
+
+.read-hint,
+.read-note {
+  margin-bottom: var(--space-xs);
+}
+
+.read-note {
+  color: var(--color-ink);
+  font-weight: 600;
+}
+
+.read-sheet {
+  overflow: hidden;
+}
+
+/* a tap turns the page: no text selection or double-tap zoom in its way */
+.read-host {
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.turn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-md);
+  margin-top: var(--space-md);
+  text-align: center;
+}
+
+.rcount span {
+  white-space: nowrap;
+}
+
+/* two rows: 歌序 on its own */
+@media (max-width: 75rem) {
+  .rhead > .container {
+    grid-template-columns: auto minmax(0, auto) auto minmax(min-content, 1fr) auto;
+    grid-template-areas:
+      "back title key meta acts"
+      ".    order order order order";
+    min-height: 0;
+  }
+}
+
+/*
+ * Phones: three rows that wrap. With a large font size in the browser the header's own text stops growing at
+ * about 128% so that the music keeps its room, and what still does not fit goes to another row.
+ */
+@media (max-width: 44rem) {
+  .rhead > .container {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 var(--space-xs);
+    padding-block: var(--space-2xs);
+  }
+
+  /* ends the first row: back, title, key */
+  .rhead > .container::after {
+    content: "";
+    order: 1;
+    flex-basis: 100%;
+  }
+
+  .rhead h1 {
+    flex: 1 1 0;
+    min-width: 0;
+    font-size: min(var(--text-lg), 22px);
+  }
+
+  .rkey {
+    font-size: min(var(--text-key), 48px);
+  }
+
+  .rmeta {
+    order: 2;
+    flex: 1 1 auto;
+    flex-direction: column;
+    font-size: min(var(--text-sm), 18px);
+    line-height: 1.35;
+  }
+
+  .rhead .swipe {
+    font-size: min(var(--text-sm), 18px);
+  }
+
+  .rhead .acts {
+    order: 2;
+    flex-wrap: wrap;
+    margin-left: auto;
+  }
+
+  .rorder {
+    order: 3;
+    flex-basis: 100%;
+  }
+
+  .rmeta,
+  .rhead .acts,
+  .rorder {
+    margin-top: var(--space-2xs);
+  }
+
+  /* 44px in all: the frame is drawn inside, not around */
+  .rhead .seg {
+    padding: 0;
+    border: 0;
+    box-shadow: inset 0 0 0 1px var(--color-rule);
+  }
+
+  .rhead .seg button {
+    min-height: 44px;
+    padding-inline: var(--space-sm);
+    font-size: min(var(--text-sm), 18px);
+  }
+
+  .rhead .acts .btn {
+    padding-inline: var(--space-sm);
+    font-size: min(var(--text-md), 20px);
+  }
+
+  .read-body {
+    padding-top: 0;
+    padding-bottom: calc(var(--space-md) + var(--dock) + var(--tail));
+  }
+
+  .read-hint,
+  .read-note {
+    margin: var(--space-xs) 0;
+  }
+
+  .turn.phone-bar {
+    gap: var(--space-xs);
+  }
+
+  .turn .rcount {
+    flex: 1 1 0;
+    min-width: 0;
+    font-size: min(var(--text-sm), 17px);
+    line-height: 1.35;
+  }
+
+  .turn .btn {
+    flex: none;
+    padding-inline: var(--space-sm);
+    font-size: min(var(--text-md), 20px);
+  }
+
+  .read-sheet {
+    margin-inline: calc(var(--gutter) * -1);
+    border-width: 0 0 1px;
+    border-radius: 0;
+  }
+
+  .read-body > .empty {
+    margin-top: var(--space-md);
+  }
+}
+
+/* a phone turned sideways: the top bar scrolls away and the header is slim */
+@media (max-height: 500px) {
+  body.reading {
+    --stick: 0px;
+  }
+
+  body.reading .top {
+    position: static;
+  }
+
+  .rhead > .container {
+    min-height: 0;
+    padding-block: var(--space-2xs);
+    row-gap: 0;
+  }
+
+  .rorder {
+    max-height: 1.8rem;
+  }
+
+  .read-body {
+    padding-top: var(--space-xs);
+  }
+}
+
+@media (max-height: 500px) and (max-width: 44rem) {
+  /* back, title, key and the switch on one row, facts and 歌序 on the next */
+  .rhead .acts {
+    order: 0;
+    margin-top: 0;
+  }
+
+  .rmeta {
+    flex: none;
+    flex-direction: row;
+  }
+
+  .rorder {
+    order: 2;
+    flex: 1 1 0;
+  }
+}
