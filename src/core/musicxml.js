@@ -1,6 +1,6 @@
 // Score <-> MusicXML 4.0 (partwise, one part, one voice).
 import { KEYS, keyAlter, keyOfFifths, midi } from './pitch.js';
-import { newId, newMeasure, newNote, noteBeats, measureBeats, fillRests, DURATIONS } from './score.js';
+import { newId, newMeasure, newNote, noteBeats, measureBeats, fillRests, tupletSpans, DURATIONS } from './score.js';
 import { fromPrinted } from './sections.js';
 import { parseCredits, splitCredits } from './credits.js';
 import { escapeXml, parseXml, child, all, textAt } from './xml.js';
@@ -41,18 +41,10 @@ function beams(notes, time) {
   return out;
 }
 
-/** 'start' / 'stop' of triplet brackets: a group ends when its written values make three equal parts. */
+/** 'start' / 'stop' of triplet brackets. */
 function tupletEnds(notes) {
   const out = notes.map(() => []);
-  let first = -1, sum = 0;
-  const close = last => { out[first].push('start'); out[last].push('stop'); first = -1; sum = 0; };
-  notes.forEach((n, i) => {
-    if (n.tuplet !== 3) { if (first >= 0) close(i - 1); return; }
-    if (first < 0) first = i;
-    sum += noteBeats({ ...n, tuplet: null });
-    if (Number.isInteger(Math.log2(sum / 3))) close(i);
-  });
-  if (first >= 0) close(notes.length - 1);
+  for (const { first, last } of tupletSpans(notes)) { out[first].push('start'); out[last].push('stop'); }
   return out;
 }
 
