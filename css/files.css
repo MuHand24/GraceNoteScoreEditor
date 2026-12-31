@@ -317,6 +317,11 @@ summary .quiet {
     grid-template-columns: minmax(0, 1fr);
   }
 
+  /* three of them have to fit at 320 */
+  .p-export .phone-bar .btn {
+    padding-inline: var(--space-sm);
+  }
+
   .phone-bar .btn.main {
     flex: 1;
   }

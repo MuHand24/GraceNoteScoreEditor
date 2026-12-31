@@ -1,5 +1,5 @@
 // Playback order (repeats, endings, D.C./Fine, weekly 歌序) and a small WebAudio player.
-import { noteBeats, expectedBeats } from '../core/score.js';
+import { noteBeats, measureBeats, expectedBeats } from '../core/score.js';
 import { midi } from '../core/pitch.js';
 import { kindOf } from '../core/sections.js';
 
@@ -59,6 +59,10 @@ export function playOrder(score, order) {
   for (const s of endingSpans(ms)) for (let i = s.from; i <= s.to; i++) endingAt[i] = s.n;
   if (order?.length) {
     const ranges = sectionRanges(score);
+    const pickup = ranges[0]?.tag === null && ranges[0].to === 0 && ranges[1]
+      && findSection(ranges, order[0]) === ranges[1]
+      && measureBeats(ms[0]) > 0 && measureBeats(ms[0]) < expectedBeats(score, 0) - 1e-4;
+    if (pickup) out.push(0);
     for (const tag of order) {
       const r = findSection(ranges, tag);
       if (r) walk(ms, r.from, r.to, endingAt, out);

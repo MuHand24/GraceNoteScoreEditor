@@ -66,6 +66,9 @@ export const deviceReadSize = () => readSize({
   phone: matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 600,
 });
 
+/** Whether dropping an import job loses work: it is still under way, or was read and never stored. */
+export const atRisk = job => job.state === 'waiting' || job.state === 'working' || job.state !== 'done' && !!job.score;
+
 /**
  * Save a song that was never in the library (its id is new and random). A conflict then means that an
  * earlier try did arrive although we heard nothing of it: that song is ours, and it is not written again.

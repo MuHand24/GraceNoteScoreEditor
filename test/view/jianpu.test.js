@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { newMeasure, noteBeats, transposeScore, blankScore } from '../../src/core/score.js';
 import { KEY_CHOICES, STEPS, keyAlter } from '../../src/core/pitch.js';
 import { fromReader } from '../../src/core/convert.js';
-import { jianpuNotes, noteValue } from '../../src/view/jianpu.js';
+import { jianpuNotes, noteValue, engraveJianpu } from '../../src/view/jianpu.js';
 import { notes } from './fixtures.js';
 
 const score = (key, time, ...measures) => ({ key, time, tempo: null, measures: measures.map(x => newMeasure(typeof x === 'string' ? { notes: notes(x, 0) } : { ...x, notes: notes(x.notes, 0) })) });
@@ -117,4 +117,27 @@ test('six-eight and an empty song', () => {
   roundTrip(s);
   assert.equal(jianpuNotes(s)[1][0].dashes, 2);
   assert.equal(jianpuNotes(blankScore({ key: 'A' })).length, 4);
+});
+
+test('a slur over a whole line has numbers in every path', () => {
+  const s = score('C', '4/4', 'q:C4 q:D4 h:E4', 'w:F4', 'h:G4 h:A4');
+  s.measures[0].notes[0].slurStart = true;
+  s.measures[2].notes[1].slurEnd = true;
+  // just enough of an SVG to record what is drawn
+  const element = () => ({
+    attrs: {}, children: [],
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    appendChild(e) { this.children.push(e); },
+    get ownerDocument() { return { createElementNS: () => element() }; },
+  });
+  const lines = engraveJianpu(s, { width: 900, measuresPerLine: 1 });
+  assert.equal(lines.length, 3);
+  const arcs = lines.map(line => {
+    const group = element();
+    line.draw({ openGroup: () => group, closeGroup() {} }, 0, 0);
+    const paths = group.children.map(c => c.attrs.d).filter(Boolean);
+    for (const d of paths) assert.doesNotMatch(d, /NaN|undefined/);
+    return paths.filter(d => /^M\S+ \S+ C.* Z$/.test(d));
+  });
+  assert.deepEqual(arcs.map(a => a.length), [1, 1, 1]);
 });

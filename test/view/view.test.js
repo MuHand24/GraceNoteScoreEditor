@@ -40,6 +40,55 @@ test('ties are joined and rests keep time', () => {
   assert.equal(length, 8);
 });
 
+test('pickup before the first section plays once with a 歌序 when the order starts there', () => {
+  const full = () => notes('w:C4');
+  const pickup = () => notes('q:G4');
+  const s = score(
+    { notes: pickup() },
+    { section: 'V1', notes: full() },
+    { notes: full() },
+    { section: 'C', notes: full() },
+  );
+  // plays once at the very start
+  assert.deepEqual(playOrder(s, ['V1', 'C']), [0, 1, 2, 3]);
+  assert.deepEqual(playOrder(s, ['V1', 'C', 'V1', 'C']), [0, 1, 2, 3, 1, 2, 3]);
+  // order starting at a later section skips the pickup
+  assert.deepEqual(playOrder(s, ['C', 'V1']), [3, 1, 2]);
+  // first entry resolving by kind counts
+  const kind = score({ notes: pickup() }, { section: 'V', notes: full() }, { section: 'C', notes: full() });
+  assert.deepEqual(playOrder(kind, ['V2', 'C']), [0, 1, 2]);
+  // unknown first entry does not trigger the pickup
+  assert.deepEqual(playOrder(s, ['I', 'V1', 'C']), [1, 2, 3]);
+  // full or empty unmarked bar stays skipped
+  const fullUnmarked = score({ notes: full() }, { section: 'V1', notes: full() }, { section: 'C', notes: full() });
+  assert.deepEqual(playOrder(fullUnmarked, ['V1', 'C']), [1, 2]);
+  const emptyUnmarked = score({}, { section: 'V1', notes: full() }, { section: 'C', notes: full() });
+  assert.deepEqual(playOrder(emptyUnmarked, ['V1', 'C']), [1, 2]);
+  // two unmarked bars before the first mark stay skipped even if bar 0 is short
+  const twoUnmarked = score({ notes: pickup() }, { notes: full() }, { section: 'V1', notes: full() }, { section: 'C', notes: full() });
+  assert.deepEqual(playOrder(twoUnmarked, ['V1', 'C']), [2, 3]);
+  // pickup bar that is itself marked is not played twice
+  const markedPickup = score({ section: 'V1', notes: pickup() }, { notes: full() }, { section: 'C', notes: full() });
+  assert.deepEqual(playOrder(markedPickup, ['V1', 'C']), [0, 1, 2]);
+  // compound time signature (6/8 = 3 quarter beats)
+  const sixEight = {
+    key: 'C', time: '6/8', tempo: null,
+    measures: [
+      newMeasure({ notes: notes('e:G4') }),
+      newMeasure({ section: 'V1', notes: notes('q.:C5 q.:D5') }),
+    ],
+  };
+  assert.deepEqual(playOrder(sixEight, ['V1']), [0, 1]);
+  const fullSixEight = { ...sixEight, measures: [newMeasure({ notes: notes('q.:C5 q.:D5') }), sixEight.measures[1]] };
+  assert.deepEqual(playOrder(fullSixEight, ['V1']), [1]);
+  // buildEvents keeps pickup timing and ties across the barline
+  const tied = score({ notes: notes('q:C4~') }, { section: 'V1', notes: notes('h:C4 h:D4') });
+  const { events, starts, length } = buildEvents(tied, { order: ['V1'] });
+  assert.deepEqual(events.map(e => [e.at, e.dur, e.midi]), [[0, 3, 60], [3, 2, 62]]);
+  assert.deepEqual(starts.map(x => [x.measure, x.at]), [[0, 0], [1, 1]]);
+  assert.equal(length, 5);
+});
+
 test('PDF has a correct xref table and a UTF-16 title', () => {
   const page = { width: 2, height: 2, filter: 'FlateDecode', data: new Uint8Array([1, 2, 3]) };
   const text = Buffer.from(buildPdf([page, page], { title: '歌單' })).toString('latin1');

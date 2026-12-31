@@ -2,7 +2,7 @@
 import config from './config.js';
 import { createStore } from './data/store.js';
 import { h, icon, replace } from './ui/dom.js';
-import { toast, closeOverlays, errorText } from './ui/widgets.js';
+import { toast, closeOverlays, confirmDialog, errorText } from './ui/widgets.js';
 import { entryNumber } from './ui/logic.js';
 import * as login from './ui/login.js';
 import * as importPage from './ui/import.js';
@@ -29,6 +29,7 @@ const store = createStore(config);
 let current = null, currentHash = null, sequence = 0, main = null;
 // each history entry is numbered, so that a refused move can be walked back
 let currentIndex = -1, before = null, asking = null, returning = false;
+let account = null; // who was signed in last: the import queue is theirs
 
 const ctx = {
   store, config,
@@ -46,7 +47,13 @@ const ctx = {
     if (e?.code === 'auth') { showLogin(errorText(e)); return; }
     toast(what ? `${what}：${errorText(e)}` : errorText(e), 'error');
   },
-  signedIn() { shell(); route(); store.warm?.(); },
+  signedIn() {
+    // an expired session keeps the queue for the same person, never for another one
+    const email = store.user?.email;
+    if (account !== null && account !== email) importPage.clear();
+    account = email;
+    shell(); route(); store.warm?.();
+  },
 };
 // not over unsaved edits: they stay on screen to be downloaded, and saving leads to the login page
 store.onExpired?.(e => { if (main && !current?.dirty?.()) showLogin(errorText(e)); });
@@ -89,6 +96,9 @@ function screen(reading, editing) {
 
 async function signOut() {
   if (asking || current?.leave && !await mayLeave()) return;
+  if (importPage.unsaved() && !await confirmDialog('還有匯入沒有存好', '登出後，處理中和還沒存進總庫的樂譜都會丟掉。', { ok: '丟掉並登出', cancel: '留在這裡', danger: true })) return;
+  importPage.clear();
+  account = null;
   await store.signOut();
   window.google?.accounts?.id?.disableAutoSelect();
   showLogin();
@@ -192,7 +202,7 @@ async function start() {
     else if (asking) asking.newest = numberEntry(asking.newest); // a link used while a save runs
     else if (!back) route();
   });
-  addEventListener('beforeunload', e => { if (current?.dirty?.()) { e.preventDefault(); e.returnValue = ''; } });
+  addEventListener('beforeunload', e => { if (current?.dirty?.() || importPage.unsaved()) { e.preventDefault(); e.returnValue = ''; } });
   // a file dropped outside the drop area must not make the browser leave the page
   for (const type of ['dragover', 'drop']) addEventListener(type, e => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); });
   try {

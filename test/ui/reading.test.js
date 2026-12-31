@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { linesOf, turnScroll, weekPlace, isBlank, isGone } from '../../src/ui/reading.js';
+import { linesOf, turnScroll, sectionTop, weekPlace, isBlank, isGone, shapeKey, capoOptions, capoScore, capoRead, capoWrite } from '../../src/ui/reading.js';
+import { newMeasure } from '../../src/core/score.js';
 import { blankScore } from '../../src/core/score.js';
 import { notes } from '../view/fixtures.js';
 
@@ -78,4 +79,72 @@ test('a score of rests only is blank', () => {
   const s = blankScore();
   s.measures[0].notes = notes('w:C5', 0);
   assert.equal(isBlank(s), false);
+});
+
+test('a jump puts the line holding the section where a page turn would', () => {
+  const at = { top: 120, max: 700 };
+  const two = lines.map((l, i) => ({ ...l, m: i * 2 }));
+  assert.equal(sectionTop(two, at, 0), 0);
+  assert.equal(sectionTop(two, at, 1), 0);
+  assert.equal(sectionTop(two, at, 4), 320 - 120 - 6);
+  assert.equal(sectionTop(two, at, 5), 320 - 120 - 6); // a section starting mid-line
+  assert.equal(sectionTop(two, at, 18), 700);          // as far as the page goes
+});
+
+const barsOf = (chords, extra = []) => chords.map((line, i) => newMeasure({
+  notes: notes('h:C5 h:D5', 0), chords: line.split(' ').map((text, at) => ({ at: at * 2, text })), ...extra[i],
+}));
+const symbols = score => score.measures.map(m => m.chords.map(c => c.text).join(' '));
+
+test('a capo turns the chords into shapes and nothing else', () => {
+  const cases = [
+    ['Bb', 3, 'G', ['Bb F/A', 'Gm7 Eb D7/F#'], ['G D/F#', 'Em7 C B7/D#']],
+    ['Ab', 1, 'G', ['Ab Eb/G', 'Fm7 Db'], ['G D/F#', 'Em7 C']],
+  ];
+  for (const [key, capo, shape, sounding, shapes] of cases) {
+    const score = { key, time: '4/4', measures: barsOf(sounding) };
+    const before = structuredClone(score);
+    assert.equal(shapeKey(key, capo), shape);
+    const out = capoScore(score, capo);
+    assert.deepEqual(symbols(out), shapes);
+    assert.equal(out.key, key);
+    assert.deepEqual(out.measures.map(m => m.notes), before.measures.map(m => m.notes));
+    assert.deepEqual(score, before, 'the song itself is not touched');
+    assert.equal(capoScore(score, 0), score);
+  }
+});
+
+test('with a capo a key change stays a change by the same interval', () => {
+  const score = { key: 'Eb', time: '4/4', measures: barsOf(['Eb Bb/D', 'F C/E'], [{}, { key: 'F' }]) };
+  const out = capoScore(score, 3);
+  assert.deepEqual(symbols(out), ['C G/B', 'D A/C#']);
+  assert.deepEqual(out.measures.map(m => m.key), score.measures.map(m => m.key));
+});
+
+test('capo choices name the shape key and mark the easy ones', () => {
+  const options = capoOptions('Bb');
+  assert.equal(options.length, 8);
+  assert.deepEqual(options[0], ['0', '不用']);
+  assert.deepEqual(options[1], ['1', 'Capo 1，彈 A（好按）']);
+  assert.deepEqual(options[2], ['2', 'Capo 2，彈 Ab']);
+  assert.deepEqual(options[3], ['3', 'Capo 3，彈 G（好按）']);
+  assert.equal(shapeKey('C', 1), 'B');
+  assert.equal(shapeKey('F#', 2), 'E');
+});
+
+test('a capo is remembered by song and sounding key, a bounded number of them', () => {
+  let raw = capoWrite(null, 'a', 'Bb', 3);
+  assert.equal(capoRead(raw, 'a', 'Bb'), 3);
+  assert.equal(capoRead(raw, 'a', 'C'), 0);
+  assert.equal(capoRead(raw, 'b', 'Bb'), 0);
+  raw = capoWrite(raw, 'a', 'C', 5);
+  assert.deepEqual([capoRead(raw, 'a', 'Bb'), capoRead(raw, 'a', 'C')], [3, 5]);
+  assert.equal(capoRead(capoWrite(raw, 'a', 'Bb', 0), 'a', 'Bb'), 0);
+  for (let i = 0; i < 250; i++) raw = capoWrite(raw, `s${i}`, 'C', 1);
+  assert.equal(JSON.parse(raw).length, 200);
+  assert.equal(capoRead(raw, 's249', 'C'), 1);
+  for (const damaged of ['{', '{"a":1}', 'null', '3', '[1,null,["a"],["a","Bb",9],["a","Bb","3"]]']) {
+    assert.equal(capoRead(damaged, 'a', 'Bb'), 0, damaged);
+    assert.equal(capoRead(capoWrite(damaged, 'a', 'Bb', 2), 'a', 'Bb'), 2, damaged);
+  }
 });

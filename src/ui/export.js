@@ -7,6 +7,7 @@ import { renderOverview, exportPdf, downloadBlob, printPages } from '../view/pdf
 import { sharedLoader } from '../import/queue.js';
 
 const NOTATIONS = [['staff', '五線譜'], ['jianpu', '簡譜']];
+const PDF = 'application/pdf';
 const REMEMBERED = 'gn-notation'; // this device: { songId: 'jianpu' }, the default is not stored
 
 function remembered() {
@@ -18,6 +19,11 @@ function remembered() {
 
 function remember(ids) {
   try { localStorage.setItem(REMEMBERED, JSON.stringify(Object.fromEntries([...ids].map(id => [id, 'jianpu'])))); } catch { /* private mode: only for now */ }
+}
+
+/** Whether this browser can hand a PDF to another app. */
+function canSharePdf() {
+  try { return !!navigator.canShare?.({ files: [new File([''], 'a.pdf', { type: PDF })] }); } catch { return false; }
 }
 
 export async function show(el, ctx, { query }) {
@@ -42,6 +48,8 @@ export async function show(el, ctx, { query }) {
     : one ? 'library' : currentWeek(weeks.filter(w => w.items.length).map(w => w.date), isoDate(new Date())) ?? 'library';
   let rows = [], overview = false, search = '', turn = 0, ready = Promise.resolve(null);
   let moved = false, shownAs = '', gone = false;
+  let made = null; // the PDF file made for 分享, until the songs or the options change
+  const build = job => exportPdf(job.songs, { fileName: job.name, overview: job.overview });
 
   function choose(value) {
     source = value;
@@ -65,7 +73,11 @@ export async function show(el, ctx, { query }) {
   async function latest() {
     for (;;) {
       const asked = ready;
-      try { return await asked; } catch (e) {
+      try {
+        const job = await asked;
+        if (gone) return null;
+        if (asked === ready) return job;
+      } catch (e) {
         if (gone) return null;
         if (asked === ready) throw e;
       }
@@ -76,14 +88,43 @@ export async function show(el, ctx, { query }) {
       const job = await latest();
       if (!job) { note.textContent = '先勾選至少一首歌。'; return; }
       note.textContent = '正在做 PDF…';
-      const blob = await exportPdf(job.songs, { fileName: job.name, overview: job.overview });
-      downloadBlob(blob, job.name);
+      downloadBlob(await build(job), job.name);
       note.textContent = `已下載 ${job.name}`;
     } catch (e) {
       note.textContent = '';
       ctx.fail(e, '匯出失敗');
     }
   }));
+  /** `fresh`: just made, so a refusal may only mean that the tap is too long ago. */
+  async function send(file, fresh) {
+    try {
+      await navigator.share({ files: [file], title: file.name.replace(/\.pdf$/, '') });
+      note.textContent = '';
+    } catch (e) {
+      if (fresh && e.name === 'NotAllowedError') note.textContent = 'PDF 準備好了，再按一次分享';
+      else {
+        note.textContent = '';
+        if (e.name !== 'AbortError') ctx.fail(e, '分享失敗');
+      }
+    }
+  }
+  const share = canSharePdf() ? button('分享 PDF', () => busy(share, async () => {
+    // nothing is awaited before this: the share has to follow the tap at once
+    if (made) return send(made, false);
+    try {
+      const job = await latest();
+      if (!job) { note.textContent = '先勾選至少一首歌。'; return; }
+      const of = turn;
+      note.textContent = '正在做 PDF…';
+      const blob = await build(job);
+      if (of !== turn) return;
+      made = new File([blob], job.name, { type: PDF });
+    } catch (e) {
+      note.textContent = '';
+      return ctx.fail(e, '匯出失敗');
+    }
+    await send(made, true);
+  })) : null;
   const print = button('列印', () => busy(print, async () => {
     try {
       const job = await latest();
@@ -194,6 +235,7 @@ export async function show(el, ctx, { query }) {
     const picked = rows.filter(r => r.on);
     shownAs = signature();
     note.textContent = '';
+    made = null;
     if (!picked.length) {
       count.textContent = '';
       pages.removeAttribute('aria-busy');
@@ -279,7 +321,7 @@ export async function show(el, ctx, { query }) {
     sourcePick.focus({ preventScroll: true });
   }, { class: 'phone export-jump' });
   replace(el,
-    h('div', { class: 'head' }, h('h1', null, '匯出 PDF'), count, toOptions, h('div', { class: 'acts phone-bar' }, print, download)),
+    h('div', { class: 'head' }, h('h1', null, '匯出 PDF'), count, toOptions, h('div', { class: 'acts phone-bar' }, print, share, download)),
     note,
     h('div', { class: 'export-columns' }, pick, h('section', { class: 'export-preview', 'aria-label': 'PDF 預覽' }, pages)));
   drawList();

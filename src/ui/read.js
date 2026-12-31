@@ -1,13 +1,15 @@
 // 看譜: the score alone, large, for playing from. It only reads: nothing here changes any data.
 import { h, icon, replace } from './dom.js';
-import { button, segmented, orderLine, toast, whenCalm, errorText } from './widgets.js';
+import { button, segmented, select, swipe, orderLine, toast, whenCalm, errorText } from './widgets.js';
 import { orderOf, inWeek } from './logic.js';
-import { linesOf, turnScroll, weekPlace, isBlank, isGone } from './reading.js';
+import { linesOf, turnScroll, sectionTop, weekPlace, isBlank, isGone, capoOptions, capoScore, capoRead, capoWrite, shapeKey } from './reading.js';
 import { renderReading } from '../view/reading.js';
+import { sectionRanges, findSection } from '../view/playback.js';
 
 const NOTATIONS = [['staff', '五線譜'], ['jianpu', '簡譜']];
 const NOTATION = 'gn-read-notation'; // this device, for every song
 const TURNED = 'gn-read-turned';     // set once a page has been turned: the hint is not needed again
+const CAPO = 'gn-read-capo';         // the capo chosen on this device, by song and sounding key
 const HINT = '點譜的下方往下翻、上方往回；方向鍵和翻頁踏板也可以。';
 const PHONE_HINT = '點下方往下翻，點上方往回。';
 const FORWARD = new Set(['PageDown', 'ArrowDown', 'ArrowRight', ' ']);
@@ -19,6 +21,14 @@ const keep = (name, value) => { kept[name] = value; try { localStorage.setItem(n
 
 // where the music was when 編輯 was opened from here: {song, m, id, offset}, taken up by the next visit to it
 let left = null;
+
+// Said to screen readers only. It stays in the body, so that it outlives the change to another song.
+let speaker = null;
+function announce(text) {
+  if (!speaker?.isConnected) document.body.append(speaker = h('p', { class: 'sr', role: 'status' }));
+  speaker.textContent = '';
+  setTimeout(() => { speaker.textContent = text; }, 100); // a region just made or unchanged is not read out
+}
 
 /** Keeps the screen on while the page is open, where the browser can. Returns the release. */
 function stayAwake() {
@@ -50,6 +60,9 @@ export function show(el, ctx, { id, query }) {
   left = null; // any other song forgets it
   let gone = false, song = null, shownAs = '', drawnWidth = 0, lines = [], host = null, keyText = null;
   let held = null; // the bar last kept at the top, and where that left the page
+  let capo = 0, ranges = [];
+  let mark = null; // the 歌序 letter last tapped: {button, from, to, y}, while its section is being read
+  let ending = 0;  // the timer of a notice in the bar
   let notation = recall(NOTATION) === 'jianpu' ? 'jianpu' : 'staff';
 
   const back = h('a', { class: 'btn plain sq rback', href: date ? `#/week?date=${encodeURIComponent(date)}` : '#/library', 'aria-label': date ? '回歌單' : '回總庫' }, icon('back'));
@@ -93,36 +106,52 @@ export function show(el, ctx, { id, query }) {
   }
 
   function draw() {
+    mark = null;
+    clearTimeout(ending);
     if (song.missing) {
       headRow();
       message('找不到這首歌，可能已經從總庫刪除。', h('a', { class: 'btn', href: back.getAttribute('href') }, date ? '回歌單' : '回總庫'));
       return;
     }
     const { score, title, original, order, place } = song;
+    capo = capoRead(recall(CAPO), id, score.key);
+    ranges = sectionRanges(score);
     document.title = `${title}，看譜，Grace Note`;
     const inList = !!place;
     const edit = `#/edit/${encodeURIComponent(id)}${inList ? `?week=${date}` : ''}`;
     keyText = h('strong', { class: 'rkey' });
+    // a tap with a finger or mouse gives the focus back to the page, or a pedal would change the capo
+    let pointed = false;
+    const capoPick = select(capoOptions(score.key), String(capo), {
+      onpointerdown: () => { pointed = true; },
+      onkeydown: () => { pointed = false; },
+      onchange: e => {
+        capo = Number(e.target.value);
+        keep(CAPO, capoWrite(recall(CAPO), id, song.score.key, capo));
+        if (pointed) e.target.blur();
+        redraw();
+      },
+    });
     const facts = [score.tempo ? `拍速 ${score.tempo}` : null, score.time].filter(Boolean).join('，');
     headRow(
       h('h1', { title }, title),
       keyText,
       h('p', { class: 'rmeta' }, h('span', null, facts), original !== score.key ? h('span', { class: 'rorig' }, `原調 ${original}`) : null),
-      h('div', { class: 'rorder', 'aria-label': '歌序' }, orderLine(order)),
+      h('div', { class: 'rorder', role: 'group', 'aria-label': '歌序' }, order.length ? jumps(order, isBlank(score)) : orderLine(order)),
       h('div', { class: 'acts' },
         segmented('譜式', NOTATIONS, notation, value => {
           notation = value;
           keep(NOTATION, value);
           redraw();
         }, { class: 'small' }),
+        h('label', { class: 'rcapo-pick' }, h('span', null, 'Capo'), capoPick),
         h('a', { class: 'btn', href: edit }, '編輯')));
     nameKey();
 
     const turner = (label, to) => button(label, () => open(to), { disabled: !to });
     const bar = inList && h('nav', { class: 'turn phone-bar', 'aria-label': '換歌' },
       turner('上一首', place.previous),
-      // two halves, so that a narrow bar breaks between them
-      h('p', { class: 'rcount quiet num' }, h('span', null, `第 ${place.at + 1} 首，`), h('span', null, `共 ${place.count} 首`)),
+      h('p', { class: 'rcount quiet num' }, countText()),
       turner('下一首', place.next));
     const note = date && !inList ? h('p', { class: 'read-note', role: 'status' }, '這首歌不在這一週的歌單裡，顯示總庫的版本。') : null;
 
@@ -142,14 +171,20 @@ export function show(el, ctx, { id, query }) {
     watch.observe(host);
   }
 
-  const nameKey = () => { if (keyText && !song.missing) keyText.textContent = `${notation === 'jianpu' ? '1=' : ''}${song.score.key}`; };
+  // the sounding key; with a capo, also the shapes to play, so that the chords are not taken for sounding ones
+  function nameKey() {
+    if (!keyText || song.missing) return;
+    const { key } = song.score;
+    replace(keyText, `${notation === 'jianpu' ? '1=' : ''}${key}`,
+      capo ? h('span', { class: 'rcapo' }, h('span', { class: 'comma' }, '，'), `Capo ${capo} 彈 ${shapeKey(key, capo)}`) : null);
+  }
 
   function render() {
     drawnWidth = host.clientWidth;
-    const drawn = renderReading(host, song.score, { width: drawnWidth || undefined, notation });
+    const drawn = renderReading(host, capoScore(song.score, capo), { width: drawnWidth || undefined, notation });
     lines = linesOf(drawn.measureBoxes);
     host.firstElementChild?.setAttribute('role', 'img');
-    host.firstElementChild?.setAttribute('aria-label', `${song.title} 的${notation === 'jianpu' ? '簡譜' : '五線譜'}`);
+    host.firstElementChild?.setAttribute('aria-label', `${song.title} 的${notation === 'jianpu' ? '簡譜' : '五線譜'}${capo ? `，和弦是 Capo ${capo} 的指型` : ''}`);
   }
 
   /* ---------- the window on the music ---------- */
@@ -199,29 +234,82 @@ export function show(el, ctx, { id, query }) {
       if (host) render();
     }
     putBack(anchor);
+    if (mark) mark.y = scrollY; // the same section, laid out again
   }
 
   const watch = new ResizeObserver(() => { if (host && Math.abs(host.clientWidth - drawnWidth) >= 1) redraw(); });
 
-  /* ---------- turning pages and songs ---------- */
-
   function open(to) {
     if (to) ctx.replace(url(to)); // Back goes to the list, not through every song
   }
+
+  /* ---------- 歌序: to where a section starts ---------- */
+
+  // one button for each entry of the order; a section sung twice has two
+  function jumps(order, blank) {
+    return h('span', { class: 'order-line' }, order.map(tag => {
+      const range = findSection(ranges, tag);
+      return h('button', { type: 'button', class: 'jump', 'aria-label': `跳到 ${tag}`, disabled: blank || !range, onclick: e => {
+        jump(e.currentTarget, range);
+        // a tap gives the focus back to the page, or a pedal's Space would jump again; the keyboard keeps it
+        if (e.detail) e.currentTarget.blur();
+      } }, swipe(tag));
+    }));
+  }
+
+  function unmark() {
+    mark?.button.removeAttribute('aria-current');
+    mark = null;
+  }
+
+  function jump(button, range) {
+    if (!host || !lines.length) return;
+    unmark();
+    const v = view();
+    scrollTo({ top: sectionTop(v.lines, v, range.from), behavior: 'instant' });
+    button.setAttribute('aria-current', 'true');
+    mark = { button, from: range.from, to: range.to, y: scrollY };
+  }
+
+  // the mark goes once the reader has scrolled to where another section is at the top
+  function scrolled() {
+    if (!mark || !host || Math.abs(scrollY - mark.y) < 2) return;
+    const v = view();
+    const top = v.lines.findIndex(l => (l.top + l.bottom) / 2 > v.scroll + v.top);
+    const lineOf = m => v.lines.findLastIndex(l => l.m <= m);
+    if (top < lineOf(mark.from) || top > lineOf(mark.to)) unmark();
+  }
+
+  /* ---------- turning pages and songs ---------- */
+
+  // past an end of the week's list: said in the bar, where it covers no music
+  function atEnd(text) {
+    const count = body.querySelector('.rcount');
+    const box = count?.getBoundingClientRect();
+    if (!box || box.bottom > innerHeight || box.top < 0) return toast(text); // a wide screen with the bar out of sight
+    clearTimeout(ending);
+    replace(count, h('span', null, text));
+    announce(text);
+    ending = setTimeout(() => replace(count, ...countText()), 3000);
+  }
+
+  // two halves, so that a narrow bar breaks between them
+  const countText = () => [h('span', null, `第 ${song.place.at + 1} 首，`), h('span', null, `共 ${song.place.count} 首`)];
 
   function turn(dir) {
     if (!host || !lines.length) return;
     const v = view();
     const y = turnScroll(v.lines, v, dir);
     if (y !== null) {
+      unmark();
       keep(TURNED, '1');
       scrollTo({ top: y, behavior: 'instant' });
     } else if (song.place) {
       // past either end of the song: its neighbour in the week
       const to = dir > 0 ? song.place.next : song.place.previous;
-      if (!to) return toast(dir > 0 ? '已經是最後一首' : '已經是第一首');
+      if (!to) return atEnd(dir > 0 ? '已經是最後一首' : '已經是第一首');
       keep(TURNED, '1');
-      toast(`${dir > 0 ? '下一首' : '上一首'}：${to.title}`);
+      announce(`${dir > 0 ? '下一首' : '上一首'}：${to.title}`); // to see, the new title is at the top
       open(to);
     }
   }
@@ -280,6 +368,7 @@ export function show(el, ctx, { id, query }) {
   const fontsArrived = () => redraw();
   document.fonts?.addEventListener('loadingdone', fontsArrived);
   document.addEventListener('keydown', keys);
+  addEventListener('scroll', scrolled, { passive: true });
   const sleep = stayAwake();
   start();
 
@@ -290,6 +379,8 @@ export function show(el, ctx, { id, query }) {
       if (anchor) left = { ...anchor, song: visit, y: undefined };
       gone = true;
       clearTimeout(slow);
+      clearTimeout(ending);
+      removeEventListener('scroll', scrolled);
       calm.stop();
       off?.();
       watch.disconnect();
