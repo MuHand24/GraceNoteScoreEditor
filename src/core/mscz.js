@@ -8,6 +8,10 @@ import { zip } from './zip.js';
 import { zipEntries, decodeText } from '../import/unzip.js';
 
 const BAD_FILE = '這個 MuseScore 檔案不完整或已損壞，請重新匯出後再試';
+const MAX_TIME = 64;
+const MAX_WHOLE = 64;
+const MAX_BEATS = MAX_WHOLE * 4;
+const bad = msg => { throw new Error(BAD_FILE, { cause: new Error(msg) }); };
 const CONTAINER_XML = '<?xml version="1.0" encoding="UTF-8"?>\n<container><rootfiles><rootfile full-path="score.mscx"/></rootfiles></container>\n';
 
 const FONT_TARGETS = ['lyricsOdd', 'lyricsEven', 'title', 'subTitle', 'composer', 'lyricist', 'rehearsalMark', 'staffText', 'default'];
@@ -30,7 +34,9 @@ const SYMS = {
 // Exact fractions of a whole note: [numerator, denominator], reduced with denominator > 0.
 const gcd = (a, b) => { a = Math.abs(a); b = Math.abs(b); while (b) [a, b] = [b, a % b]; return a || 1; };
 function frac(n, d = 1) {
+  if (!Number.isFinite(n) || !Number.isFinite(d) || d === 0) bad('invalid fraction');
   if (d < 0) { n = -n; d = -d; }
+  if (!Number.isSafeInteger(n) || !Number.isSafeInteger(d)) bad('fraction overflow');
   const g = gcd(n, d);
   return [n / g, d / g];
 }
@@ -42,9 +48,21 @@ const fStr = ([n, d]) => `${n}/${d}`;
 const fBeats = ([n, d]) => Math.round(n * 4 / d * 1e6) / 1e6;
 const beatsToFrac = beats => frac(Math.round(beats * 96), 384);
 
-function parseFrac(s) {
+function parseFrac(s, { allowNeg = false } = {}) {
   const m = /^\s*(-?\d+)\s*\/\s*(\d+)\s*$/.exec(String(s ?? ''));
-  return m && Number(m[2]) > 0 ? frac(Number(m[1]), Number(m[2])) : [0, 1];
+  if (!m) bad('invalid fraction');
+  const n = Number(m[1]), d = Number(m[2]);
+  if (!Number.isSafeInteger(n) || !Number.isSafeInteger(d) || d <= 0 || (!allowNeg && n < 0)) bad('fraction out of bounds');
+  if (Math.abs(n) / d > MAX_WHOLE) bad('fraction exceeds maximum length');
+  return frac(n, d);
+}
+
+function readDots(el) {
+  const raw = textAt(el, 'dots');
+  if (raw === undefined || raw.trim() === '') return 0;
+  const v = Number(raw);
+  if (!Number.isInteger(v) || v < 0 || v > 4) bad('dots out of bounds');
+  return Math.min(2, v);
 }
 
 function noteFrac(n) {
@@ -182,7 +200,8 @@ export function toMscx(score) {
       tieNext.set(i, `<Spanner type="Tie"><Tie></Tie><next>${locationXml(dm, df)}</next></Spanner>`);
       tiePrev.set(i + 1, `<Spanner type="Tie"><prev>${locationXml(-dm, [-df[0], df[1]])}</prev></Spanner>`);
     }
-    if (cur.note.slurEnd && openSlurs.length) {
+    const isChord = Boolean(cur.note.p || cur.note.slash);
+    if (isChord && cur.note.slurEnd && openSlurs.length) {
       const start = openSlurs.pop();
       const s = flat[start];
       const dm = cur.mi - s.mi, df = fSub(cur.pos, s.pos);
@@ -191,7 +210,7 @@ export function toMscx(score) {
       (slurPrev.get(i) ?? slurPrev.set(i, []).get(i))
         .push(`<Spanner type="Slur"><prev>${locationXml(-dm, [-df[0], df[1]])}</prev></Spanner>`);
     }
-    if (cur.note.slurStart) openSlurs.push(i);
+    if (isChord && cur.note.slurStart) openSlurs.push(i);
   }
 
   // Volta spanners: start at voice start of `from`, end at voice start of `to + 1` or end of last measure.
@@ -317,7 +336,7 @@ export function toMscx(score) {
   ].map(([name, val]) => `<metaTag name="${name}">${escapeXml(val ?? '')}</metaTag>`).join('');
 
   const vboxItems = [
-    ['title', score.title], ['subtitle', score.subtitle], ['composer', score.composer], ['lyricist', score.lyricist],
+    ['title', score.title], ['subtitle', score.subtitle], ['composer', score.composer], ['poet', score.lyricist],
   ].filter(([, v]) => v).map(([s, v]) => `<Text><style>${s}</style><text>${escapeXml(v)}</text></Text>`).join('');
   const vbox = vboxItems ? `<VBox><height>10</height>${vboxItems}</VBox>` : '';
 
@@ -342,6 +361,7 @@ export function toMscz(score) {
 }
 
 function valuesFor(beats) {
+  if (!Number.isFinite(beats) || beats <= 0 || beats > MAX_BEATS) bad('duration exceeds maximum length');
   const exact = VALUES.find(v => Math.abs(noteBeats(v) - beats) < 1e-3);
   return exact ? [exact] : fillRests(beats).map(({ d, dots }) => ({ d, dots, tuplet: null }));
 }
@@ -397,7 +417,7 @@ export function fromMscx(text) {
     subtitle: vbox.get('subtitle') || meta.get('subtitle') || '',
     credits: '',
     titleEn: '',
-    lyricist: vbox.get('lyricist') || meta.get('lyricist') || '',
+    lyricist: vbox.get('poet') || vbox.get('lyricist') || meta.get('lyricist') || '',
     composer: vbox.get('composer') || meta.get('composer') || '',
     translator: meta.get('translator') || '',
     copyright: meta.get('copyright') || vbox.get('copyright') || '',
@@ -416,6 +436,10 @@ export function fromMscx(text) {
   measureEls.forEach((mEl, mi) => {
     const mEid = textAt(mEl, 'eid')?.trim();
     if (mEid) measureByEid.set(mEid, mi);
+    if (mEl.attrs.len !== undefined) {
+      const [n] = parseFrac(mEl.attrs.len);
+      if (n <= 0) bad('measure length out of bounds');
+    }
     const m = newMeasure({ newSystem: nextNewSystem && mi > 0 });
     nextNewSystem = false;
     const warn = w => { if (!m.warnings.includes(w)) m.warnings.push(w); };
@@ -446,9 +470,9 @@ export function fromMscx(text) {
       const tupletStack = [];
 
       const tupletRatio = () => {
-        let num = 1, den = 1;
-        for (const t of tupletStack) { num *= t.normal; den *= t.actual; }
-        return frac(num, den);
+        let r = [1, 1];
+        for (const t of tupletStack) r = fMul(r, [t.normal, t.actual]);
+        return r;
       };
 
       for (const el of voice.children) {
@@ -464,8 +488,12 @@ export function fromMscx(text) {
             break;
           }
           case 'TimeSig': {
-            const n = Number(textAt(el, 'sigN')), d = Number(textAt(el, 'sigD'));
-            if (n > 0 && d > 0) {
+            const rawN = textAt(el, 'sigN'), rawD = textAt(el, 'sigD');
+            if (rawN !== undefined || rawD !== undefined) {
+              const n = Number(rawN), d = Number(rawD);
+              if (!Number.isInteger(n) || n < 1 || n > MAX_TIME || !Number.isInteger(d) || d < 1 || d > MAX_TIME) {
+                bad('time signature out of bounds');
+              }
               const next = `${n}/${d}`;
               if (mi === 0) score.time = next;
               else if (next !== time) m.time = next;
@@ -494,9 +522,13 @@ export function fromMscx(text) {
             break;
           }
           case 'location': {
-            const df = parseFrac(textAt(el, 'fractions'));
-            cursor = fAdd(cursor, df);
-            if (cursor[0] < 0) cursor = [0, 1];
+            const raw = textAt(el, 'fractions');
+            if (raw !== undefined) {
+              const df = parseFrac(raw, { allowNeg: true });
+              cursor = fAdd(cursor, df);
+              if (cursor[0] < 0) cursor = [0, 1];
+              if (cursor[0] / cursor[1] > MAX_WHOLE) bad('cursor exceeds maximum length');
+            }
             break;
           }
           case 'Harmony': {
@@ -505,8 +537,13 @@ export function fromMscx(text) {
             break;
           }
           case 'Tuplet': {
-            const normal = Number(textAt(el, 'normalNotes')) || 2;
-            const actual = Number(textAt(el, 'actualNotes')) || 3;
+            const rawN = textAt(el, 'normalNotes'), rawA = textAt(el, 'actualNotes');
+            const normal = rawN === undefined || rawN.trim() === '' ? 2 : Number(rawN);
+            const actual = rawA === undefined || rawA.trim() === '' ? 3 : Number(rawA);
+            if (!Number.isInteger(normal) || normal < 1 || normal > MAX_TIME || !Number.isInteger(actual) || actual < 1 || actual > MAX_TIME) {
+              bad('tuplet out of bounds');
+            }
+            if (tupletStack.length >= 8) bad('tuplet nesting too deep');
             tupletStack.push({ normal, actual });
             break;
           }
@@ -521,8 +558,11 @@ export function fromMscx(text) {
               const numText = textAt(vEl, 'endings') || textAt(vEl, 'beginText') || '1';
               const n = Math.min(3, Math.max(1, parseInt(numText, 10) || 1));
               if (nextLoc) {
-                const dm = Number(textAt(nextLoc, 'measures') ?? 0);
-                const df = parseFrac(textAt(nextLoc, 'fractions') ?? '0/1');
+                const rawM = textAt(nextLoc, 'measures');
+                const dm = rawM === undefined || rawM.trim() === '' ? 0 : Number(rawM);
+                if (!Number.isInteger(dm)) bad('volta location out of bounds');
+                const rawDf = textAt(nextLoc, 'fractions');
+                const df = rawDf !== undefined ? parseFrac(rawDf, { allowNeg: true }) : [0, 1];
                 const endPos = fAdd(cursor, df);
                 const to = endPos[0] > 0 ? mi + dm : mi + dm - 1;
                 voltas.push({ n, from: mi, to });
@@ -538,15 +578,22 @@ export function fromMscx(text) {
           }
           case 'Rest': {
             const typeName = textAt(el, 'durationType');
-            const dots = Math.min(2, Number(textAt(el, 'dots')) || 0);
+            const dots = readDots(el);
             if (typeName === 'measure') {
-              const durStr = textAt(el, 'duration') || mEl.attrs.len;
+              const durStr = textAt(el, 'duration') ?? mEl.attrs.len;
               let durFrac;
-              if (durStr) durFrac = parseFrac(durStr);
-              else { const [num, den] = time.split('/').map(Number); durFrac = frac(num, den); }
+              if (durStr !== undefined) {
+                durFrac = parseFrac(durStr);
+                if (durFrac[0] <= 0) bad('measure rest duration out of bounds');
+              } else {
+                const [num, den] = time.split('/').map(Number);
+                durFrac = frac(num, den);
+              }
+              if (durFrac[0] / durFrac[1] > MAX_WHOLE) bad('measure rest duration exceeds maximum');
               const notes = fillRests(fBeats(durFrac));
               events.push({ at: fBeats(cursor), notes });
               cursor = fAdd(cursor, durFrac);
+              if (cursor[0] / cursor[1] > MAX_WHOLE) bad('measure length exceeds maximum');
               break;
             }
             const d = NAMES[typeName];
@@ -557,6 +604,7 @@ export function fromMscx(text) {
             const baseFrac = d ? DUR_FRAC[d] : EXTRA_DUR[typeName];
             if (!baseFrac) break;
             const durFrac = fMul(fMul(baseFrac, DOT_FRAC[dots]), ratio);
+            if (durFrac[0] <= 0 || durFrac[0] / durFrac[1] > MAX_WHOLE) bad('rest duration exceeds maximum');
             let notes;
             if (d) {
               notes = [newNote({ d, dots, tuplet: isTriplet ? 3 : null })];
@@ -566,12 +614,13 @@ export function fromMscx(text) {
             }
             events.push({ at: fBeats(cursor), notes });
             cursor = fAdd(cursor, durFrac);
+            if (cursor[0] / cursor[1] > MAX_WHOLE) bad('measure length exceeds maximum');
             break;
           }
           case 'Chord': {
             if (isGrace(el)) { warn('grace notes were left out'); break; }
             const typeName = textAt(el, 'durationType');
-            const dots = Math.min(2, Number(textAt(el, 'dots')) || 0);
+            const dots = readDots(el);
             const d = NAMES[typeName];
             const ratio = tupletRatio();
             const isTriplet = tupletStack.length === 1 && tupletStack[0].actual === 3 && tupletStack[0].normal === 2;
@@ -580,6 +629,7 @@ export function fromMscx(text) {
             const baseFrac = d ? DUR_FRAC[d] : EXTRA_DUR[typeName];
             if (!baseFrac) break;
             const durFrac = fMul(fMul(baseFrac, DOT_FRAC[dots]), ratio);
+            if (durFrac[0] <= 0 || durFrac[0] / durFrac[1] > MAX_WHOLE) bad('chord duration exceeds maximum');
 
             const noteEls = all(el, 'Note');
             if (noteEls.length > 1) warn('chords of notes: only the top note was kept');
@@ -616,9 +666,11 @@ export function fromMscx(text) {
 
             const lyrics = [];
             for (const l of all(el, 'Lyrics')) {
-              const v = Number(textAt(l, 'no') ?? 0);
+              const rawNo = textAt(l, 'no');
+              const v = rawNo === undefined || rawNo.trim() === '' ? 0 : Number(rawNo);
+              if (!Number.isInteger(v) || v < 0 || v > MAX_TIME) bad('lyric verse out of bounds');
               const words = plainText(child(l, 'text')).trim();
-              if (words && v >= 0 && v < 20) lyrics[v] = words;
+              if (words && v < 20) lyrics[v] = words;
             }
 
             let values;
@@ -640,6 +692,7 @@ export function fromMscx(text) {
               events.push({ at: fBeats(cursor), notes });
             }
             cursor = fAdd(cursor, durFrac);
+            if (cursor[0] / cursor[1] > MAX_WHOLE) bad('measure length exceeds maximum');
             break;
           }
           case 'BarLine': {
@@ -656,7 +709,9 @@ export function fromMscx(text) {
 
     let filled = 0;
     for (const e of events) {
-      if (e.at - filled > 1 / 16) m.notes.push(...fillRests(e.at - filled));
+      const gap = e.at - filled;
+      if (!Number.isFinite(gap) || gap > MAX_BEATS) bad('measure gap exceeds maximum');
+      if (gap > 1 / 16) m.notes.push(...fillRests(gap));
       m.notes.push(...e.notes);
       filled = e.at + e.notes.reduce((s, n) => s + noteBeats(n), 0);
     }
@@ -746,6 +801,10 @@ const notesKey = notes => JSON.stringify(notes.map(n => [
 
 const chordsKey = chords => JSON.stringify(chords.map(c => [Math.round(c.at * 1e4), normChord(c.text)]));
 const measureSig = m => `${notesKey(m.notes)}|${chordsKey(m.chords)}`;
+const fullMeasureSig = m => `${measureSig(m)}|${JSON.stringify([
+  m.section ?? null, m.start ?? null, m.end ?? null, m.ending ?? null,
+  m.key ?? null, m.time ?? null, m.marks ?? [],
+])}`;
 
 /** Indices [[i, j], ...] of a longest common subsequence of a and b. */
 function lcs(a, b) {
@@ -765,29 +824,32 @@ function lcs(a, b) {
   return out;
 }
 
-function alignMeasures(B, A) {
-  const pairOfA = new Map();
-  const anchors = lcs(B.map(measureSig), A.map(measureSig));
-  const stops = [[-1, -1], ...anchors, [B.length, A.length]];
-
+function alignRange(B, A, bIdx, aIdx, sigs, pairOfA) {
+  if (!bIdx.length || !aIdx.length) return;
+  if (!sigs.length) {
+    const count = Math.min(bIdx.length, aIdx.length);
+    for (let t = 0; t < count; t++) pairOfA.set(aIdx[t], bIdx[t]);
+    return;
+  }
+  const [sig, ...rest] = sigs;
+  const anchors = lcs(bIdx.map(i => sig(B[i])), aIdx.map(j => sig(A[j])));
+  const stops = [[-1, -1], ...anchors, [bIdx.length, aIdx.length]];
   for (let s = 0; s < stops.length - 1; s++) {
     const [bi0, ai0] = stops[s], [bi1, ai1] = stops[s + 1];
-    if (s > 0) pairOfA.set(ai0, bi0);
-    const bGap = [], aGap = [];
-    for (let i = bi0 + 1; i < bi1; i++) bGap.push(i);
-    for (let j = ai0 + 1; j < ai1; j++) aGap.push(j);
-    if (!bGap.length || !aGap.length) continue;
-
-    // Inside a gap, anchor measures whose notes stayed identical (e.g. only chords changed) before pairing leftovers in order.
-    const sub = lcs(bGap.map(i => notesKey(B[i].notes)), aGap.map(j => notesKey(A[j].notes)));
-    const subStops = [[-1, -1], ...sub, [bGap.length, aGap.length]];
-    for (let k = 0; k < subStops.length - 1; k++) {
-      const [sb0, sa0] = subStops[k], [sb1, sa1] = subStops[k + 1];
-      if (k > 0) pairOfA.set(aGap[sa0], bGap[sb0]);
-      const count = Math.min(sb1 - sb0 - 1, sa1 - sa0 - 1);
-      for (let t = 0; t < count; t++) pairOfA.set(aGap[sa0 + 1 + t], bGap[sb0 + 1 + t]);
-    }
+    if (s > 0) pairOfA.set(aIdx[ai0], bIdx[bi0]);
+    alignRange(B, A, bIdx.slice(bi0 + 1, bi1), aIdx.slice(ai0 + 1, ai1), rest, pairOfA);
   }
+}
+
+function alignMeasures(B, A) {
+  const pairOfA = new Map();
+  alignRange(
+    B, A,
+    B.map((_, i) => i),
+    A.map((_, j) => j),
+    [fullMeasureSig, measureSig, m => notesKey(m.notes)],
+    pairOfA,
+  );
   return pairOfA;
 }
 
@@ -809,6 +871,7 @@ export function mergeEdited(before, after) {
   const B = before.measures, A = after.measures;
   const pairOfA = alignMeasures(B, A);
   const keptIds = new Set();
+  const unchangedIds = new Set();
 
   const measures = A.map((am, ai) => {
     const bi = pairOfA.get(ai);
@@ -826,6 +889,7 @@ export function mergeEdited(before, after) {
     const bm = B[bi];
     keptIds.add(bm.id);
     const unchangedNotes = notesKey(bm.notes) === notesKey(am.notes);
+    if (unchangedNotes) unchangedIds.add(bm.id);
     const notes = unchangedNotes
       ? bm.notes.map(n => cloneNote(n))
       : am.notes.map(n => cloneNote(n, newId()));
@@ -856,8 +920,9 @@ export function mergeEdited(before, after) {
     tempo: after.tempo ?? before.tempo,
     measures,
   };
+  if (after.key !== before.key) out.originalKey = before.originalKey ?? before.key;
   if (before.order !== undefined) out.order = Array.isArray(before.order) ? [...before.order] : before.order;
-  if (before.review !== undefined) out.review = before.review.filter(r => keptIds.has(r.mid)).map(r => ({ ...r }));
+  if (before.review !== undefined) out.review = before.review.filter(r => unchangedIds.has(r.mid)).map(r => ({ ...r }));
   if (before.okBeats !== undefined) out.okBeats = before.okBeats.filter(e => keptIds.has(String(e).split(':')[0]));
   return out;
 }

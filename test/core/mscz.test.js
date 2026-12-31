@@ -720,3 +720,160 @@ test('MuseScore 4.80 ties, slurs and voltas: multi-measure volta, chord top-note
     }
   }
 });
+
+test('mergeEdited: key change preserves originalKey and drops review of measures with changed notes', () => {
+  const mk = (id, step, chords = []) => newMeasure({
+    id, src: { page: 0, x0: 0, y0: 0, x1: 50, y1: 50 }, chords,
+    notes: [n(step, 'w', { id: `n-${id}` })],
+  });
+  const before = {
+    ...blankScore({ id: 'k1', key: 'C', time: '4/4', tempo: 80 }),
+    review: [
+      { id: 'r0', mid: 'm0', why: 'a', program: [], ai: null },
+      { id: 'r1', mid: 'm1', why: 'b', program: [], ai: null },
+      { id: 'r2', mid: 'm2', why: 'c', program: [], ai: null },
+    ],
+    measures: [mk('m0', 'C', [{ at: 0, text: 'C' }]), mk('m1', 'E'), mk('m2', 'G')],
+  };
+
+  // Without key change: m0 chords changed (notes same -> review kept), m1 notes changed (review dropped)
+  const sameKey = mergeEdited(before, {
+    ...blankScore({ key: 'C', time: '4/4', tempo: 80 }),
+    measures: [
+      newMeasure({ chords: [{ at: 0, text: 'Am' }], notes: [n('C', 'w')] }),
+      newMeasure({ notes: [n('F', 'w')] }),
+      newMeasure({ notes: [n('G', 'w')] }),
+    ],
+  });
+  assert.equal(sameKey.originalKey, undefined);
+  assert.deepEqual(sameKey.review.map(r => r.mid), ['m0', 'm2']);
+
+  // Key changed from C to D (no prior originalKey) -> originalKey becomes C, changed notes drop review
+  const changedKey = mergeEdited(before, {
+    ...blankScore({ key: 'D', time: '4/4', tempo: 80 }),
+    measures: [
+      newMeasure({ notes: [n('D', 'w')] }),
+      newMeasure({ notes: [p('F', 1, 4, 'w')] }),
+      newMeasure({ notes: [n('A', 'w')] }),
+    ],
+  });
+  assert.equal(changedKey.key, 'D');
+  assert.equal(changedKey.originalKey, 'C');
+  assert.deepEqual(changedKey.review, []);
+
+  // Key changed again from D to E when originalKey is already C -> keeps C
+  const changedAgain = mergeEdited({ ...before, key: 'D', originalKey: 'C' }, {
+    ...blankScore({ key: 'E', time: '4/4', tempo: 80 }),
+    measures: [mk('x0', 'C'), mk('x1', 'E'), mk('x2', 'G')],
+  });
+  assert.equal(changedAgain.key, 'E');
+  assert.equal(changedAgain.originalKey, 'C');
+});
+
+test('lyricist: toMscx writes poet style; fromMscx reads poet, else lyricist, else metaTag and ignores unstyled VBox text', () => {
+  const mscx = toMscx(blankScore({ title: 'T', lyricist: '作詞者', measures: 1 }));
+  assert.match(mscx, /<Text><style>poet<\/style><text>作詞者<\/text><\/Text>/);
+  assert.equal(fromMscx(mscx).lyricist, '作詞者');
+
+  const wrap = (vbox, meta = '<metaTag name="lyricist">中繼詞</metaTag>') => `<?xml version="1.0" encoding="UTF-8"?>
+<museScore version="4.80"><Score>${meta}<Staff id="1"><VBox>${vbox}</VBox><Measure><voice><Rest><durationType>whole</durationType></Rest></voice></Measure></Staff></Score></museScore>`;
+
+  // VBox poet wins over metaTag and lyricist
+  assert.equal(fromMscx(wrap('<Text><style>poet</style><text>新版詞</text></Text><Text><style>lyricist</style><text>舊版詞</text></Text>')).lyricist, '新版詞');
+  // VBox lyricist wins over metaTag when poet is absent
+  assert.equal(fromMscx(wrap('<Text><style>lyricist</style><text>舊版詞</text></Text>')).lyricist, '舊版詞');
+  // Unstyled VBox Text is ignored, falling back to metaTag
+  assert.equal(fromMscx(wrap('<Text><text>無樣式</text></Text>')).lyricist, '中繼詞');
+});
+
+test('alignMeasures: prefers measures with matching section/endings/marks over identical-note neighbours', () => {
+  const mk = (id, extra) => newMeasure({ id, src: { page: 0, x0: 0, y0: 0, x1: 40, y1: 40 }, notes: [n('C', 'w')], ...extra });
+  const before = {
+    ...blankScore({ id: 'a1', key: 'C', time: '4/4' }),
+    review: [
+      { id: 'r0', mid: 'm-v1', why: 'w0', program: [], ai: null },
+      { id: 'r1', mid: 'm-c', why: 'w1', program: [], ai: null },
+    ],
+    measures: [
+      mk('m-v1', { section: 'V1' }),
+      mk('m-c', { section: 'C', marks: ['Fine'] }),
+    ],
+  };
+  // Delete m-v1, leaving the C measure whose notes are identical to m-v1
+  const after = {
+    ...blankScore({ key: 'C', time: '4/4' }),
+    measures: [newMeasure({ section: 'C', marks: ['Fine'], notes: [n('C', 'w')] })],
+  };
+  const merged = mergeEdited(before, after);
+  assert.deepEqual(merged.measures.map(m => m.id), ['m-c']);
+  assert.deepEqual(merged.review.map(r => r.mid), ['m-c']);
+});
+
+test('toMscx: never writes one-sided Slur spanners when a rest carries slurStart or slurEnd', () => {
+  const score = {
+    ...blankScore({ key: 'C', time: '4/4' }),
+    measures: [
+      newMeasure({
+        notes: [
+          newNote({ d: 'q', slurStart: true }),        // rest with slurStart
+          n('C', 'q', { slurEnd: true }),              // chord with slurEnd paired to nothing
+          n('D', 'q', { slurStart: true }),            // chord with slurStart
+          newNote({ d: 'q', slurEnd: true }),          // rest with slurEnd
+        ],
+      }),
+      newMeasure({
+        notes: [
+          n('E', 'h', { slurStart: true }),
+          n('F', 'h', { slurEnd: true }),
+        ],
+      }),
+    ],
+  };
+  const xml = toMscx(score);
+  const nextCount = (xml.match(/<Spanner type="Slur"><Slur><\/Slur><next>/g) ?? []).length;
+  const prevCount = (xml.match(/<Spanner type="Slur"><prev>/g) ?? []).length;
+  assert.equal(nextCount, prevCount);
+  assert.equal(nextCount, 1); // only the valid E->F slur (D had no chord slurEnd)
+  const back = fromMscx(xml);
+  assert.equal(back.measures[0].notes.some(x => x.slurStart || x.slurEnd), false);
+  assert.equal(back.measures[1].notes[0].slurStart, true);
+  assert.equal(back.measures[1].notes[1].slurEnd, true);
+});
+
+test('fromMscx: rejects out-of-bounds TimeSig, durations, len, gaps, dots, lyrics no and tuplets with friendly error', () => {
+  const expected = '這個 MuseScore 檔案不完整或已損壞，請重新匯出後再試';
+  const doc = body => `<?xml version="1.0" encoding="UTF-8"?><museScore version="4.80"><Score><Staff id="1">${body}</Staff></Score></museScore>`;
+  const badCases = [
+    // TimeSig out of 1..64 or non-integer
+    doc('<Measure><voice><TimeSig><sigN>0</sigN><sigD>4</sigD></TimeSig></voice></Measure>'),
+    doc('<Measure><voice><TimeSig><sigN>65</sigN><sigD>4</sigD></TimeSig></voice></Measure>'),
+    doc('<Measure><voice><TimeSig><sigN>4</sigN><sigD>65</sigD></TimeSig></voice></Measure>'),
+    doc('<Measure><voice><TimeSig><sigN>3.5</sigN><sigD>4</sigD></TimeSig></voice></Measure>'),
+    // Measure len out of bounds
+    doc('<Measure len="65/1"><voice><Rest><durationType>measure</durationType></Rest></voice></Measure>'),
+    doc('<Measure len="0/4"><voice><Rest><durationType>quarter</durationType></Rest></voice></Measure>'),
+    doc('<Measure len="bad"><voice><Rest><durationType>quarter</durationType></Rest></voice></Measure>'),
+    // Measure rest > 64 whole notes
+    doc('<Measure><voice><Rest><durationType>measure</durationType><duration>1000000/1</duration></Rest></voice></Measure>'),
+    // Location / gap > 64 whole notes
+    doc('<Measure><voice><location><fractions>100/1</fractions></location><Rest><durationType>quarter</durationType></Rest></voice></Measure>'),
+    doc(`<Measure><voice>${'<location><fractions>32/1</fractions></location>'.repeat(3)}<Rest><durationType>quarter</durationType></Rest></voice></Measure>`),
+    // Invalid <dots>
+    doc('<Measure><voice><Rest><durationType>quarter</durationType><dots>-1</dots></Rest></voice></Measure>'),
+    doc('<Measure><voice><Chord><durationType>quarter</durationType><dots>99</dots><Note><pitch>60</pitch><tpc>14</tpc></Note></Chord></voice></Measure>'),
+    doc('<Measure><voice><Chord><durationType>quarter</durationType><dots>Infinity</dots><Note><pitch>60</pitch><tpc>14</tpc></Note></Chord></voice></Measure>'),
+    // Invalid <Lyrics><no>
+    doc('<Measure><voice><Chord><durationType>quarter</durationType><Lyrics><no>-1</no><text>a</text></Lyrics><Note><pitch>60</pitch><tpc>14</tpc></Note></Chord></voice></Measure>'),
+    doc('<Measure><voice><Chord><durationType>quarter</durationType><Lyrics><no>100</no><text>a</text></Lyrics><Note><pitch>60</pitch><tpc>14</tpc></Note></Chord></voice></Measure>'),
+    doc('<Measure><voice><Chord><durationType>quarter</durationType><Lyrics><no>Infinity</no><text>a</text></Lyrics><Note><pitch>60</pitch><tpc>14</tpc></Note></Chord></voice></Measure>'),
+    // Invalid <Tuplet>
+    doc('<Measure><voice><Tuplet><normalNotes>100</normalNotes><actualNotes>1</actualNotes></Tuplet><Rest><durationType>whole</durationType></Rest><endTuplet/></voice></Measure>'),
+    doc('<Measure><voice><Tuplet><normalNotes>Infinity</normalNotes><actualNotes>3</actualNotes></Tuplet><Rest><durationType>quarter</durationType></Rest><endTuplet/></voice></Measure>'),
+    doc('<Measure><voice><Tuplet><normalNotes>2</normalNotes><actualNotes>0</actualNotes></Tuplet><Rest><durationType>quarter</durationType></Rest><endTuplet/></voice></Measure>'),
+    // Tuplet duration blow-up (> 64 whole notes)
+    doc('<Measure><voice><Tuplet><normalNotes>64</normalNotes><actualNotes>1</actualNotes></Tuplet><Rest><durationType>long</durationType></Rest><endTuplet/></voice></Measure>'),
+  ];
+  for (const xml of badCases) {
+    assert.throws(() => fromMscx(xml), e => e.message === expected && !!e.cause, `should reject: ${xml}`);
+  }
+});

@@ -105,8 +105,13 @@ export function createSession({
       if (msg.type === 'ready') {
         if (loaded) return true;
         clearLoadTimer();
-        loaded = true;
-        onReady?.();
+        try {
+          onReady?.();
+          if (!closed) loaded = true;
+        } catch (err) {
+          loaded = false;
+          onFailed?.(err?.message || 'error');
+        }
         return true;
       }
       if (msg.type === 'failed') {
@@ -123,7 +128,7 @@ export function createSession({
           const p = pendingSave;
           pendingSave = null;
           clearTimeout(p.timer);
-          p.resolve(msg.data);
+          p.resolve({ status: 'saved', data: msg.data });
         } else if (!msg.asked) {
           onNoteSaved?.(msg.data);
         }
@@ -132,7 +137,7 @@ export function createSession({
           const p = pendingSave;
           pendingSave = null;
           clearTimeout(p.timer);
-          p.resolve(latestBytes);
+          p.resolve({ status: 'unchanged', data: latestBytes });
         }
       } else if (msg.type === 'exported') {
         onExported?.(msg.name, msg.data);
@@ -166,6 +171,90 @@ export function createSession({
 }
 
 /**
+ * Pure coordination between 帶回編輯頁 and 不帶回 / Escape / leaving.
+ * Prevents races between saving and closing, and handles unchanged-save prompts.
+ */
+export function createFlow({
+  session = null,
+  getSession = () => session,
+  parseAndMerge,
+  confirmUseKept,
+  confirmDiscard,
+  onNoBytes,
+  onError,
+  onFinish,
+}) {
+  let closed = false, bringing = null, confirming = null;
+
+  function finish(value) {
+    if (closed) return;
+    closed = true;
+    onFinish(value);
+  }
+
+  function applyBack() {
+    const active = getSession();
+    if (closed || !active?.isLoaded() || bringing || confirming) return null;
+    const run = (async () => {
+      let res;
+      try {
+        res = await active.requestSave();
+      } catch (e) {
+        if (closed) return;
+        if (e?.message === 'timeout') onError('MuseScore 沒有回應，請再試一次，或先按 Ctrl+S 儲存');
+        else if (e?.message !== 'closed') onError(errorText(e));
+        return;
+      }
+      if (closed) return;
+      if (res.status === 'unchanged') {
+        if (!res.data) {
+          onNoBytes();
+          return;
+        }
+        const ok = await confirmUseKept();
+        if (!ok || closed) return;
+      }
+      try {
+        const merged = await parseAndMerge(res.data);
+        if (!closed) finish(merged);
+      } catch (e) {
+        if (!closed) onError(errorText(e));
+      }
+    })();
+    const tracked = run.finally(() => { if (bringing === tracked) bringing = null; });
+    bringing = tracked;
+    return tracked;
+  }
+
+  async function requestClose() {
+    if (closed) return true;
+    if (bringing) {
+      await bringing;
+      if (closed) return true;
+    }
+    if (!getSession()?.isLoaded()) {
+      finish(null);
+      return true;
+    }
+    if (confirming) return confirming;
+    const ask = Promise.resolve(confirmDiscard()).finally(() => { if (confirming === ask) confirming = null; });
+    confirming = ask;
+    const ok = await ask;
+    if (ok && !closed) finish(null);
+    return ok;
+  }
+
+  return {
+    applyBack,
+    requestClose,
+    closeNow() { finish(null); },
+    isClosed: () => closed,
+    isBringing: () => !!bringing,
+    isConfirming: () => !!confirming,
+  };
+}
+
+/**
  * Open the score in a full-screen modal MuseScore Studio editor.
  * Resolves to the merged Score, or null if dismissed / unchanged.
  */
@@ -174,7 +263,7 @@ export function editInMuseScore(score, { note = '', signal = null, control = nul
   return new Promise(resolve => {
     const before = document.activeElement;
     const titleId = `ms-title-${++ids}`;
-    let closed = false, confirming = null, iframe = null, session = null;
+    let closed = false, iframe = null, session = null;
     const toastTimers = new Set();
 
     // Toasts live inside the modal dialog so they stay above it in the top layer.
@@ -186,9 +275,60 @@ export function editInMuseScore(score, { note = '', signal = null, control = nul
       toastTimers.add(id);
     }
 
-    const bringBack = primary('帶回編輯頁', null, () => applyBack(), { disabled: true });
+    function teardown(value) {
+      if (closed) return;
+      closed = true;
+      session?.destroy();
+      session = null;
+      window.removeEventListener('message', onWindowMessage);
+      signal?.removeEventListener('abort', onAbort);
+      for (const id of toastTimers) clearTimeout(id);
+      toastTimers.clear();
+      iframe?.remove();
+      iframe = null;
+      if (d.open) d.close();
+      d.remove();
+      if (before?.isConnected) before.focus({ preventScroll: true });
+      resolve(value);
+    }
+
+    const flow = createFlow({
+      getSession: () => session,
+      parseAndMerge: async bytes => mergeEdited(score, await fromMscz(bytes)),
+      confirmUseKept: () => confirmDialog(
+        '帶回上次儲存的版本？',
+        'MuseScore 沒有回報更新的修改，會帶回你上次儲存的版本。',
+        { ok: '帶回', cancel: '繼續編輯' },
+      ),
+      confirmDiscard: () => confirmDialog(
+        '不帶回修改？',
+        '不帶回在 MuseScore 做的修改？',
+        { ok: '不帶回', cancel: '繼續編輯', danger: true },
+      ),
+      onNoBytes: () => showToast('MuseScore 沒有交出樂譜。請先點一下樂譜，按 Ctrl+S 儲存，再按「帶回編輯頁」', 'error'),
+      onError: message => showToast(message, 'error'),
+      onFinish: teardown,
+    });
+
+    async function onBringBack() {
+      if (bringBack.disabled) return;
+      const run = flow.applyBack();
+      if (!run) return;
+      bringBack.disabled = true;
+      bringBack.setAttribute('aria-busy', 'true');
+      try {
+        await run;
+      } finally {
+        if (!closed) {
+          bringBack.disabled = !session?.isLoaded();
+          bringBack.removeAttribute('aria-busy');
+        }
+      }
+    }
+
+    const bringBack = primary('帶回編輯頁', null, onBringBack, { disabled: true });
     const bar = h('header', { class: 'ms-bar' },
-      button('不帶回', () => requestClose(), { class: 'plain' }),
+      button('不帶回', () => flow.requestClose(), { class: 'plain' }),
       h('div', { class: 'ms-name' },
         h('h2', { id: titleId, class: 'ms-title' }, score.title || '未命名'),
         note && h('span', { class: 'ms-note' }, note)),
@@ -212,7 +352,7 @@ export function editInMuseScore(score, { note = '', signal = null, control = nul
         h('p', { role: 'alert' }, 'MuseScore 沒有載入成功，請稍後再試，或用本頁的工具編輯。'),
         h('div', { class: 'ms-overlay-acts' },
           button('重試', startFrame, { class: 'main' }),
-          button('關閉', () => finish(null))));
+          button('關閉', () => flow.closeNow())));
     }
 
     function onWindowMessage(e) {
@@ -243,8 +383,8 @@ export function editInMuseScore(score, { note = '', signal = null, control = nul
             overlay.hidden = true;
             bringBack.disabled = false;
           } catch (e) {
-            showFailed();
             showToast(errorText(e), 'error');
+            throw e;
           }
         },
         onFailed() {
@@ -260,84 +400,19 @@ export function editInMuseScore(score, { note = '', signal = null, control = nul
       session.start();
     }
 
-    async function applyBack() {
-      if (closed || !session?.isLoaded() || bringBack.disabled) return;
-      bringBack.disabled = true;
-      bringBack.setAttribute('aria-busy', 'true');
-      try {
-        let bytes;
-        try {
-          bytes = await session.requestSave();
-        } catch (e) {
-          if (closed) return;
-          if (e?.message === 'timeout') showToast('MuseScore 沒有回應，請再試一次，或先按 Ctrl+S 儲存', 'error');
-          else if (e?.message !== 'closed') showToast(errorText(e), 'error');
-          return;
-        }
-        if (closed) return;
-        if (!bytes) {
-          finish(null);
-          return;
-        }
-        try {
-          const edited = await fromMscz(bytes);
-          if (closed) return;
-          finish(mergeEdited(score, edited));
-        } catch (e) {
-          if (!closed) showToast(errorText(e), 'error');
-        }
-      } finally {
-        if (!closed) {
-          bringBack.disabled = !session?.isLoaded();
-          bringBack.removeAttribute('aria-busy');
-        }
-      }
-    }
-
-    async function requestClose() {
-      if (closed) return true;
-      if (!session?.isLoaded()) {
-        finish(null);
-        return true;
-      }
-      if (confirming) return confirming;
-      confirming = confirmDialog('不帶回修改？', '不帶回在 MuseScore 做的修改？', { ok: '不帶回', cancel: '繼續編輯', danger: true })
-        .finally(() => { confirming = null; });
-      const ok = await confirming;
-      if (ok && !closed) finish(null);
-      return ok;
-    }
-
-    function finish(value) {
-      if (closed) return;
-      closed = true;
-      session?.destroy();
-      session = null;
-      window.removeEventListener('message', onWindowMessage);
-      signal?.removeEventListener('abort', onAbort);
-      for (const id of toastTimers) clearTimeout(id);
-      toastTimers.clear();
-      iframe?.remove();
-      iframe = null;
-      if (d.open) d.close();
-      d.remove();
-      if (before?.isConnected) before.focus({ preventScroll: true });
-      resolve(value);
-    }
-
-    const onAbort = () => finish(null);
+    const onAbort = () => flow.closeNow();
     signal?.addEventListener('abort', onAbort, { once: true });
 
     d.addEventListener('cancel', e => {
       e.preventDefault();
-      requestClose();
+      flow.requestClose();
     });
     d.addEventListener('close', () => {
-      if (!closed) finish(null);
+      if (!closed) flow.closeNow();
     });
 
     if (control) {
-      control.requestClose = requestClose;
+      control.requestClose = () => flow.requestClose();
       control.isLoaded = () => !!session?.isLoaded();
     }
 

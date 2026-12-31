@@ -75,12 +75,13 @@ if (self.origin !== 'null') {
     saveTimer = setTimeout(() => {
       saveTimer = null;
       post({ type: 'unchanged' });
-    }, 3000);
+    }, 8000);
     const active = deepestActive();
     const target = active && active !== document.body && active !== screen
       ? active
       : (findFocusHelper() || active || screen);
-    const opts = { key: 's', code: 'KeyS', keyCode: 83, ctrlKey: true, bubbles: true, cancelable: true, composed: true };
+    const mac = /Mac/.test(navigator.platform);
+    const opts = { key: 's', code: 'KeyS', keyCode: 83, ctrlKey: !mac, metaKey: mac, bubbles: true, cancelable: true, composed: true };
     target.dispatchEvent(new KeyboardEvent('keydown', opts));
     target.dispatchEvent(new KeyboardEvent('keyup', opts));
   }

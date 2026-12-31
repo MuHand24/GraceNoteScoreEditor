@@ -863,7 +863,7 @@ export async function show(el, ctx, { id, query }) {
     data.querySelector('summary').focus({ preventScroll: true });
   }
   let msOpen = null;
-  async function openMuseScore() {
+  function openMuseScore() {
     if (msOpen || gone) return;
     closeInline(true);
     commitTyped();
@@ -872,22 +872,24 @@ export async function show(el, ctx, { id, query }) {
     const note = week && now().key !== before.key ? `總庫原版（${before.key} 調）` : '';
     const abort = new AbortController();
     const control = {};
-    const state = msOpen = { abort, control, leaving: false };
-    let next = null;
-    try {
-      next = await editInMuseScore(before, { note, signal: abort.signal, control });
-    } finally {
-      if (msOpen === state) msOpen = null;
-    }
-    if (gone || state.leaving) return;
-    if (!next || deepEqual(before, next)) {
-      toast('沒有變更');
-      return;
-    }
-    if (![...timeSelect.options].some(o => o.value === next.time)) timeSelect.append(h('option', { value: next.time }, next.time));
-    selected = null;
-    edit(next);
-    toast('已帶回 MuseScore 的修改，記得儲存');
+    const state = msOpen = { abort, control, leaving: false, done: null };
+    state.done = (async () => {
+      let next = null;
+      try {
+        next = await editInMuseScore(before, { note, signal: abort.signal, control });
+      } finally {
+        if (msOpen === state) msOpen = null;
+      }
+      if (gone) return;
+      if (!next || deepEqual(before, next)) {
+        if (!state.leaving) toast('沒有變更');
+        return;
+      }
+      if (![...timeSelect.options].some(o => o.value === next.time)) timeSelect.append(h('option', { value: next.time }, next.time));
+      selected = null;
+      edit(next);
+      toast('已帶回 MuseScore 的修改，記得儲存');
+    })();
   }
 
   const msCredit = h('p', { class: 'side-credit muted small ms-only' },
@@ -1031,6 +1033,7 @@ export async function show(el, ctx, { id, query }) {
           closing.leaving = false;
           return false;
         }
+        await closing.done;
       }
       closeInline(true);
       commitTyped();
