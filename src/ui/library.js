@@ -2,18 +2,19 @@
 import { h, replace } from './dom.js';
 import { button, primary, moreButton, openMenu, attachMenu, select, empty, whenCalm, keepPlace } from './widgets.js';
 import { filterSongs, sortSongs, KIND_NAMES } from './logic.js';
-import { downloadSong, renameSong, deleteSong, addToWeek, isAdding } from './songs.js';
+import { downloadSong, renameSong, deleteSong, addToWeek, isAdding, onAdding } from './songs.js';
 
 const COLUMNS = [['title', '歌名', 'c-title'], ['key', '原調', 'c-key'], ['chars', '字數', 'c-chars'], ['tempo', '拍速', 'c-tempo'], ['time', '拍號', 'c-time'], ['source', '原譜', 'c-source'], ['lastUsed', '上次使用', 'c-last']];
 const NONE = { q: '', len: '', key: '', tempo: '', meter: '' };
 let filters = { ...NONE }, sort = { by: 'title', dir: 1 };
-let repaint = () => {}; // of the page now open: an add may end after a change of screen
 
 export async function show(el, ctx) {
-  let ready = false;
+  let ready = false, closed = false;
   const calm = whenCalm(el, refresh, () => !ready);
   const off = ctx.store.onChange?.(names => { if (names.includes('songs')) calm.run(); });
-  const stop = () => { calm.stop(); off?.(); };
+  // a song on its way into a week: show it, then read again for 上次使用 (a local store reports nothing itself)
+  const offAdding = onAdding(() => { if (ready) { keepPlace(table, draw); calm.run(); } });
+  const stop = () => { closed = true; calm.stop(); off?.(); offAdding(); };
   let songs;
   try { songs = await ctx.store.listSongs(); } catch (e) { stop(); throw e; }
   const count = h('span', { class: 'quiet', 'aria-live': 'polite' });
@@ -36,6 +37,7 @@ export async function show(el, ctx) {
     filter('meter', '拍號', unique('time').map(k => [k, k])));
 
   async function reload() {
+    if (closed) return;
     try { songs = await ctx.store.listSongs(); keepPlace(table, draw); } catch (e) { ctx.fail(e); }
   }
 
@@ -55,14 +57,7 @@ export async function show(el, ctx) {
     table.scrollLeft = left;
   }
 
-  const addSong = async song => {
-    if (isAdding(song.id)) return;
-    const done = addToWeek(ctx, song.id, song.title);
-    repaint();
-    await done;
-    repaint();
-    await reload();
-  };
+  const addSong = song => addToWeek(ctx, song.id, song.title);
 
   const items = song => [
     { label: '看譜', run: () => ctx.go(`#/read/${encodeURIComponent(song.id)}`) },
@@ -83,6 +78,7 @@ export async function show(el, ctx) {
   } }, '清除條件');
 
   function draw() {
+    if (closed) return;
     clear.hidden = !Object.values(filters).some(Boolean);
     const rows = sortSongs(filterSongs(songs, filters), sort.by, sort.dir);
     count.textContent = `${rows.length} 首`;
@@ -133,7 +129,6 @@ export async function show(el, ctx) {
       clear),
     table);
   draw();
-  repaint = () => keepPlace(table, draw);
   ready = true;
   return { destroy: stop };
 }

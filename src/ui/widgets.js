@@ -91,6 +91,8 @@ export function openMenu(x, y, title, items, returnTo = document.activeElement) 
   const away = e => { if (!menu.contains(e.target)) close(false); };
   const resized = () => close(false);
   const keys = e => {
+    // the menu has the keyboard, but the browser's own save must not open under it
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') e.preventDefault();
     if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); e.stopPropagation(); close(true); return; }
     const all = buttons(), i = all.indexOf(document.activeElement);
     const next = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: all.length - 1 }[e.key];

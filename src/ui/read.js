@@ -206,7 +206,7 @@ export function show(el, ctx, { id, query }) {
   /* ---------- turning pages and songs ---------- */
 
   function open(to) {
-    if (to) location.replace(url(to)); // Back goes to the list, not through every song
+    if (to) ctx.replace(url(to)); // Back goes to the list, not through every song
   }
 
   function turn(dir) {

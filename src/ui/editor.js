@@ -42,7 +42,9 @@ export async function show(el, ctx, { id, query }) {
   if (!id) {
     const previous = last();
     // back with its week, or the change would go into the master; a week that is gone is reported below
-    if (previous && (await store.listSongs()).some(s => s.id === previous.id)) {
+    const known = previous && (await store.listSongs()).some(s => s.id === previous.id);
+    if (!el.isConnected) return; // gone elsewhere while the list was loading
+    if (known) {
       return ctx.replace(`#/edit/${encodeURIComponent(previous.id)}${previous.week ? `?week=${encodeURIComponent(previous.week)}` : ''}`);
     }
     return chooser(el, ctx);
@@ -911,7 +913,11 @@ export async function show(el, ctx, { id, query }) {
   resize.observe(scoreScroll);
   layout();
   draw();
-  document.fonts?.ready.then(() => { if (!gone && !inline) { phoneLines = null; draw(); } });
+  document.fonts?.ready.then(() => {
+    if (gone) return;
+    phoneLines = null; // measured with another font; while typing, the next redraw chooses them again
+    if (!inline) draw();
+  });
 
   store.getOriginals(id).then(blobs => {
     if (gone || !blobs.length) return;
@@ -939,9 +945,15 @@ export async function show(el, ctx, { id, query }) {
       if (!dirty()) return true;
       const choice = await dialog('還沒儲存', close => h('div', null, h('p', null, '離開前要儲存這次的修改嗎？'),
         actions(button('留在這裡', () => close()), button('不儲存', () => close('drop'), { class: 'danger-fill' }), button('儲存後離開', () => close('save'), { class: 'main' }))));
-      // after a conflict the newest version may have been loaded instead: nothing is left to lose then
-      if (choice === 'save') return !dirty() || await save() || !dirty();
-      return choice === 'drop';
+      if (choice !== 'save') return choice === 'drop';
+      // what is edited or typed while a save runs is stored too: the screen is left only with nothing to lose
+      for (;;) {
+        if (el.contains(document.activeElement)) document.activeElement.blur(); // a field applies when left
+        closeInline(true);
+        if (!dirty()) return true;
+        // after a conflict the newest version may have been loaded instead: nothing is left to lose then
+        if (!await save()) return !dirty();
+      }
     },
     destroy() {
       gone = true;

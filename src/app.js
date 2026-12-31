@@ -3,7 +3,7 @@ import config from './config.js';
 import { createStore } from './data/store.js';
 import { h, icon, replace } from './ui/dom.js';
 import { toast, closeOverlays, errorText } from './ui/widgets.js';
-import { entryIndex, stepsBack } from './ui/logic.js';
+import { entryNumber } from './ui/logic.js';
 import * as login from './ui/login.js';
 import * as importPage from './ui/import.js';
 import * as editor from './ui/editor.js';
@@ -28,7 +28,7 @@ const root = document.getElementById('app');
 const store = createStore(config);
 let current = null, currentHash = null, sequence = 0, main = null;
 // each history entry is numbered, so that a refused move can be walked back
-let currentName = null, currentIndex = 0, before = null, asking = false, returning = false;
+let currentIndex = -1, before = null, asking = null, returning = false;
 
 const ctx = {
   store, config,
@@ -88,7 +88,7 @@ function screen(reading, editing) {
 }
 
 async function signOut() {
-  if (current?.leave && !await current.leave()) return;
+  if (asking || current?.leave && !await mayLeave()) return;
   await store.signOut();
   window.google?.accounts?.id?.disableAutoSelect();
   showLogin();
@@ -99,15 +99,38 @@ function showLogin(message) {
   current?.destroy?.();
   current = null;
   main = null;
+  // nothing of the shell that is gone is waited for or walked back to
+  currentHash = before = asking = null;
+  returning = false;
   closeOverlays();
   screen(false, false);
   login.show(root, ctx, { message });
 }
 
+/** The number of the history entry now open; a new one is given the number after `last`. */
+function numberEntry(last) {
+  const i = entryNumber(history.state?.i, last);
+  if (history.state?.i !== i) history.replaceState({ i }, '');
+  return i;
+}
+
+/**
+ * Ask the screen whether it may be left, one question at a time. False when the person stays (the address is
+ * put back) or when the login page has taken the shell away meanwhile.
+ */
+async function mayLeave() {
+  const shellAsked = main, question = asking = { newest: numberEntry(currentIndex) };
+  let leaving = false;
+  try { leaving = await current.leave(); } finally { if (asking === question) asking = null; }
+  if (main !== shellAsked) return false;
+  if (!leaving) stayPut();
+  return leaving;
+}
+
 /** Return to the entry of the screen that stays, leaving the list of entries as it was. */
 function stayPut() {
   if (location.hash === currentHash) return;
-  const steps = stepsBack(history.state?.i, currentIndex);
+  const steps = currentIndex - history.state.i;
   if (!steps) return history.replaceState(history.state, '', currentHash);
   returning = true;
   history.go(steps);
@@ -116,22 +139,14 @@ function stayPut() {
 async function route() {
   // while the question is on screen, further moves wait for its answer
   if (!main || asking) return;
-  if (current?.leave && location.hash !== currentHash) {
-    asking = true;
-    let leaving = false;
-    try { leaving = await current.leave(); } finally { asking = false; }
-    if (!leaving) return stayPut();
-  }
+  if (current?.leave && location.hash !== currentHash && !await mayLeave()) return;
   let { name, id, query } = parse();
   if (!allowed(name) || name === 'read' && !id) {
     name = 'week'; id = null; query = new URLSearchParams();
     history.replaceState(history.state, '', '#/week');
   }
-  const index = entryIndex(history.state?.i, currentName && { name: currentName, index: currentIndex }, name);
-  if (history.state?.i !== index) history.replaceState({ i: index }, '');
   if (location.hash !== currentHash) before = { hash: currentHash, index: currentIndex };
-  currentName = name;
-  currentIndex = index;
+  currentIndex = numberEntry(currentIndex);
   const turn = ++sequence;
   current?.destroy?.();
   current = null;
@@ -167,11 +182,15 @@ async function route() {
 }
 
 async function start() {
+  // every entry is numbered as it comes, those of the login page too, or walking back could leave the app
+  currentIndex = numberEntry(currentIndex);
   addEventListener('hashchange', () => {
     // walking back to the screen that stayed: it is there already
     const back = returning && location.hash === currentHash;
     returning = false;
-    if (!back) route();
+    if (!main) currentIndex = numberEntry(currentIndex);
+    else if (asking) asking.newest = numberEntry(asking.newest); // a link used while a save runs
+    else if (!back) route();
   });
   addEventListener('beforeunload', e => { if (current?.dirty?.()) { e.preventDefault(); e.returnValue = ''; } });
   // a file dropped outside the drop area must not make the browser leave the page

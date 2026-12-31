@@ -178,16 +178,6 @@ test('withLineBreaks: breaks at the given lines only, other measures untouched',
   assert.equal(out.title, 't');
 });
 
-test('history entries are numbered, and a refused move is walked back', () => {
-  assert.equal(L.entryIndex(undefined, null, 'week'), 0);
-  assert.equal(L.entryIndex(undefined, { name: 'week', index: 2 }, 'edit'), 3);
-  assert.equal(L.entryIndex(1, { name: 'edit', index: 4 }, 'week'), 1);
-  assert.equal(L.entryIndex(undefined, { name: 'read', index: 2 }, 'read'), 2);
-  assert.equal(L.stepsBack(undefined, 3), -1); // a link pushed a new entry
-  assert.equal(L.stepsBack(2, 3), 1);          // Back was pressed
-  assert.equal(L.stepsBack(4, 3), -1);         // Forward was pressed
-});
-
 test('layoutSignature: the same for another pitch, not for another value or syllable', () => {
   const s = tune();
   const patch = fields => L.layoutSignature(setNote(s, 0, 0, fields));
@@ -195,4 +185,20 @@ test('layoutSignature: the same for another pitch, not for another value or syll
   assert.notEqual(patch({ p: null }), L.layoutSignature(s));
   assert.notEqual(patch({ d: 'e' }), L.layoutSignature(s));
   assert.notEqual(patch({ lyrics: ['Hal'] }), L.layoutSignature(s));
+});
+
+test('layoutSignature: a sign before a note takes width, a move within the key does not', () => {
+  const s = tune();
+  const sharp = setNote(s, 0, 0, { p: { step: 'C', oct: 4, alter: 1 } });
+  assert.notEqual(L.layoutSignature(sharp), L.layoutSignature(s));
+  const d = transposeScore(s, 'D');
+  const moved = setNote(d, 0, 0, { p: { step: 'F', oct: 4, alter: 1 } });
+  assert.equal(L.layoutSignature(moved), L.layoutSignature(d));
+  assert.notEqual(L.layoutSignature(setNote(d, 0, 0, { p: { step: 'F', oct: 4, alter: 0 } })), L.layoutSignature(d));
+});
+
+test('history entries keep their number, a new one follows the last', () => {
+  assert.equal(L.entryNumber(undefined, -1), 0);
+  assert.equal(L.entryNumber(undefined, 2), 3);
+  assert.equal(L.entryNumber(0, 4), 0);
 });

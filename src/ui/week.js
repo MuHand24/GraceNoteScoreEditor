@@ -2,26 +2,25 @@
 import { h, replace } from './dom.js';
 import { button, primary, iconButton, moreButton, openMenu, attachMenu, dialog, confirmDialog, promptDialog, actions, field, select, orderLine, orderEditor, empty, toast, busy, whenCalm, keepPlace } from './widgets.js';
 import { dateLabel, isoDate, sundayFor, currentWeek, freeSunday, moveItem, filterSongs } from './logic.js';
-import { weekItem, downloadSong, renameSong, deleteSong } from './songs.js';
+import { downloadSong, renameSong, deleteSong, changeWeek, inTurn, addSongsToWeek, isAddingTo, onAdding, gone } from './songs.js';
 import { KEY_CHOICES } from '../core/pitch.js';
 
 let chosen = null;
-// the week songs are being fetched for, and the page now open: both outlive a change of screen
-let adding = null, page = null;
 
 export async function show(el, ctx, { query }) {
   // nothing from a background refresh is taken up while a change of ours is on its way
-  let ready = false, pending = 0, edits = 0;
+  let ready = false, closed = false, pending = 0, edits = 0;
   const calm = whenCalm(el, refresh, () => !ready || pending > 0);
   const off = ctx.store.onChange?.(names => { if (names.includes('weeks') || names.includes('songs')) calm.run(); });
-  const stop = () => { calm.stop(); off?.(); };
+  // songs on the way, from here or from 總庫: show it, then read the week again (a local store reports nothing itself)
+  const offAdding = onAdding(() => { if (ready) { showAdding(); calm.run(); } });
+  const stop = () => { closed = true; calm.stop(); off?.(); offAdding(); };
   let weeks, songs;
   try {
     [weeks, songs] = await Promise.all([ctx.store.listWeeks(), ctx.store.listSongs()]);
   } catch (e) { stop(); throw e; }
   const today = isoDate(new Date());
   if (query.get('date')) chosen = query.get('date');
-  let saving = Promise.resolve();
 
   const sorted = () => [...weeks].sort((a, b) => a.date.localeCompare(b.date));
   const week = () => weeks.find(w => w.date === chosen);
@@ -29,6 +28,7 @@ export async function show(el, ctx, { query }) {
 
   // from the server after an error; our own successful writes are in the cache already
   async function reload({ fresh = true } = {}) {
+    if (closed) return;
     try { [weeks, songs] = await Promise.all([ctx.store.listWeeks({ fresh }), ctx.store.listSongs({ fresh })]); } catch (e) { ctx.fail(e); }
     pickDefault();
     draw();
@@ -56,37 +56,44 @@ export async function show(el, ctx, { query }) {
     try { return await work(); } finally { pending--; }
   }
 
-  // Changes show at once and are saved one after another, so revisions stay in step.
+  // Changes show at once. Each is saved in turn, on top of the week as stored by then.
   function change(date, fn) {
     const w = weeks.find(x => x.date === date);
+    if (!w) return;
     w.items = fn(w.items);
     keepPlace(el, draw);
     // counted from now, not from when its turn comes
     pending++;
     edits++;
-    saving = saving.then(async () => {
-      const latest = weeks.find(x => x.date === date);
-      if (!latest) return;
-      try {
-        const saved = await ctx.store.saveWeek({ date, items: latest.items, rev: latest.rev });
-        latest.rev = saved.rev;
-      } catch (e) {
-        ctx.fail(e, '歌單沒有存到');
-        await reload();
+    changeWeek(ctx.store, date, fn).then(async saved => {
+      pending--;
+      if (!saved) {
+        toast(`${dateLabel(date)}的歌單已經刪除，修改沒有存到`, 'error');
+        return reload();
       }
-    }).finally(() => { pending--; });
+      const held = weeks.find(x => x.date === date);
+      if (held) held.rev = saved.rev;
+      calm.run(); // songs that arrived meanwhile
+    }, async e => {
+      pending--;
+      ctx.fail(e, '歌單沒有存到');
+      await reload();
+    });
   }
+
   /** `act` is the control used: it keeps the focus on the row where that has gone. */
   function move(date, i, to, act) {
-    const id = week().items[i].songId;
-    change(date, x => moveItem(x, i, to));
+    const id = week().items[i].songId, other = week().items[to].songId;
+    // by song, not by place: the stored list may have changed
+    change(date, x => moveItem(x, x.findIndex(y => y.songId === id), x.findIndex(y => y.songId === other)));
     const row = el.querySelector(`.set-row[data-id="${CSS.escape(id)}"]`);
     const same = row?.querySelector(`[data-act="${act}"]`);
     // at either end the arrow just pressed is off
     (same && !same.disabled ? same : row?.querySelector('[data-act]:not([disabled])'))?.focus();
   }
 
-  const patch = (date, i, values) => change(date, items => items.map((x, k) => k === i ? { ...x, ...values } : x));
+  const patch = (date, id, values) => change(date, items => items.map(x => x.songId === id ? { ...x, ...values } : x));
+  const remove = (date, id) => change(date, items => items.filter(x => x.songId !== id));
 
   async function newWeek() {
     const value = await promptDialog('新增週次', '主日日期', freeSunday(weeks.map(w => w.date), today), { ok: '新增', type: 'date' });
@@ -105,10 +112,9 @@ export async function show(el, ctx, { query }) {
   async function removeWeek() {
     const w = week();
     if (!await confirmDialog('刪除這一週？', `${dateLabel(w.date)}的歌單會刪除，總庫的歌不受影響。`, { ok: '刪除', danger: true })) return;
-    await saving;
     await writing(async () => {
       try {
-        await ctx.store.deleteWeek(w.date);
+        await inTurn(() => ctx.store.deleteWeek(w.date));
         chosen = null;
         await reload();
       } catch (e) { ctx.fail(e, '刪除失敗'); }
@@ -117,21 +123,14 @@ export async function show(el, ctx, { query }) {
 
   /** Redraw around the button that adds, which keeps the focus while it says it is busy. */
   function showAdding() {
-    const had = document.activeElement?.classList.contains('add-songs') || document.activeElement === document.body;
+    const had = document.activeElement?.classList.contains('add-songs');
     keepPlace(el, draw);
     if (had) el.querySelector('.add-songs')?.focus({ preventScroll: true });
   }
 
-  /** Put fetched songs in a week, leaving out those that are there by now. */
-  function addItems(date, items) {
-    const w = weeks.find(x => x.date === date);
-    const more = items.filter(x => !w?.items.some(y => y.songId === x.songId));
-    if (more.length) change(date, old => [...old, ...more]);
-  }
-
   async function addSongs() {
-    if (adding) return;
     const date = chosen;
+    if (isAddingTo(date)) return;
     const have = new Set(week().items.map(i => i.songId));
     const picked = new Set();
     const ids = await dialog('從總庫加歌', close => {
@@ -150,15 +149,9 @@ export async function show(el, ctx, { query }) {
         actions(button('取消', () => close()), button('加入', () => close([...picked]), { class: 'main' })));
     });
     if (!ids?.length) return;
-    adding = date;
-    page.showAdding();
     try {
-      const items = await Promise.all(ids.map(id => weekItem(ctx, id)));
-      page.addItems(date, items);
-    } catch (e) { ctx.fail(e, '加歌失敗'); } finally {
-      adding = null;
-      page.showAdding();
-    }
+      if (!await addSongsToWeek(ctx, date, ids)) toast(gone(date), 'error');
+    } catch (e) { ctx.fail(e, '加歌失敗'); }
   }
 
   async function editOrder(i) {
@@ -168,7 +161,7 @@ export async function show(el, ctx, { query }) {
       h('p', { class: 'muted small' }, '點字母移除，按 + 加一段，拖曳或用方向鍵換位置。只改這一週。'),
       orderEditor(order, v => { order = v; }),
       actions(button('取消', () => close(false)), button('完成', () => close(true), { class: 'main' }))));
-    if (ok) patch(date, i, { order });
+    if (ok) patch(date, item.songId, { order });
   }
 
   const readUrl = (item, date) => `#/read/${encodeURIComponent(item.songId)}?week=${date}`;
@@ -186,18 +179,17 @@ export async function show(el, ctx, { query }) {
         if (!await renameSong(ctx, item.songId, master.title)) return;
         await reload({ fresh: false });
         const title = songs.find(s => s.id === item.songId)?.title;
-        const k = weeks.find(w => w.date === date)?.items.findIndex(x => x.songId === item.songId) ?? -1;
-        if (title && k >= 0) patch(date, k, { title });
+        if (title) patch(date, item.songId, { title });
       } },
       master && { label: '下載 MusicXML（本週的調）', run: () => downloadSong(ctx, item.songId, item) },
       { label: '往前移', disabled: i === 0, run: () => move(date, i, i - 1, 'more') },
       { label: '往後移', disabled: i === n - 1, run: () => move(date, i, i + 1, 'more') },
       '-',
-      { label: '從這週移除', run: () => change(date, x => x.filter((_, k) => k !== i)) },
+      { label: '從這週移除', run: () => remove(date, item.songId) },
       master && { label: '從總庫刪除', danger: true, run: async () => {
         if (!await deleteSong(ctx, item.songId, master.title)) return;
-        change(date, x => x.filter(y => y.songId !== item.songId));
-        await saving;
+        remove(date, item.songId);
+        await inTurn(() => {});
         await reload({ fresh: false });
       } },
     ];
@@ -208,7 +200,7 @@ export async function show(el, ctx, { query }) {
     const date = chosen, title = master?.title || item.title || '未命名';
     const menu = (x, y, from) => openMenu(x, y, title, items({ ...item, title }, i, master), from);
     const keyControl = master
-      ? select(KEY_CHOICES.includes(item.key) ? KEY_CHOICES : [item.key, ...KEY_CHOICES], item.key, { class: 'key-select', 'aria-label': `${title} 這週的調`, onchange: e => patch(date, i, { key: e.target.value }) })
+      ? select(KEY_CHOICES.includes(item.key) ? KEY_CHOICES : [item.key, ...KEY_CHOICES], item.key, { class: 'key-select', 'aria-label': `${title} 這週的調`, onchange: e => patch(date, item.songId, { key: e.target.value }) })
       : h('strong', { class: 'key-gone' }, item.key);
     // tempo and time are the song's own
     const tempo = master?.tempo ? String(master.tempo) : '—';
@@ -238,13 +230,14 @@ export async function show(el, ctx, { query }) {
   }
 
   function draw() {
+    if (closed) return;
     const w = week();
     const thisSunday = sundayFor(today);
     replace(el,
       h('div', { class: 'head' }, h('h1', null, w ? `${dateLabel(w.date)}主日` : '歌單'),
         w && h('div', { class: 'acts' },
           w.items.length ? h('a', { class: 'btn', href: `#/export?week=${w.date}` }, '整週匯出 PDF') : null,
-          adding === w.date
+          isAddingTo(w.date)
             ? primary('加入中…', null, addSongs, { class: 'add-songs', 'aria-busy': true, 'aria-disabled': true })
             : primary('從總庫加歌', 'plus', addSongs, { class: 'add-songs' }))),
       h('nav', { class: 'week-tabs', 'aria-label': '週次' },
@@ -268,7 +261,6 @@ export async function show(el, ctx, { query }) {
 
   pickDefault();
   draw();
-  page = { showAdding, addItems };
   ready = true;
   return { destroy: stop };
 }
