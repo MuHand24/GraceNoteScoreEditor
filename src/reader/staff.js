@@ -1,5 +1,5 @@
 // Pure-code reader for printed treble-staff lead sheets. Runs in the browser; no dependencies.
-import { components } from './image.js';
+import { components, readSharper } from './image.js';
 import { SP, MID, HEIGHT, findStaves, joined, extractStrip, measureLines, removeLines } from './staff-lines.js';
 import { findHeads, findBeams, beamsAt, dotsAt, accidental, blockRests, isSlash, restType, digit, verticals } from './staff-symbols.js';
 
@@ -368,6 +368,10 @@ function segments(st) {
 
 /** `hints` ({ time, key }) apply when the page prints none, e.g. the second page of a song. */
 export function readStaff(img, hints = {}) {
+  return readSharper(img, page => readPage(page, hints));
+}
+
+function readPage(img, hints) {
   const warnings = [];
   let staves = findStaves(img);
   // for brace-joined systems (treble + bass) read the upper staff only

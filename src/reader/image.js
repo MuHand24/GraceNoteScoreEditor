@@ -23,6 +23,32 @@ export function resizeToWidth(img, width) {
   return { width, height, data };
 }
 
+/** Unsharp mask: pushes every pixel away from its near neighbours, to make soft thin strokes solid again. */
+export function sharpen({ width, height, data }, amount) {
+  const out = Uint8ClampedArray.from(data);
+  for (let y = 1; y < height - 1; y++) for (let x = 1; x < width - 1; x++) {
+    const k = y * width + x;
+    const near = (data[k - 1] + data[k + 1] + data[k - width] + data[k + width] + 4 * data[k]) / 8;
+    out[k] = data[k] + amount * (data[k] - near);
+  }
+  return { width, height, data: new Uint8Array(out.buffer) };
+}
+
+const offBeat = m => m.warnings.some(w => w.startsWith('beats '));
+
+/**
+ * The thin strokes of a soft or small picture can be too faint for a reader's fixed levels. Where measures
+ * do not add up, the page is read once more sharpened, and that reading is taken only if it is clearly
+ * better (by at least two on "measures that add up, less measures that do not"), so sound pages keep theirs.
+ */
+export function readSharper(img, read) {
+  const first = read(img), bad = first.measures.filter(offBeat).length;
+  if (first.measures.length && bad < 2) return first;
+  const score = r => r.measures.length - 2 * r.measures.filter(offBeat).length;
+  const second = read(sharpen(img, 1.5));
+  return score(second) >= score(first) + 2 ? second : first;
+}
+
 export function binarize(img, threshold = 128) {
   const data = new Uint8Array(img.data.length);
   for (let i = 0; i < data.length; i++) data[i] = img.data[i] < threshold ? 1 : 0;

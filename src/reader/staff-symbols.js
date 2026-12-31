@@ -441,6 +441,8 @@ export function restType(clean, w, b) {
   let tail = 0;
   for (let y = Math.round(b.y1 - bh * .22); y < b.y1; y++) tail = Math.max(tail, widest(y));
   if (dots === 2 && tail < SP * .35) return 's';
+  // an eighth rest of a face with a long tail: as tall as a sixteenth, with a single dot
+  if (dots === 1 && tail < SP * .35 && bh < SP * 2.6 && fill < .32 && b.y0 > MID - SP * 1.4 && at(0, .45, 0, .35) > .3 && at(.7, 1, .65, 1) < .2) return 'e';
   if (bh > SP * 2.5 && at(.0, 1, .4, .6) > .25 && at(0, 1, .8, 1) > .12) return 'q';
   return null;
 }
@@ -465,8 +467,8 @@ export function digit(clean, w, b) {
   // 4: one upright stroke over the whole height and nothing at the bottom left
   let upright = 0;
   for (let x = Math.round(b.x0 + bw * .45); x < b.x0 + bw * .9; x++) upright = Math.max(upright, count(clean, w, x, x + 1, b.y0, b.y1));
+  if (holes.length >= 2) return 8; // a 4 has at most one hole
   if (upright > .85 && at(0, .3, .85, 1) < .2) return 4;
-  if (holes.length >= 2) return 8;
   let bottomBar = 0;
   for (let y = Math.round(b.y1 - bh * .22); y < b.y1; y++) bottomBar = Math.max(bottomBar, count(clean, w, b.x0, b.x1, y, y + 1));
   if (holes.length === 1 && holes[0] > .55) return 6;

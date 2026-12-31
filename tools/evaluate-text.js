@@ -92,9 +92,9 @@ for (const truth of truths) {
   if (!images.length) { console.log(`${truth.sample}: no pgm`); continue; }
   const layers = noLayer ? [] : await textLayers(truth.sample);
   const t0 = performance.now();
-  const { readings } = readImages(images, { kind: truth.notation ?? 'auto' });
+  const { readings, pages } = readImages(images, { kind: truth.notation ?? 'auto', texts: layers });
   const t1 = performance.now();
-  const result = await readText(images.map((im, i) => ({ ...im, text: layers[i] })), readings);
+  const result = await readText(pages.map(p => ({ ...p.image, text: p.text })), readings);
   const t2 = performance.now();
 
   // characters per verse, in reading order

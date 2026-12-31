@@ -4,7 +4,7 @@
 // Method: find the note digits by shape, group them into rows that barlines cross, then read what
 // surrounds each digit (underlines, dots, dashes, accidentals, arcs). All sizes are relative to dh,
 // the height of a note digit on the page.
-import { resizeToWidth, binarize, components } from './image.js';
+import { resizeToWidth, binarize, components, readSharper } from './image.js';
 import { glyphGrid, matcher } from './jianpu-glyphs.js';
 import { DIGITS, LETTERS } from './jianpu-templates.js';
 
@@ -510,6 +510,10 @@ function keyMarks(comps, W, dh) {
 }
 
 export function readJianpu(img) {
+  return readSharper(img, readPage);
+}
+
+function readPage(img) {
   const scale = WIDTH / img.width;
   const gray = img.width === WIDTH ? img : resizeToWidth(img, WIDTH);
   const mask = binarize(gray, 150), W = mask.width;

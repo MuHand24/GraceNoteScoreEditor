@@ -1,7 +1,8 @@
 // Usage: node tools/evaluate.js jianpu|staff [name filter] [--show]
-// Scores a reader against recognition-test/truth and reports beat sums for every sample of that kind.
+// Scores a reader (on prepared pages, as the import does) against recognition-test/truth and reports beat sums for every sample of that kind.
 import { readFileSync, readdirSync } from 'node:fs';
 import { readPgm } from './pgm.js';
+import { prepare } from '../src/reader/prepare.js';
 const root = new URL('..', import.meta.url), U = p => new URL(encodeURI(p).replaceAll('#', '%23'), root);
 const [kind, ...rest] = process.argv.slice(2), show = rest.includes('--show'), filter = rest.find(a => a !== '--show') ?? '';
 const read = kind === 'jianpu' ? (await import('../src/reader/jianpu.js')).readJianpu : (await import('../src/reader/staff.js')).readStaff;
@@ -23,7 +24,7 @@ const all = readdirSync(U('.cache/pgm/')).map(f => f.replace(/\.pgm$/, '')).filt
 const truths = JSON.parse(readFileSync(U('recognition-test/truth/index.json'), 'utf8'));
 for (const name of all) {
   const t0 = performance.now(); let r;
-  try { r = read(readPgm(U(`.cache/pgm/${name}.pgm`))); } catch (e) { console.log(`${name}: ERROR ${e.stack.split('\n').slice(0, 3).join(' ')}`); continue; }
+  try { r = read(prepare(readPgm(U(`.cache/pgm/${name}.pgm`))).image); } catch (e) { console.log(`${name}: ERROR ${e.stack.split('\n').slice(0, 3).join(' ')}`); continue; }
   const ms = Math.round(performance.now() - t0), M = r.measures.map(m => parse(m.notes));
   const [num, den] = (r.time ?? '4/4').split('/').map(Number), full = num * 4 / den;
   const good = M.filter(m => Math.abs(m.reduce((s, t) => s + t.beats, 0) - full) < 1e-6).length;

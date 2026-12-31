@@ -25,6 +25,20 @@ function toPage(canvas) {
   return { image: { width, height, data }, canvas };
 }
 
+/** Puts a corrected page (gray image, text positions) in the place of a loaded one, picture included. */
+export function repaint(page, { image, text }) {
+  const { width, height, data } = image;
+  const { canvas, ctx } = makeCanvas(width, height);
+  const pixels = ctx.createImageData(width, height);
+  for (let i = 0, j = 0; i < data.length; i++, j += 4) {
+    pixels.data[j] = pixels.data[j + 1] = pixels.data[j + 2] = data[i];
+    pixels.data[j + 3] = 255;
+  }
+  ctx.putImageData(pixels, 0, 0);
+  Object.assign(page, { image, canvas });
+  if (text) page.text = text;
+}
+
 const fit = (width, height) => Math.min(1, MAX_WIDTH / width, Math.sqrt(MAX_PIXELS / (width * height)));
 
 async function loadImage(file) {
