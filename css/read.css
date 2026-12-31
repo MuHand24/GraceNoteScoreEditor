@@ -343,25 +343,44 @@
 }
 
 @media (max-height: 500px) and (max-width: 44rem) {
-  /* back, title, key and the controls on one row, 歌序 across the next */
+  /* back, title, facts and key on one row; the controls share the next with 歌序, or sit beside the title where
+     they fit. The title keeps 8rem, and nothing is given less room than its own width. */
   .rhead > .container {
-    grid-template-columns: auto minmax(0, 1fr) auto auto;
-    grid-template-areas:
-      "back  title key   acts"
-      "back  meta  key   acts"
-      "order order order order";
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+
+  .rhead h1 {
+    flex: 1 1 min(8rem, 200px);
+    align-self: center;
+    min-width: 0;
+  }
+
+  .rmeta {
+    flex-direction: column;
+    align-self: center;
   }
 
   .rhead .acts {
+    flex: 0 1 auto;
+    order: 1;
     margin-top: 0;
+  }
+
+  .rorder {
+    flex: 1 1 min(6rem, 116px);
+    order: 2;
   }
 
   .rhead .rcapo-pick {
     flex: none;
   }
 
+  /* like the rest of the header, the choice stops growing with the browser's font */
   .rhead .rcapo-pick select {
     flex: none;
-    width: 5.5rem;
+    width: 128px;
+    font-size: min(var(--text-md), 20px);
   }
 }

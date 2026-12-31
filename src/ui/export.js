@@ -73,7 +73,11 @@ export async function show(el, ctx, { query }) {
   async function latest() {
     for (;;) {
       const asked = ready;
-      try { return await asked; } catch (e) {
+      try {
+        const job = await asked;
+        if (gone) return null;
+        if (asked === ready) return job;
+      } catch (e) {
         if (gone) return null;
         if (asked === ready) throw e;
       }

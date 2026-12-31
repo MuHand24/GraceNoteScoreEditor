@@ -106,6 +106,8 @@ export function show(el, ctx, { id, query }) {
   }
 
   function draw() {
+    mark = null;
+    clearTimeout(ending);
     if (song.missing) {
       headRow();
       message('找不到這首歌，可能已經從總庫刪除。', h('a', { class: 'btn', href: back.getAttribute('href') }, date ? '回歌單' : '回總庫'));
@@ -114,8 +116,6 @@ export function show(el, ctx, { id, query }) {
     const { score, title, original, order, place } = song;
     capo = capoRead(recall(CAPO), id, score.key);
     ranges = sectionRanges(score);
-    mark = null;
-    clearTimeout(ending);
     document.title = `${title}，看譜，Grace Note`;
     const inList = !!place;
     const edit = `#/edit/${encodeURIComponent(id)}${inList ? `?week=${date}` : ''}`;
@@ -249,7 +249,11 @@ export function show(el, ctx, { id, query }) {
   function jumps(order, blank) {
     return h('span', { class: 'order-line' }, order.map(tag => {
       const range = findSection(ranges, tag);
-      return h('button', { type: 'button', class: 'jump', 'aria-label': `跳到 ${tag}`, disabled: blank || !range, onclick: e => jump(e.currentTarget, range) }, swipe(tag));
+      return h('button', { type: 'button', class: 'jump', 'aria-label': `跳到 ${tag}`, disabled: blank || !range, onclick: e => {
+        jump(e.currentTarget, range);
+        // a tap gives the focus back to the page, or a pedal's Space would jump again; the keyboard keeps it
+        if (e.detail) e.currentTarget.blur();
+      } }, swipe(tag));
     }));
   }
 

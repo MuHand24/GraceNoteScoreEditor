@@ -84,8 +84,10 @@ export async function show(el, ctx, { id, query }) {
   const dirty = () => now().score !== saved.score || weekChanged() || pending();
   function commitField(input) {
     if (typed === input) typed = null;
-    const change = fieldChange(score(), fieldNames.get(input), input.value);
+    const name = fieldNames.get(input), change = fieldChange(score(), name, input.value);
     if (change) edit({ ...score(), ...change });
+    const kept = String(score()[name] ?? '');
+    if (input.value !== kept) input.value = kept; // drawData() leaves the field with the focus alone
   }
   const commitTyped = () => { if (typed) commitField(typed); };
 
@@ -101,6 +103,8 @@ export async function show(el, ctx, { id, query }) {
   const edit = next => commit({ score: next });
   function jump(step) {
     closeInline(true);
+    // a field that kept the focus would show the old text, and apply it again when left
+    if (fieldNames.has(document.activeElement)) document.activeElement.blur();
     const next = pos + step;
     if (next < 0 || next >= history.length) return;
     pos = next;
