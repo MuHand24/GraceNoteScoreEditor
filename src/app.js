@@ -1,4 +1,4 @@
-// Router, session and the shell (icon rail + page).
+// Router, session and the shell (top bar, bottom tabs on phones, page).
 import config from './config.js';
 import { createStore } from './data/store.js';
 import { h, icon, replace } from './ui/dom.js';
@@ -10,19 +10,22 @@ import * as week from './ui/week.js';
 import * as exporter from './ui/export.js';
 import * as library from './ui/library.js';
 import * as members from './ui/members.js';
+import * as reader from './ui/read.js';
 
+// in the order of the menu; `hidden` routes are not in it, `bare` pages lay out their own width
 const ROUTES = {
-  import: { page: importPage, label: '匯入', icon: 'upload' },
-  edit: { page: editor, label: '編輯', icon: 'music' },
   week: { page: week, label: '歌單', icon: 'calendar' },
+  edit: { page: editor, label: '編輯', icon: 'music' },
   export: { page: exporter, label: '匯出', icon: 'pdf' },
   library: { page: library, label: '總庫', icon: 'library' },
+  import: { page: importPage, label: '匯入', icon: 'upload' },
   members: { page: members, label: '成員', icon: 'people', roles: ['admin'], shared: true },
+  read: { page: reader, label: '看譜', hidden: true, bare: true },
 };
 
 const root = document.getElementById('app');
 const store = createStore(config);
-let current = null, currentHash = null, sequence = 0, main = null, rail = null;
+let current = null, currentHash = null, sequence = 0, main = null;
 
 const ctx = {
   store, config,
@@ -50,17 +53,29 @@ function parse() {
   return { name, id: id ? decodeURIComponent(id) : null, query: new URLSearchParams(query) };
 }
 
+const toneLabel = () => globalThis.tone?.night ? '淺色' : '深色'; // the one you switch to
+
 function shell() {
-  const link = (name, r) => h('a', { href: `#/${name}`, class: 'ri', 'data-route': name }, icon(r.icon, 24), r.label);
-  rail = h('nav', { class: 'rail', 'aria-label': '主選單' },
-    h('strong', { class: 'logo', 'aria-hidden': 'true' }, 'G', h('span', null, '.')),
-    Object.entries(ROUTES).filter(([name, r]) => allowed(name) && (!r.shared || store.capabilities.shared)).map(([name, r]) => link(name, r)),
-    store.capabilities.shared && h('button', { type: 'button', class: 'ri logout', onclick: signOut }, icon('logout', 24), '登出'));
+  const shown = Object.entries(ROUTES).filter(([name, r]) => !r.hidden && allowed(name) && (!r.shared || store.capabilities.shared));
+  const link = ([name, r]) => h('a', { href: `#/${name}`, class: name === 'members' ? 'adm' : null, 'data-route': name }, icon(r.icon), r.label);
   main = h('main', { id: 'main', tabindex: '-1' });
-  replace(root, h('div', { class: 'shell' }, rail,
-    h('div', { class: 'column' },
-      !store.capabilities.shared && h('p', { class: 'local-note' }, '單機模式：資料只存在這個瀏覽器裡。'),
-      main)));
+  replace(root,
+    h('header', { class: 'top' }, h('div', { class: 'container' },
+      h('a', { class: 'mark', href: '#/week' }, 'Grace Note'),
+      h('nav', { class: 'nav', 'aria-label': '主選單' }, shown.map(link)),
+      h('div', { class: 'end' },
+        // phones: 成員 is not among the tabs
+        shown.some(([name]) => name === 'members') && h('a', { class: 'btn plain adm-link', href: '#/members', 'data-route': 'members' }, ROUTES.members.label),
+        h('button', { type: 'button', class: 'btn plain', onclick: e => { globalThis.tone?.toggle(); e.currentTarget.textContent = toneLabel(); } }, toneLabel()),
+        store.capabilities.shared && h('button', { type: 'button', class: 'btn plain', onclick: signOut }, '登出')))),
+    !store.capabilities.shared && h('p', { class: 'local-note' }, '單機模式：資料只存在這個瀏覽器裡。'),
+    main);
+}
+
+/** Phones hide the bars on the screens that have their own. */
+function screen(reading, editing) {
+  document.body.classList.toggle('reading', reading);
+  document.body.classList.toggle('editing', editing);
 }
 
 async function signOut() {
@@ -76,6 +91,7 @@ function showLogin(message) {
   current = null;
   main = null;
   closeOverlays();
+  screen(false, false);
   login.show(root, ctx, { message });
 }
 
@@ -86,7 +102,7 @@ async function route() {
     return;
   }
   let { name, id, query } = parse();
-  if (!allowed(name)) {
+  if (!allowed(name) || name === 'read' && !id) {
     name = 'week'; id = null; query = new URLSearchParams();
     history.replaceState(null, '', '#/week');
   }
@@ -95,15 +111,17 @@ async function route() {
   current = null;
   currentHash = location.hash;
   closeOverlays();
-  for (const a of rail.querySelectorAll('a')) {
-    if (a.dataset.route === name) a.setAttribute('aria-current', 'page');
+  const inMenu = name !== 'read' ? name : query.get('week') ? 'week' : 'library';
+  for (const a of root.querySelectorAll('[data-route]')) {
+    if (a.dataset.route === inMenu) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   }
+  screen(name === 'read', name === 'edit' && !!id);
   // a page whose data is cached is complete before the next paint: only a slow one says it is loading
-  const holder = h('div', { class: 'page' });
+  const holder = h('div', { class: `page p-${name}${ROUTES[name].bare ? '' : ' view container'}` });
   replace(main, holder);
   const slow = setTimeout(() => { if (!holder.firstChild) holder.append(h('p', { class: 'busy', role: 'status' }, '載入中…')); }, 150);
-  document.title = `${ROUTES[name].label} · Grace Note`;
+  document.title = `${ROUTES[name].label}，Grace Note`;
   window.scrollTo(0, 0);
   try {
     const page = await ROUTES[name].page.show(holder, ctx, { id, query });
@@ -111,7 +129,10 @@ async function route() {
     else current = page ?? null;
   } catch (e) {
     if (turn !== sequence) return;
-    replace(holder, h('div', { class: 'panel error-panel' }, h('p', null, errorText(e)),
+    // the menu is the way out of a screen that did not load
+    screen(false, false);
+    holder.classList.add('view', 'container');
+    replace(holder, h('div', { class: 'error-panel' }, h('p', null, errorText(e)),
       h('button', { type: 'button', class: 'btn', onclick: () => route() }, '再試一次')));
     ctx.fail(e);
   } finally {
@@ -128,7 +149,7 @@ async function start() {
     if (await store.restore()) ctx.signedIn();
     else showLogin();
   } catch (e) {
-    replace(root, h('div', { class: 'panel error-panel' }, h('p', null, errorText(e)),
+    replace(root, h('div', { class: 'error-panel' }, h('p', null, errorText(e)),
       h('button', { type: 'button', class: 'btn', onclick: () => location.reload() }, '再試一次'),
       h('button', { type: 'button', class: 'btn', onclick: async () => { await store.signOut(); showLogin(); } }, '重新登入')));
   }

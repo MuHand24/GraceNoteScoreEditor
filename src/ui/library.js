@@ -93,7 +93,7 @@ export async function show(el, ctx) {
   }
 
   replace(el,
-    h('div', { class: 'page-head' }, h('h1', null, '樂譜總庫'), primary('匯入樂譜', 'plus', null, { href: '#/import' })),
+    h('div', { class: 'head' }, h('h1', null, '樂譜總庫'), h('div', { class: 'acts' }, primary('匯入樂譜', 'plus', null, { href: '#/import' }))),
     panel,
     h('div', { class: 'list-head' }, count,
       h('span', { class: 'muted small' }, '按右鍵、長按或點 ⋯ 看更多操作'),

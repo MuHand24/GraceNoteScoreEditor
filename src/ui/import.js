@@ -216,7 +216,7 @@ function jobCard(ctx, job) {
   const name = h('strong'), label = h('span', { class: 'muted small' });
   const steps = STEPS.map(() => h('li'));
   const note = h('p'), textNote = h('p'), aiNote = h('p');
-  const open = primary('開啟校對', 'arrowRight', null, { href: '#/import' });
+  const open = primary('開啟校對', null, null, { href: '#/import' });
   const retry = button('再試一次', () => { start(ctx, job); focus(); });
   const skip = button('略過 AI', () => { job.aiRun?.skip(); stop.focus({ preventScroll: true }); });
   const stop = button('取消', () => { cancel(job); focus(); });

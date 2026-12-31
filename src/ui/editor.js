@@ -3,7 +3,7 @@ import { h, replace, icon, noteIcon } from './dom.js';
 import { button, primary, segmented, field, select, openMenu, attachMenu, dialog, actions, orderEditor, empty, toast, whenCalm } from './widgets.js';
 import {
   orderOf, printedOrder, keyStep, pitchMapper, stepPitch, nearestPitch, onsetOf, neighbour, noteText, diffLabels,
-  reviewItems, dismissItem, adoptAI, transposeReview, dateLabel, inWeek,
+  reviewItems, dismissItem, adoptAI, transposeReview, dateLabel, inWeek, lastSong,
 } from './logic.js';
 import { downloadMusicXML } from './songs.js';
 import { transposeScore, setNote, insertNote, deleteNote, insertMeasure, deleteMeasure, setMeasure, setChord, setLyric, newNote, keyAt } from '../core/score.js';
@@ -18,8 +18,8 @@ const LAST = 'gnse.lastSong';
 const TIMES = ['2/4', '3/4', '4/4', '2/2', '3/8', '6/8', '9/8', '12/8'];
 let viewMode = '對照';
 
-const remember = id => { try { localStorage.setItem(LAST, id); } catch { /* private mode */ } };
-const last = () => { try { return localStorage.getItem(LAST); } catch { return null; } };
+const remember = (id, week) => { try { localStorage.setItem(LAST, JSON.stringify({ id, week })); } catch { /* private mode */ } };
+const last = () => { try { return lastSong(localStorage.getItem(LAST)); } catch { return null; } };
 
 async function chooser(el, ctx) {
   const load = async () => (await ctx.store.listSongs()).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
@@ -38,19 +38,22 @@ export async function show(el, ctx, { id, query }) {
   const { store } = ctx;
   if (!id) {
     const previous = last();
-    if (previous && (await store.listSongs()).some(s => s.id === previous)) return ctx.go(`#/edit/${encodeURIComponent(previous)}`);
+    // back with its week, or the change would go into the master; a week that is gone is reported below
+    if (previous && (await store.listSongs()).some(s => s.id === previous.id)) {
+      return ctx.go(`#/edit/${encodeURIComponent(previous.id)}${previous.week ? `?week=${encodeURIComponent(previous.week)}` : ''}`);
+    }
     return chooser(el, ctx);
   }
 
   const weekDate = query.get('week');
   const [song, weeks] = await Promise.all([store.getSong(id), weekDate ? store.listWeeks() : null]);
-  remember(id);
   let rev = song.meta.rev, week = null, weekIndex = -1;
   if (weekDate) {
     week = weeks.find(w => w.date === weekDate) ?? null;
     weekIndex = week ? week.items.findIndex(i => i.songId === id) : -1;
     if (weekIndex < 0) { week = null; toast('這週的歌單裡沒有這首歌，改為編輯原版'); }
   }
+  remember(id, week?.date ?? null);
 
   let item = week?.items[weekIndex];
   const history = [{ score: song.score, key: item?.key ?? null, order: item?.order ?? null }];
@@ -613,7 +616,7 @@ export async function show(el, ctx, { id, query }) {
 
   const data = h('aside', { class: 'data-pane', 'aria-label': '歌曲資料與校對' },
     h('div', { class: 'pane-label' }, week ? '本週的調，和弦一起轉' : '調性，和弦一起轉'),
-    h('div', { class: 'stepper' },
+    h('div', { class: 'step' },
       h('button', { type: 'button', 'aria-label': '降半音', onclick: () => stepKey(-1) }, '−'), keyOut,
       h('button', { type: 'button', 'aria-label': '升半音', onclick: () => stepKey(1) }, '＋')),
     h('dl', null, h('div', null, h('dt', null, '原調'), h('dd', null, originalKey))),
@@ -640,13 +643,16 @@ export async function show(el, ctx, { id, query }) {
   }
 
   replace(el,
-    h('div', { class: 'editor-head' }, orderBox,
-      h('div', { class: 'head-actions' },
+    h('div', { class: 'editor-head' },
+      // phones have no menu here
+      h('a', { class: 'btn plain sq phone', href: week ? `#/week?date=${week.date}` : '#/library', 'aria-label': week ? `回 ${dateLabel(week.date)}歌單` : '回總庫' }, icon('back')),
+      orderBox,
+      h('div', { class: 'acts' },
         button([icon('down'), 'MusicXML'], () => { closeInline(true); downloadMusicXML(view()); }),
         h('a', { class: 'btn', href: `#/export?song=${encodeURIComponent(id)}${week ? `&week=${week.date}` : ''}` }, icon('pdf'), '匯出 PDF'),
         saveButton)),
     h('div', { class: 'editor-body' },
-      h('div', { class: 'page-head' }, titleInput, viewSwitch),
+      h('div', { class: 'head' }, titleInput, viewSwitch),
       h('p', { class: 'scope-note' }, week
         ? `${dateLabel(week.date)}歌單：調和歌序只改這一週；音符、和弦、歌詞改的是總庫原版。`
         : '這裡改的是總庫原版。'),
@@ -735,7 +741,7 @@ export async function show(el, ctx, { id, query }) {
       closeInline(true);
       if (!dirty()) return true;
       const choice = await dialog('還沒儲存', close => h('div', null, h('p', null, '離開前要儲存這次的修改嗎？'),
-        actions(button('留在這裡', () => close()), button('不儲存', () => close('drop'), { class: 'danger-fill' }), button('儲存後離開', () => close('save'), { class: 'yellow' }))));
+        actions(button('留在這裡', () => close()), button('不儲存', () => close('drop'), { class: 'danger-fill' }), button('儲存後離開', () => close('save'), { class: 'main' }))));
       if (choice === 'save') return save();
       return choice === 'drop';
     },

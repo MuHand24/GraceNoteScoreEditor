@@ -120,7 +120,7 @@ export async function show(el, ctx, { query }) {
       search.addEventListener('input', draw);
       draw();
       return h('div', null, field('歌名', search), list,
-        actions(button('取消', () => close()), button('加入', () => close([...picked]), { class: 'yellow' })));
+        actions(button('取消', () => close()), button('加入', () => close([...picked]), { class: 'main' })));
     });
     if (!ids?.length) return;
     try {
@@ -135,7 +135,7 @@ export async function show(el, ctx, { query }) {
     const ok = await dialog(`${item.title} 的歌序`, close => h('div', null,
       h('p', { class: 'muted small' }, '點字母移除，按 + 加一段，拖曳或用方向鍵換位置。只改這一週。'),
       orderEditor(order, v => { order = v; }),
-      actions(button('取消', () => close(false)), button('完成', () => close(true), { class: 'yellow' }))));
+      actions(button('取消', () => close(false)), button('完成', () => close(true), { class: 'main' }))));
     if (ok) patch(date, i, { order });
   }
 
@@ -197,8 +197,8 @@ export async function show(el, ctx, { query }) {
     const w = week();
     const thisSunday = sundayFor(today);
     replace(el,
-      h('div', { class: 'page-head' }, h('h1', null, w ? `${dateLabel(w.date)}主日` : '歌單'),
-        w && h('div', { class: 'head-actions' },
+      h('div', { class: 'head' }, h('h1', null, w ? `${dateLabel(w.date)}主日` : '歌單'),
+        w && h('div', { class: 'acts' },
           w.items.length ? h('a', { class: 'btn', href: `#/export?week=${w.date}` }, '整週匯出 PDF') : null,
           primary('從總庫加歌', 'plus', addSongs))),
       h('nav', { class: 'week-tabs', 'aria-label': '週次' },

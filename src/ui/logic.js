@@ -235,3 +235,13 @@ export function transposeReview(before, after) {
     }),
   };
 }
+
+/** The song 編輯 had open last, {id, week}: stored as JSON, by older versions as the bare id. */
+export function lastSong(stored) {
+  if (!stored) return null;
+  try {
+    const v = JSON.parse(stored);
+    if (typeof v?.id === 'string') return { id: v.id, week: typeof v.week === 'string' ? v.week : null };
+  } catch { /* a bare id */ }
+  return { id: stored, week: null };
+}

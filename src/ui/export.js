@@ -97,7 +97,7 @@ export async function show(el, ctx, { query }) {
   const every = segmented('全部歌曲的譜式', NOTATIONS, null, value => {
     setNotation(rows.filter(r => r.on).map(r => r.id), value);
     drawList(); preview();
-  }, { class: 'compact' });
+  }, { class: 'small' });
   function syncEvery() {
     const kinds = new Set(rows.filter(r => r.on).map(r => notationOf(r.id)));
     [...every.children].forEach((b, i) => {
@@ -151,7 +151,7 @@ export async function show(el, ctx, { query }) {
         const notation = !r.on ? null : segmented(`${r.title || '未命名'} 的譜式`, NOTATIONS, notationOf(r.id), value => {
           setNotation([r.id], value);
           syncEvery(); preview();
-        }, { class: 'compact notation', 'data-focus': `n:${r.id}` });
+        }, { class: 'small notation', 'data-focus': `n:${r.id}` });
         return h('div', { class: 'export-row' },
           h('label', { class: 'check' },
             h('input', { type: 'checkbox', 'data-focus': `c:${r.id}`, checked: r.on, onchange: e => { r.on = e.target.checked; drawList(); preview(); } }),
@@ -246,7 +246,7 @@ export async function show(el, ctx, { query }) {
     if (names.includes('songs') || names.includes('weeks')) refresh().catch(e => ctx.fail(e));
   });
   replace(el,
-    h('div', { class: 'page-head' }, h('h1', null, '匯出 PDF'), h('div', { class: 'head-actions' }, print, download)),
+    h('div', { class: 'head' }, h('h1', null, '匯出 PDF'), h('div', { class: 'acts phone-bar' }, print, download)),
     note,
     h('div', { class: 'export-columns' },
       h('section', { class: 'export-pick', 'aria-label': '選擇歌曲' }, tabs,

@@ -53,7 +53,7 @@ export async function addToWeek(ctx, id, title) {
   const date = await dialog('加入歌單', close => {
     const pick = select(upcoming.map(d => [d, dateLabel(d) + (dates.includes(d) ? '' : '（新的一週）')]), upcoming[0]);
     return h('div', null, h('p', null, title), field('哪一個主日', pick),
-      actions(button('取消', () => close()), button('加入', () => close(pick.value), { class: 'yellow' })));
+      actions(button('取消', () => close()), button('加入', () => close(pick.value), { class: 'main' })));
   });
   if (!date) return;
   try {
