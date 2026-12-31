@@ -77,10 +77,9 @@ export function keyStep(key, dir) {
   return KEY_CHOICES[(i + dir + 12) % 12];
 }
 
-/** The score as played in a week: its key and tempo, the master untouched. */
-export function inWeek(score, { key, tempo } = {}) {
-  const out = key && key !== score.key ? transposeScore(score, key) : score;
-  return tempo && tempo !== out.tempo ? { ...out, tempo } : out;
+/** The score as played in a week: its key, the master untouched. */
+export function inWeek(score, { key } = {}) {
+  return key && key !== score.key ? transposeScore(score, key) : score;
 }
 
 /**

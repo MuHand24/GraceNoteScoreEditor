@@ -41,8 +41,25 @@ test('pitches typed in the week key go back to the master key', () => {
     assert.deepEqual(map.to(n.p), view.measures[0].notes[i].p);
     assert.equal(midi(map.back(view.measures[0].notes[i].p)), midi(n.p));
   });
-  assert.equal(L.inWeek(score, { key: 'A', tempo: 90 }).tempo, 90);
+  assert.equal(L.inWeek(score, { key: 'A' }).key, 'A');
   assert.equal(L.inWeek(score, { key: 'C' }), score);
+});
+
+test('inWeek applies the week key and keeps the song tempo', () => {
+  const withTempo = { ...tune(), tempo: 112 };
+  const moved = L.inWeek(withTempo, { key: 'A', tempo: 90 });
+  assert.equal(moved.key, 'A');
+  assert.equal(moved.tempo, 112);
+
+  const sameKey = L.inWeek(withTempo, { key: 'C', tempo: 90 });
+  assert.equal(sameKey, withTempo);
+  assert.equal(sameKey.tempo, 112);
+
+  const withoutTempo = tune();
+  const movedNoTempo = L.inWeek(withoutTempo, { key: 'A', tempo: 90 });
+  assert.equal(movedNoTempo.key, 'A');
+  assert.equal(movedNoTempo.tempo, null);
+  assert.equal(L.inWeek(withoutTempo, { key: 'C', tempo: 90 }), withoutTempo);
 });
 
 test('editing in a week key and transposing review after a key change', () => {
