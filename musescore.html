@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<base href="https://musescore.github.io/mss_web_builds/app/">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: https://musescore.github.io; style-src 'unsafe-inline'; img-src data: blob: https://musescore.github.io; font-src data: blob: https://musescore.github.io; connect-src blob: data: https://musescore.github.io https://raw.githubusercontent.com/google/fonts/3be1884c48c3e45b52ecc725676a08f87776373e/; worker-src blob:; media-src blob:">
+<title>MuseScore Studio</title>
+<style>
+html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; font-family: "Noto Sans TC", "Microsoft JhengHei", sans-serif; }
+#screen { width: 100%; height: 100%; }
+</style>
+</head>
+<body>
+<div id="screen"></div>
+<script>
+if (self.origin !== 'null') {
+  document.body.textContent = '請從編輯頁開啟';
+} else {
+  const APP = 'https://musescore.github.io/mss_web_builds/app/';
+  const FONT_URL = 'https://raw.githubusercontent.com/google/fonts/3be1884c48c3e45b52ecc725676a08f87776373e/ofl/notosanstc/NotoSansTC%5Bwght%5D.ttf';
+  const screen = document.getElementById('screen');
+  const post = msg => parent.postMessage(msg, '*');
+
+  let api = null, ready = false, failed = false, saveTimer = null;
+
+  function fail(message) {
+    if (failed) return;
+    failed = true;
+    if (saveTimer !== null) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
+    post({ type: 'failed', message: String(message || 'error') });
+  }
+
+  window.addEventListener('error', e => { if (!ready) fail(e.message || 'error'); });
+  window.addEventListener('unhandledrejection', e => { if (!ready) fail(e.reason?.message || e.reason || 'error'); });
+
+  // Qt reads localStorage, which a sandboxed page does not have: give it one in memory, for localStorage and sessionStorage
+  function memStorage() {
+    const m = new Map();
+    return {
+      get length() { return m.size; },
+      key: i => [...m.keys()][i] ?? null,
+      getItem: k => m.get(String(k)) ?? null,
+      setItem: (k, v) => { m.set(String(k), String(v)); },
+      removeItem: k => { m.delete(String(k)); },
+      clear: () => m.clear(),
+    };
+  }
+  Object.defineProperty(window, 'localStorage', { value: memStorage(), configurable: true });
+  Object.defineProperty(window, 'sessionStorage', { value: memStorage(), configurable: true });
+
+  function deepestActive(root = document) {
+    let el = root.activeElement;
+    while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+    return el;
+  }
+
+  function findFocusHelper(root = document) {
+    const hit = root.querySelector?.('.qt-window-focus-helper');
+    if (hit) return hit;
+    for (const el of root.querySelectorAll?.('*') ?? []) {
+      if (el.shadowRoot) {
+        const inside = findFocusHelper(el.shadowRoot);
+        if (inside) return inside;
+      }
+    }
+    return null;
+  }
+
+  function requestSave() {
+    if (!ready || saveTimer !== null) return;
+    saveTimer = setTimeout(() => {
+      saveTimer = null;
+      post({ type: 'unchanged' });
+    }, 3000);
+    const active = deepestActive();
+    const target = active && active !== document.body && active !== screen
+      ? active
+      : (findFocusHelper() || active || screen);
+    const opts = { key: 's', code: 'KeyS', keyCode: 83, ctrlKey: true, bubbles: true, cancelable: true, composed: true };
+    target.dispatchEvent(new KeyboardEvent('keydown', opts));
+    target.dispatchEvent(new KeyboardEvent('keyup', opts));
+  }
+
+  window.addEventListener('message', e => {
+    if (e.source !== parent) return;
+    const msg = e.data;
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'load') {
+      if (ready && api && msg.data instanceof Uint8Array) {
+        try {
+          api.loadScoreData.call({ Module: api.Module }, msg.data);
+        } catch (err) {
+          fail(err?.message || err);
+        }
+      }
+    } else if (msg.type === 'save') {
+      requestSave();
+    }
+  });
+
+  (async () => {
+    try {
+      await new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = APP + 'MuseScoreStudio.js';
+        s.crossOrigin = 'anonymous';
+        s.onload = resolve;
+        s.onerror = () => reject(new Error('Failed to load MuseScoreStudio.js'));
+        document.head.append(s);
+      });
+      const createMuApi = (await import(APP + 'distr/muapi.js')).default;
+      // the build has no Chinese font: hand one over through the interface Qt uses for local fonts
+      const font = fetch(FONT_URL)
+        .then(r => { if (!r.ok) throw new Error(String(r.status)); return r.blob(); })
+        .catch(() => null);
+      window.queryLocalFonts = async () => {
+        const blob = await font;
+        return blob
+          ? [{ family: 'Noto Sans TC', fullName: 'Noto Sans TC', postscriptName: 'NotoSansTC', style: 'Regular', blob: () => Promise.resolve(blob) }]
+          : [];
+      };
+      const entry = window.MuseScoreStudio_entry;
+      window.MuseScoreStudio_entry = c => {
+        c.qt.localFonts = { requestPermission: true, familiesCollection: 'NoFontFamilies', extraFamilies: ['Noto Sans TC'] };
+        return entry(c);
+      };
+      api = await createMuApi({
+        screen,
+        soundFont: APP + 'sound/MS%20Basic.sf3',
+        onLoaded: () => {},
+        onExit: () => fail('MuseScore exited'),
+        onProjectSaved: bytes => {
+          const asked = saveTimer !== null;
+          if (asked) {
+            clearTimeout(saveTimer);
+            saveTimer = null;
+          }
+          post({ type: 'saved', data: new Uint8Array(bytes), asked });
+        },
+        onFileExported: (bytes, name) => {
+          post({ type: 'exported', name: String(name ?? ''), data: new Uint8Array(bytes) });
+        },
+      });
+      // ready to take a score only when api.Module.driver?.inited is true (poll every 100 ms); earlier it crashes
+      await new Promise((resolve, reject) => {
+        const check = () => {
+          if (failed) return reject(new Error('stopped'));
+          if (api.Module?.driver?.inited) return resolve();
+          setTimeout(check, 100);
+        };
+        check();
+      });
+      if (failed) return;
+      ready = true;
+      document.addEventListener('click', api.startAudioProcessing, { once: true });
+      post({ type: 'ready' });
+    } catch (err) {
+      fail(err?.message || err);
+    }
+  })();
+}
+</script>
+</body>
+</html>

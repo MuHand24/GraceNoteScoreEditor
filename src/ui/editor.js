@@ -7,6 +7,7 @@ import {
 } from './logic.js';
 import { downloadMusicXML } from './songs.js';
 import { entryIn, fieldChange, saveWeekEntry } from './editor-save.js';
+import { editInMuseScore, deepEqual } from './musescore.js';
 import { transposeScore, setNote, insertNote, deleteNote, insertMeasure, deleteMeasure, setMeasure, setChord, setLyric, newNote, keyAt } from '../core/score.js';
 import { transposeChord, KEY_CHOICES } from '../core/pitch.js';
 import { TAGS } from '../core/sections.js';
@@ -278,6 +279,7 @@ export async function show(el, ctx, { id, query }) {
       '-',
       phone && { label: '歌曲資料', run: showData },
       phone && { label: '匯出 PDF', run: () => ctx.go(exportHash()) },
+      canMuseScore.matches && { label: '用 MuseScore 編輯', run: openMuseScore },
       { label: '下載 MusicXML', run: download },
       rereadItem(),
       ...(phone && sourcePages.length ? ['-', ...VIEWS.map(v => ({ label: v, checked: v === mode(), run: () => setView(v) }))] : []),
@@ -827,6 +829,7 @@ export async function show(el, ctx, { id, query }) {
   const scorePane = h('section', { class: 'score-pane', 'aria-label': '可編輯樂譜' }, h('div', { class: 'pane-label' }, '可編輯樂譜'), h('div', { class: 'paper' }, scoreScroll), status);
   const narrow = matchMedia('(max-width: 44rem)');
   const touch = matchMedia('(max-width: 44rem), (pointer: coarse)');
+  const canMuseScore = matchMedia('(min-width: 60rem) and (pointer: fine)');
   // a phone starts with the score alone, so that it is near the top of the screen
   let phoneMode = '只看樂譜';
   const mode = () => !sourcePages.length ? '只看樂譜' : narrow.matches ? phoneMode : viewMode;
@@ -859,8 +862,39 @@ export async function show(el, ctx, { id, query }) {
     data.scrollIntoView({ block: 'start' });
     data.querySelector('summary').focus({ preventScroll: true });
   }
+  let msOpen = null;
+  async function openMuseScore() {
+    if (msOpen || gone) return;
+    closeInline(true);
+    commitTyped();
+    stopPlayback();
+    const before = score();
+    const note = week && now().key !== before.key ? `總庫原版（${before.key} 調）` : '';
+    const abort = new AbortController();
+    const control = {};
+    const state = msOpen = { abort, control, leaving: false };
+    let next = null;
+    try {
+      next = await editInMuseScore(before, { note, signal: abort.signal, control });
+    } finally {
+      if (msOpen === state) msOpen = null;
+    }
+    if (gone || state.leaving) return;
+    if (!next || deepEqual(before, next)) {
+      toast('沒有變更');
+      return;
+    }
+    if (![...timeSelect.options].some(o => o.value === next.time)) timeSelect.append(h('option', { value: next.time }, next.time));
+    selected = null;
+    edit(next);
+    toast('已帶回 MuseScore 的修改，記得儲存');
+  }
+
+  const msCredit = h('p', { class: 'side-credit muted small ms-only' },
+    '進階編輯 ',
+    h('a', { href: 'https://musescore.org', target: '_blank', rel: 'noopener' }, 'Powered by MuseScore Studio'));
   columns.append(h('div', { class: 'panes' }, sourceSection, scorePane),
-    h('aside', { class: 'side', 'aria-label': '歌曲資料與校對' }, issues, data));
+    h('aside', { class: 'side', 'aria-label': '歌曲資料與校對' }, issues, data, msCredit));
 
   function draw() {
     if (gone) return;
@@ -883,6 +917,7 @@ export async function show(el, ctx, { id, query }) {
     h('div', { class: 'name' }, titleInput, whereText),
     h('div', { class: 'acts' },
       undoQuick, redoQuick, playButton,
+      button('用 MuseScore 編輯', openMuseScore, { class: 'desk ms-only' }),
       h('a', { class: 'btn desk', href: exportHash() }, '匯出 PDF'),
       saveButton));
   replace(el,
@@ -951,7 +986,7 @@ export async function show(el, ctx, { id, query }) {
   document.addEventListener('keydown', keys);
 
   // not while typing, in a menu or saving
-  const calm = whenCalm(el, refresh, () => !!inline || saveButton.disabled || !!el.querySelector('input:focus'));
+  const calm = whenCalm(el, refresh, () => !!inline || saveButton.disabled || !!el.querySelector('input:focus') || !!msOpen);
   const off = store.onChange?.(names => { if (names.includes('songs') || week && names.includes('weeks')) calm.run(); });
 
   const resize = new ResizeObserver(() => {
@@ -986,8 +1021,17 @@ export async function show(el, ctx, { id, query }) {
   }).catch(e => { if (!gone) ctx.fail(e, '原圖沒有載入'); });
 
   return {
-    dirty,
+    dirty: () => dirty() || !!msOpen?.control.isLoaded?.(),
     async leave() {
+      if (msOpen) {
+        const closing = msOpen;
+        closing.leaving = true;
+        const ok = await closing.control.requestClose();
+        if (!ok) {
+          closing.leaving = false;
+          return false;
+        }
+      }
       closeInline(true);
       commitTyped();
       if (!dirty()) return true;
@@ -1005,6 +1049,7 @@ export async function show(el, ctx, { id, query }) {
     },
     destroy() {
       gone = true;
+      msOpen?.abort.abort();
       calm.stop();
       off?.();
       stopPlayback();
