@@ -8,8 +8,9 @@ export const firstUseNote = async () => await isStored() ? '' : `第一次使用
 /** blobs: the original page images; kind: 'jianpu' | 'staff' | 'auto'. -> what readText returns. */
 export async function readOriginals(blobs, kind) {
   const pages = [];
-  for (const blob of blobs) pages.push(...(await loadFile(new File([blob], 'page.jpg', { type: blob.type || 'image/jpeg' }))).pages);
-  const { readings } = await readPages(pages, { kind });
+  // the song's measures point into these pictures as they are: no scaling and no second correction
+  for (const blob of blobs) pages.push(...(await loadFile(new File([blob], 'page.jpg', { type: blob.type || 'image/jpeg' }), { asStored: true })).pages);
+  const { readings } = await readPages(pages, { kind, prepare: false });
   try {
     return await readTextInWorker(pages, readings);
   } finally {

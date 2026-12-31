@@ -28,7 +28,10 @@ function toPage(canvas) {
 /** Puts a corrected page (gray image, text positions) in the place of a loaded one, picture included. */
 export function repaint(page, { image, text }) {
   const { width, height, data } = image;
-  const { canvas, ctx } = makeCanvas(width, height);
+  // the same canvas, resized: a long PDF on a phone must not hold two for every page
+  const { canvas } = page;
+  canvas.width = width; canvas.height = height;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
   const pixels = ctx.createImageData(width, height);
   for (let i = 0, j = 0; i < data.length; i++, j += 4) {
     pixels.data[j] = pixels.data[j + 1] = pixels.data[j + 2] = data[i];
@@ -41,10 +44,10 @@ export function repaint(page, { image, text }) {
 
 const fit = (width, height) => Math.min(1, MAX_WIDTH / width, Math.sqrt(MAX_PIXELS / (width * height)));
 
-async function loadImage(file) {
+async function loadImage(file, asStored) {
   let bitmap;
   try { bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch { throw new Error('無法開啟這張圖片'); }
-  const scale = fit(bitmap.width, bitmap.height);
+  const scale = asStored ? 1 : fit(bitmap.width, bitmap.height);
   const { canvas, ctx } = makeCanvas(Math.round(bitmap.width * scale), Math.round(bitmap.height * scale));
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
@@ -79,8 +82,10 @@ async function loadPdf(buffer) {
   }
 }
 
-/** -> { kind:'pages', pages:[{ image:{width,height,data}, canvas, text? }] } | { kind:'musicxml', text } */
-export async function loadFile(file) {
+/**
+ * asStored: the file is a page this app stored, which positions in a song point into: never scale it.
+ * -> { kind:'pages', pages:[{ image:{width,height,data}, canvas, text? }] } | { kind:'musicxml', text } */
+export async function loadFile(file, { asStored = false } = {}) {
   const name = (file.name ?? '').toLowerCase(), type = file.type ?? '';
   if (name.endsWith('.mxl') || type === 'application/vnd.recordare.musicxml') {
     return { kind: 'musicxml', text: await readMxl(await file.arrayBuffer()) };
@@ -89,6 +94,6 @@ export async function loadFile(file) {
     return { kind: 'musicxml', text: decodeText(await file.arrayBuffer()) };
   }
   if (name.endsWith('.pdf') || type === 'application/pdf') return { kind: 'pages', pages: await loadPdf(await file.arrayBuffer()) };
-  if (type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/.test(name)) return { kind: 'pages', pages: await loadImage(file) };
+  if (type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/.test(name)) return { kind: 'pages', pages: await loadImage(file, asStored) };
   throw new Error('不支援的檔案格式，請選 PDF、圖片或 MusicXML');
 }

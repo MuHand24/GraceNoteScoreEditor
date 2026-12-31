@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { prepare } from '../../src/reader/prepare.js';
 import { readSharper, sharpen } from '../../src/reader/image.js';
 import { restType } from '../../src/reader/staff-symbols.js';
-import { preparePages } from '../../src/import/read.js';
+import { preparePages, readImages } from '../../src/import/read.js';
 
 const W = 900, H = 1200;
 const white = (w = W, h = H) => ({ width: w, height: h, data: new Uint8Array(w * h).fill(255) });
@@ -99,12 +99,52 @@ test('a dark table around the page is turned white, the page is kept', () => {
   assert.ok(fullRows(out.image) > 30);
 });
 
-test('text layer boxes move with a corrected page only', () => {
-  const text = [{ str: 'x', x0: 100, y0: 100, x1: 160, y1: 120 }];
-  const [same, turned] = preparePages([drawing(), rotated(drawing(), 2)], [text, text]);
+test('text layer boxes move with a corrected page only, and keep their size', () => {
+  const text = [{ str: 'x', x0: 100, y0: 100, x1: 800, y1: 120 }, { str: 'y', x0: 100, y0: 100, x1: 800, y1: 120, turned: true }];
+  const img = rotated(drawing(), 3), { toPage } = prepare(img);
+  const [same, moved] = preparePages([drawing(), img], [text, text]);
   assert.equal(same.text, text);
-  assert.notDeepEqual(turned.text, text);
-  assert.ok(Math.abs(turned.text[0].y0 - 100) < 60);
+  for (const t of moved.text) {
+    assert.ok(Math.abs(t.x1 - t.x0 - 700) < 1e-6 && Math.abs(t.y1 - t.y0 - 20) < 1e-6, 'a long line stays as tall as it was');
+  }
+  // level item: its middle goes where the middle goes; turned item: its start does
+  const mid = toPage(450, 110), start = toPage(100, 100 + 20 * .85 / .97);
+  const [level, turned] = moved.text;
+  assert.ok(Math.abs((level.x0 + level.x1) / 2 - mid.x) < 1e-6 && Math.abs((level.y0 + level.y1) / 2 - mid.y) < 1e-6);
+  assert.ok(Math.abs(turned.x0 - start.x) < 1e-6 && Math.abs(turned.y0 + 20 * .85 / .97 - start.y) < 1e-6);
+});
+
+test('a stored page is read as it is', () => {
+  const img = rotated(drawing(), 2);
+  assert.equal(readImages([img], { kind: 'staff', prepare: false }).pages[0].image, img);
+  assert.notEqual(readImages([img], { kind: 'staff' }).pages[0].image, img);
+});
+
+test('toPage and the resampled pixels agree, also on a wide low page', () => {
+  /** Draws level lines into a w by h picture, bends and turns them, then adds square marks and follows each. */
+  const check = (w, h, deg, amp) => {
+    const flat = white(w, h);
+    for (let top = 60; top < h - 80; top += 90) for (let k = 0; k < 5; k++) fill(flat, 60, top + k * 14, w - 60, top + k * 14 + 2);
+    const img = rotated(warp(flat, (x, y) => [x, y + amp * Math.sin(x / w * Math.PI)]), deg);
+    const marks = [];
+    for (const fx of [.2, .5, .8]) for (const fy of [.2, .5, .8]) marks.push([Math.round(w * fx), Math.round(h * fy)]);
+    for (const [x, y] of marks) fill(img, x - 4, y - 4, x + 5, y + 5);
+    const out = prepare(img);
+    assert.equal(out.changed, true, `${w}x${h}`);
+    for (const [x, y] of marks) {
+      const p = out.toPage(x, y), v = out.image.data[Math.round(p.y) * out.image.width + Math.round(p.x)];
+      assert.ok(v < 80, `mark ${x},${y} of ${w}x${h} is not at ${p.x.toFixed(1)},${p.y.toFixed(1)}: ${v}`);
+    }
+  };
+  check(900, 1200, 2.5, 16);
+  check(1800, 500, -1.5, 24);
+});
+
+test('a blank page as large as a photo has no shape, and no error', () => {
+  const shaded = map(white(), (v, x) => 255 - x / 8);
+  const out = prepare(shaded);
+  assert.equal(out.angle, 0);
+  assert.equal(out.bend, 0);
 });
 
 test('a second, sharpened reading is taken only when clearly better', () => {

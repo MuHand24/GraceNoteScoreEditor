@@ -68,23 +68,40 @@ function paperTiles({ width: W, height: H, data }) {
   return { nx, ny, outside, level: closed, papers: [...raw].filter((_, k) => paper[k]) };
 }
 
-/** Paper level at every pixel (bilinear between tile centres). */
-function paperMap(W, H, { nx, ny, level }) {
-  const out = new Float32Array(W * H), column = new Float32Array(nx);
-  for (let y = 0; y < H; y++) {
-    const fy = clamp((y + .5) * ny / H - .5, 0, ny - 1), j = Math.floor(fy), j1 = Math.min(ny - 1, j + 1), b = fy - j;
-    for (let i = 0; i < nx; i++) column[i] = level[j * nx + i] * (1 - b) + level[j1 * nx + i] * b;
-    for (let x = 0; x < W; x++) {
-      const fx = clamp((x + .5) * nx / W - .5, 0, nx - 1), i = Math.floor(fx), a = fx - i;
-      out[y * W + x] = column[i] * (1 - a) + column[Math.min(nx - 1, i + 1)] * a;
-    }
+/**
+ * Paper level anywhere on the page (bilinear between tile centres), worked out when asked for: one row at a
+ * time, or one pixel, rather than a map as large as the page.
+ */
+function paperLevel(W, H, { nx, ny, level }) {
+  const rowAt = y => {
+    const fy = clamp((y + .5) * ny / H - .5, 0, ny - 1), j = Math.floor(fy);
+    return [j * nx, Math.min(ny - 1, j + 1) * nx, fy - j];
+  };
+  const left = new Int32Array(W), right = new Int32Array(W), share = new Float64Array(W);
+  for (let x = 0; x < W; x++) {
+    const fx = clamp((x + .5) * nx / W - .5, 0, nx - 1);
+    left[x] = Math.floor(fx); right[x] = Math.min(nx - 1, left[x] + 1); share[x] = fx - left[x];
   }
-  return out;
+  const column = new Float32Array(nx), line = new Float32Array(W);
+  return {
+    /** The same buffer every time. */
+    row(y) {
+      const [j, j1, b] = rowAt(y);
+      for (let i = 0; i < nx; i++) column[i] = level[j + i] * (1 - b) + level[j1 + i] * b;
+      for (let x = 0; x < W; x++) line[x] = column[left[x]] * (1 - share[x]) + column[right[x]] * share[x];
+      return line;
+    },
+    at(x, y) {
+      const [j, j1, b] = rowAt(y), i = left[x], i1 = right[x], a = share[x];
+      return (level[j + i] * (1 - b) + level[j1 + i] * b) * (1 - a) + (level[j + i1] * (1 - b) + level[j1 + i1] * b) * a;
+    },
+  };
 }
 
-/** Turns the dark surroundings of a photographed page white. */
+/** Turns the dark surroundings of a photographed page white: from the tiles outside, along dark pixels. */
 function clearSurroundings({ width: W, height: H, data }, out, paper, { nx, ny, outside }) {
-  const tile = k => outside[Math.min(ny - 1, Math.floor(((k / W) | 0) * ny / H)) * nx + Math.min(nx - 1, Math.floor(k % W * nx / W))];
+  const tileX = Int32Array.from({ length: W }, (_, x) => Math.min(nx - 1, Math.floor(x * nx / W)));
+  const tileRow = y => Math.min(ny - 1, Math.floor(y * ny / H)) * nx;
   // the zone reaches one tile into the paper, where the edge of the page runs
   const zone = new Uint8Array(nx * ny);
   outside.forEach((v, k) => {
@@ -92,17 +109,21 @@ function clearSurroundings({ width: W, height: H, data }, out, paper, { nx, ny, 
     const i = k % nx, j = (k - i) / nx;
     for (let b = Math.max(0, j - 1); b <= Math.min(ny - 1, j + 1); b++) for (let a = Math.max(0, i - 1); a <= Math.min(nx - 1, i + 1); a++) zone[b * nx + a] = 1;
   });
-  const inZone = k => zone[Math.min(ny - 1, Math.floor(((k / W) | 0) * ny / H)) * nx + Math.min(nx - 1, Math.floor(k % W * nx / W))];
-  const seen = new Uint8Array(W * H), stack = [];
-  const dark = k => data[k] < paper[k] * .72;
-  for (let k = 0; k < W * H; k++) if (tile(k)) { seen[k] = 1; out[k] = 255; stack.push(k); }
-  while (stack.length) {
-    const k = stack.pop(), x = k % W;
-    for (const q of [x ? k - 1 : -1, x < W - 1 ? k + 1 : -1, k - W, k + W]) {
-      if (q < 0 || q >= W * H || seen[q] || !dark(q) || !inZone(q)) continue;
-      seen[q] = 1; out[q] = 255; stack.push(q);
-    }
-  }
+  const seen = new Uint8Array(W * H);
+  for (let y = 0, k = 0; y < H; y++) for (let x = 0, row = tileRow(y); x < W; x++, k++) if (outside[row + tileX[x]]) { seen[k] = 1; out[k] = 255; }
+  // only pixels that may spread further are ever waiting, so the list stays short
+  const stack = [];
+  const spread = (x, y) => {
+    const q = y * W + x, t = tileRow(y) + tileX[x];
+    if (seen[q] || !zone[t] || !(data[q] < Math.fround(paper.at(x, y)) * .72)) return;
+    seen[q] = 1; out[q] = 255; stack.push(q);
+  };
+  const around = (x, y) => {
+    if (x) spread(x - 1, y); if (x < W - 1) spread(x + 1, y);
+    if (y) spread(x, y - 1); if (y < H - 1) spread(x, y + 1);
+  };
+  const drain = () => { while (stack.length) { const k = stack.pop(), x = k % W; around(x, (k - x) / W); } };
+  for (let y = 0; y < H; y++) for (let x = 0, row = tileRow(y); x < W; x++) if (outside[row + tileX[x]]) { around(x, y); drain(); }
 }
 
 /** -> a re-lit copy, or null when the page is already white paper with black ink. */
@@ -112,22 +133,31 @@ function relight(image) {
   if (!tiles.papers.length) return null;
   const low = quantile(tiles.papers, .03), high = quantile(tiles.papers, .97), middle = quantile(tiles.papers, .5);
   const surrounded = tiles.outside.reduce((s, v) => s + v, 0) > tiles.outside.length * .01;
-  const paper = paperMap(W, H, tiles);
-  // how dark the ink is, as a share of the paper around it
-  const hist = new Int32Array(100);
-  let ink = 0;
-  for (let k = 0; k < W * H; k += 3) {
-    const r = data[k] / paper[k];
-    if (r < .75) { hist[Math.floor(r * 100)]++; ink++; }
+  const paper = paperLevel(W, H, tiles);
+  // how dark the ink is, as a share of the paper around it; a table around the page is no ink
+  const hist = new Int32Array(100), { nx, ny, outside } = tiles;
+  let ink = 0, sampled = 0;
+  for (let y = 0, k = 0; y < H; y++) {
+    const line = paper.row(y), row = Math.min(ny - 1, Math.floor(y * ny / H)) * nx;
+    for (; k < (y + 1) * W; k += 3) {
+      const x = k - y * W;
+      if (outside[row + Math.min(nx - 1, Math.floor(x * nx / W))]) continue;
+      sampled++;
+      const r = data[k] / line[x];
+      if (r < .75) { hist[Math.floor(r * 100)]++; ink++; }
+    }
   }
-  if (ink < W * H / 3 * .003 || middle < 60) return null; // blank, or too dark to make anything of
+  if (ink < sampled * .003 || middle < 60) return null; // blank, or too dark to make anything of
   let black = 0;
   for (let left = ink * .2; black < 74 && (left -= hist[black]) > 0;) black++;
   black /= 100;
   const uneven = high - low > 30 || middle < 228 || black > .36;
   if (!uneven && !surrounded) return null;
   const out = new Uint8Array(W * H), white = .93, k0 = Math.min(.55, black);
-  for (let k = 0; k < W * H; k++) out[k] = clamp((data[k] / paper[k] - k0) / (white - k0), 0, 1) * 255 + .5;
+  for (let y = 0, k = 0; y < H; y++) {
+    const line = paper.row(y);
+    for (let x = 0; x < W; x++, k++) out[k] = clamp((data[k] / line[x] - k0) / (white - k0), 0, 1) * 255 + .5;
+  }
   if (surrounded) clearSurroundings(image, out, paper, tiles);
   return { width: W, height: H, data: out };
 }
@@ -145,7 +175,7 @@ function inkPoints({ width: W, height: H, data }) {
     if (v > .12) { xs.push((x + .5) * f); ys.push((y + .5) * f); ws.push(v); }
   }
   // a dense page says no more about its shape than every third or fourth point of it does
-  const every = Math.ceil(xs.length / SAMPLE), some = list => Float32Array.from({ length: Math.ceil(list.length / every) }, (_, i) => list[i * every]);
+  const every = Math.max(1, Math.ceil(xs.length / SAMPLE)), some = list => Float32Array.from({ length: Math.ceil(list.length / every) }, (_, i) => list[i * every]);
   return { f, n: Math.ceil(xs.length / every), x: some(xs), y: some(ys), w: some(ws), dense: xs.length / (w * h) };
 }
 
@@ -181,15 +211,19 @@ function findAngle(pts, W, H) {
 
 // What a flat page photographed bent or at a slant still shows after rotation: rows that sag or rise across
 // the page (Legendre polynomials of u, which a coordinate search can tune one by one) and rows whose slope or
-// sag changes down the page (times v). u, v in [-1, 1].
+// sag changes down the page (times v). u, v run from -1 to 1 over the page and stay there beyond it (a turned
+// page reaches further, where the polynomials would run away).
 const p2 = u => (3 * u * u - 1) / 2, p3 = u => (5 * u * u - 3) * u / 2, p4 = u => (35 * u ** 4 - 30 * u * u + 3) / 8, p5 = u => (63 * u ** 4 - 70 * u * u + 15) * u / 8;
 const TERMS = [u => u, p2, p3, p4, p5, (u, v) => u * v, (u, v) => p2(u) * v];
 const shiftAt = (c, u, v) => TERMS.reduce((s, term, k) => s + c[k] * term(u, v), 0);
+const along = (at, size) => clamp((at - size / 2) / (size / 2), -1, 1);
+/** The terms that change down the page; they are limited by the height too, so that rows never fold over. */
+const DOWN = 5;
 
 /** The vertical displacement field that makes the rows of the rotated points sharpest (coordinate search). */
 function findBend(x, y, weights, W, H, unit) {
   const n = x.length, bins = new Float64Array(Math.ceil((H + W * .25) / unit) * 2), moved = new Float32Array(n);
-  const basis = TERMS.map(t => Float32Array.from({ length: n }, (_, i) => t((x[i] - W / 2) / (W / 2), (y[i] - H / 2) / (H / 2))));
+  const basis = TERMS.map(t => Float32Array.from({ length: n }, (_, i) => t(along(x[i], W), along(y[i], H))));
   const c = TERMS.map(() => 0), shift = new Float32Array(n);
   const score = (k, d) => {
     for (let i = 0; i < n; i++) moved[i] = y[i] - shift[i] - (k < 0 ? 0 : basis[k][i] * d);
@@ -201,7 +235,7 @@ function findBend(x, y, weights, W, H, unit) {
     for (let round = 0, better = true; better && round < 6; round++) {
       better = false;
       for (let k = 0; k < c.length; k++) for (const d of [step, -step]) {
-        if (Math.abs(c[k] + d) > W * .02) continue;
+        if (Math.abs(c[k] + d) > (k < DOWN ? W * .02 : Math.min(W * .02, H * .1))) continue;
         const v = score(k, d);
         if (v <= top * 1.0005) continue;
         top = v; c[k] += d; better = true;
@@ -242,7 +276,7 @@ function findShape(image) {
 /** One resampling for rotation and bend together. The page grows when turned ink would fall off it. */
 function straighten(image, { angle, bend, pts }) {
   const { width: W, height: H, data } = image, c = Math.cos(angle), s = Math.sin(angle), k = bend?.c;
-  const shift = (x, y) => k ? shiftAt(k, (x - W / 2) / (W / 2), (y - H / 2) / (H / 2)) : 0;
+  const shift = (x, y) => k ? shiftAt(k, along(x, W), along(y, H)) : 0;
   const toPage = (px, py) => {
     const x = (px - W / 2) * c + (py - H / 2) * s + W / 2, y = (py - H / 2) * c - (px - W / 2) * s + H / 2;
     return { x, y: y - shift(x, y) };
@@ -258,13 +292,15 @@ function straighten(image, { angle, bend, pts }) {
   // a phone's canvas has a limit: rather lose the corners than grow past it
   if (w * h > MAX_PIXELS && w * h > W * H) { x0 = y0 = 0; w = W; h = H; }
   const out = new Uint8Array(w * h);
-  // the shift is linear down each column, so two values per column give all of them
-  const top = Float64Array.from({ length: w }, (_, i) => shift(i + x0, H / 2));
-  const slope = Float64Array.from({ length: w }, (_, i) => (shift(i + x0, H) - top[i]) / (H / 2));
+  // the shift is linear down each column of the page (and constant beyond it), so two values per column give
+  // all of it, and the way back is exact
+  const mid = Float64Array.from({ length: w }, (_, i) => shift(i + x0, H / 2));
+  const slope = Float64Array.from({ length: w }, (_, i) => (shift(i + x0, H) - mid[i]) / (H / 2));
   for (let j = 0; j < h; j++) {
     const oy = j + y0;
     for (let i = 0; i < w; i++) {
-      const ox = i + x0, y = oy + top[i] + slope[i] * (oy - H / 2);
+      const ox = i + x0, level = H / 2 + (oy - H / 2 + mid[i]) / (1 - slope[i]);
+      const y = level < 0 ? oy + mid[i] - slope[i] * H / 2 : level > H ? oy + mid[i] + slope[i] * H / 2 : level;
       const sx = (ox - W / 2) * c - (y - H / 2) * s + W / 2, sy = (ox - W / 2) * s + (y - H / 2) * c + H / 2;
       const X = Math.floor(sx), Y = Math.floor(sy);
       if (X < -1 || Y < -1 || X >= W || Y >= H) { out[j * w + i] = 255; continue; }
