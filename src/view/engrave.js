@@ -182,11 +182,12 @@ function headWidth(VF, pm, first) {
 
 // Positions for one line with stretch factor f. Lyrics and chords push columns apart as needed.
 export function place(line, f) {
+  // `gap` and `minW` are only set by loosen().
   let x = 0;
   const bars = [0], xs = [];
   const lastLyric = [];
   let lastChord = null;
-  line.forEach(({ pm, head }) => {
+  line.forEach(({ pm, head }, j) => {
     const cols = pm.columns, pos = [];
     // The section tag sits on the chord row, so a chord may not start before the tag ends.
     if (pm.tag) lastChord = Math.max(lastChord ?? 0, x + pm.tagW);
@@ -207,7 +208,10 @@ export function place(line, f) {
     }
     let end = prevX + Math.max(prev.nat * f, prev.right + 8);
     if (pm.measure.end === 'repeat') end += 12;
-    end = Math.max(end, x + head + 70);
+    end = Math.max(end, x + head + 70, x + (pm.minW || 0));
+    // A long chord may not run under the section tag that opens the next bar.
+    const next = line[j + 1]?.pm;
+    if (next?.gap && next.tagW && lastChord != null) end = Math.max(end, lastChord + next.gap);
     x = end;
     bars.push(x);
     xs.push(pos);
@@ -216,6 +220,18 @@ export function place(line, f) {
   const over = Math.max(lastChord ?? 0, ...lastLyric.map(l => l ? l.x + 6 + l.w / 2 : 0));
   if (over > x) bars[bars.length - 1] = x = over;
   return { bars, xs, width: x };
+}
+
+/*
+ * The room a `fit` asks for, for reading on screen (printed pages have none of it): `gap` units of air
+ * around section tags, and bars at least as wide as the marks (D.C. ...) that end them.
+ */
+export function loosen(pms, gap = 0) {
+  for (const pm of pms) {
+    pm.gap = gap;
+    if (pm.tagW) pm.tagW += gap;
+    if (pm.measure.marks?.length) pm.minW = textWidth(pm.measure.marks.join('  '), { size: 18, weight: 700, font: LATIN_FONT }) + 12;
+  }
 }
 
 const toLine = (VF, pms) => pms.map((pm, k) => ({ pm, head: headWidth(VF, pm, k === 0) }));
@@ -279,7 +295,7 @@ export function justify(line, width, isLast) {
 }
 
 // Vertical room above and below the staff for one line.
-function measureHeights(line, spans, curved, verses) {
+function measureHeights(line, spans, curved, verses, gap) {
   let top = 0, bottom = 40;
   for (const { pm } of line) {
     for (const it of pm.notes) {
@@ -292,12 +308,12 @@ function measureHeights(line, spans, curved, verses) {
     if (pm.tuplets.length) top = Math.min(top, -22, ...pm.tuplets.flat().map(it => (it.up ? headY(it.dia) - 56 : headY(it.dia) - 24)));
   }
   const has = f => line.some(({ pm }) => f(pm));
-  const chordY = Math.min(-19, top - 7);
+  const chordY = Math.min(-19, top - 7) - gap;
   let above = has(pm => pm.columns.some(c => c.chord)) ? chordY - 17 : top - 4;
   above = Math.min(above, -20);
   const markRow = has(pm => pm.measure.marks?.length || spans.some(s => s.from <= pm.i && s.to >= pm.i));
-  const markY = above - 4;
-  if (markRow) above -= 24;
+  const markY = above - 4 - gap;
+  if (markRow) above -= 24 + gap;
   // Section tags share the chord row; without chords they only need their own height.
   if (has(pm => pm.tag)) above = Math.min(above, chordY - 17);
   const lyricY = bottom + 20;
@@ -308,20 +324,27 @@ function measureHeights(line, spans, curved, verses) {
 /**
  * Lay a score out in lines of `width` units. Each system has {measures, width, height, draw(ctx, x, y, opts)}.
  * draw() returns {measureBoxes, noteBoxes} in the coordinates of ctx.
+ * `fit` ({gap, keep, floor, lines(measures, lineOf)}) is for reading on screen: it chooses the lines, and a
+ * line that cannot be set within `width` without crowding (stretch `keep`) is shrunk alone, down to `floor`
+ * times the size, and past that comes out wider.
  */
-export function engrave(score, { width, measuresPerLine } = {}) {
+export function engrave(score, { width, measuresPerLine, fit } = {}) {
   const VF = globalThis.Vex.Flow;
   const pms = prepare(score);
-  const lines = breakLines(pms, width, measuresPerLine, list => toLine(VF, list)).map(list => toLine(VF, list));
+  if (fit) loosen(pms, fit.gap);
+  const lineOf = list => toLine(VF, list);
+  const lines = (fit ? fit.lines(pms, lineOf) : breakLines(pms, width, measuresPerLine, lineOf)).map(lineOf);
   const spans = endingSpans(score.measures);
   const curves = findCurves(pms);
   // Curves go opposite the stem of their first note: these ends arch upwards.
   const curved = new Set(curves.filter(c => !c.a.up).flatMap(c => [`${c.a.m},${c.a.n}`, `${c.b.m},${c.b.n}`]));
   return lines.map((line, index) => {
-    const placed = justify(line, width, index === lines.length - 1);
-    const shrink = Math.min(1, width / placed.width);
+    const room = fit ? Math.max(width, place(line, fit.keep).width) : width;
+    const placed = justify(line, room, index === lines.length - 1);
+    // on screen, a line that is too long is shrunk by itself, but no further than `fit.floor`
+    const shrink = Math.max(fit?.floor ?? 0, Math.min(1, width / placed.width));
     const verses = Math.max(0, ...line.flatMap(({ pm }) => pm.notes.map(it => (it.note.lyrics || []).reduce((n, t, v) => t ? v + 1 : n, 0))));
-    const h = measureHeights(line, spans, curved, verses);
+    const h = measureHeights(line, spans, curved, verses, fit?.gap ?? 0);
     return {
       measures: line.map(({ pm }) => pm.i),
       width: placed.width * shrink,
@@ -406,7 +429,7 @@ function drawLine(VF, ctx, { line, placed, h, spans, curves, x, y, k, opts }) {
     for (const tuplet of tuplets) tuplet.setContext(ctx).draw();
 
     // Marks (Fine, D.C. ...) end at the right barline.
-    if (pm.measure.marks?.length) addText(group, x1 - 3, staffY + h.markY - 3, pm.measure.marks.join('  '), { size: 18, weight: 700, font: LATIN_FONT }, { 'text-anchor': 'end', 'font-style': 'italic' });
+    if (pm.measure.marks?.length) addText(group, x1 - 3 - (pm.gap || 0), staffY + h.markY - 3, pm.measure.marks.join('  '), { size: 18, weight: 700, font: LATIN_FONT }, { 'text-anchor': 'end', 'font-style': 'italic' });
   });
 
   drawEndings(group, line, placed, spans, staffY + h.markY);

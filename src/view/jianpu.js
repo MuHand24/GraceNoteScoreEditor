@@ -7,7 +7,7 @@ import { tonicMidi, staffShift } from '../core/convert.js';
 import { colorOf } from '../core/sections.js';
 import { endingSpans } from './playback.js';
 import { el, addText, swipe, textWidth, beatUnit, tupletGroups, measureInfo, place, breakLines, justify, findCurves,
-  drawEndings, TEXT_FONT, LATIN_FONT, CHORD_STYLE, TAG_STYLE } from './engrave.js';
+  drawEndings, loosen, TEXT_FONT, LATIN_FONT, CHORD_STYLE, TAG_STYLE } from './engrave.js';
 
 const EPS = 1e-6;
 const DIGIT = { size: 31, weight: 400, font: LATIN_FONT };
@@ -103,7 +103,8 @@ function syllable(text) {
 }
 
 // Everything about a measure that does not depend on where it lands on the page.
-function prepare(score) {
+// With `firstKey` the first bar says what `1` is, like a later change of key.
+function prepare(score, firstKey) {
   const written = jianpuNotes(score);
   return score.measures.map((measure, i) => {
     const info = measureInfo(score, i);
@@ -166,10 +167,11 @@ function prepare(score) {
       c.lyrics = Array.from(c.words, s => s?.w ?? 0);
     });
 
-    const keyW = info.keyChange ? textWidth(`1=${info.key}`, KEY) + 10 : 0;
+    const keyMark = info.keyChange || (firstKey && i === 0) ? `1=${info.key}` : null;
+    const keyW = keyMark ? textWidth(keyMark, KEY) + 10 : 0;
     // place() keeps chords clear of `tagW`, which here covers the key mark as well
     const lead = measure.start === 'repeat' ? 14 : 2; // where the tag starts
-    return { ...info, notes, tuplets, columns, lead, swipeW: info.tagW, tagW: info.tagW || keyW ? lead + info.tagW + keyW : 0 };
+    return { ...info, keyMark, notes, tuplets, columns, lead, swipeW: info.tagW, tagW: info.tagW || keyW ? lead + info.tagW + keyW : 0 };
   });
 }
 
@@ -214,7 +216,7 @@ function arcsOf(line, curves, order) {
   return { arcs, triplets, tops };
 }
 
-function measureHeights(line, spans, extra, verses) {
+function measureHeights(line, spans, extra, verses, gap) {
   let top = -H - 4, bottom = 8;
   for (const { pm } of line) {
     for (const it of pm.notes) {
@@ -229,7 +231,7 @@ function measureHeights(line, spans, extra, verses) {
   const chordY = top - 6;
   let above = row ? chordY - 17 : top - 2;
   const markRow = has(pm => pm.measure.marks?.length || spans.some(s => s.from <= pm.i && s.to >= pm.i));
-  const markY = above - (row ? 2 : 4);
+  const markY = above - (row ? 2 : 4) - gap;
   if (markRow) above = markY - 21;
   const lyricY = bottom + 23;
   const below = verses ? lyricY + (verses - 1) * VERSE + 8 : bottom + 4;
@@ -239,19 +241,23 @@ function measureHeights(line, spans, extra, verses) {
 /**
  * Lay a score out in 簡譜 in lines of `width` units: the same systems as engrave(), each
  * {measures, width, height, draw(ctx, x, y)} with draw() returning {measureBoxes, noteBoxes}.
+ * `fit` works as in engrave().
  */
-export function engraveJianpu(score, { width, measuresPerLine } = {}) {
-  const pms = prepare(score);
-  const lines = breakLines(pms, width, measuresPerLine, toLine, .45).map(toLine);
+export function engraveJianpu(score, { width, measuresPerLine, fit } = {}) {
+  const pms = prepare(score, !!fit);
+  if (fit) loosen(pms, fit.gap);
+  const lines = (fit ? fit.lines(pms, toLine) : breakLines(pms, width, measuresPerLine, toLine, .45)).map(toLine);
   const spans = endingSpans(score.measures);
   const curves = findCurves(pms);
   const order = new Map(pms.flatMap(pm => pm.notes).map((it, k) => [it.note, k]));
   return lines.map((line, index) => {
-    const placed = justify(line, width, index === lines.length - 1);
-    const shrink = Math.min(1, width / placed.width);
+    const room = fit ? Math.max(width, place(line, fit.keep).width) : width;
+    const placed = justify(line, room, index === lines.length - 1);
+    // on screen, a line that is too long is shrunk by itself, but no further than `fit.floor`
+    const shrink = Math.max(fit?.floor ?? 0, Math.min(1, width / placed.width));
     const verses = Math.max(0, ...line.flatMap(({ pm }) => pm.notes.map(it => (it.note.lyrics || []).reduce((n, t, v) => t ? v + 1 : n, 0))));
     const extra = arcsOf(line, curves, order);
-    const h = measureHeights(line, spans, extra, verses);
+    const h = measureHeights(line, spans, extra, verses, fit?.gap ?? 0);
     return {
       measures: line.map(({ pm }) => pm.i),
       width: placed.width * shrink,
@@ -349,7 +355,7 @@ function drawLine(ctx, { line, placed, h, spans, extra, x, y, k }) {
       addText(group, mx + 6, ty, pm.tag, TAG_STYLE);
       mx += pm.swipeW + 4;
     }
-    if (pm.keyChange) addText(group, mx, ty, `1=${pm.key}`, KEY);
+    if (pm.keyMark) addText(group, mx, ty, pm.keyMark, KEY);
 
     if (pm.timeChange) {
       const [num, den] = String(pm.time).split('/');
@@ -375,7 +381,7 @@ function drawLine(ctx, { line, placed, h, spans, extra, x, y, k }) {
 
     barline(group, x1, base, pm.measure.end ?? 'single', line[j + 1]?.pm.measure.start === 'repeat');
     if (!j && pm.measure.start === 'repeat') barline(group, x0 + (pm.timeChange ? 27 : 2), base, null, true);
-    if (pm.measure.marks?.length) addText(group, x1 - 3, base + h.markY - 3, pm.measure.marks.join('  '), { size: 18, weight: 700, font: LATIN_FONT }, { 'text-anchor': 'end', 'font-style': 'italic' });
+    if (pm.measure.marks?.length) addText(group, x1 - 3 - (pm.gap || 0), base + h.markY - 3, pm.measure.marks.join('  '), { size: 18, weight: 700, font: LATIN_FONT }, { 'text-anchor': 'end', 'font-style': 'italic' });
   });
 
   for (const { g, y: ty } of extra.triplets) {
