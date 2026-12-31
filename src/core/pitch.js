@@ -48,20 +48,41 @@ export function transposePitch(p, fromKey, toKey, octaveShift = 0) {
   return { step: q.step, alter: q.alter, oct: q.oct + octaveShift };
 }
 
+function respell(step, alter, dir) {
+  const next = STEPS[(STEPS.indexOf(step) + dir + 7) % 7];
+  const gap = ((SEMI[next] - SEMI[step]) * dir + 12) % 12;
+  return { step: next, alter: alter - dir * gap };
+}
+
 // A chord root or bass: a capital A-G at the start, or after a bracket, slash, space or dash.
 const ROOT = /(^|[(\[/\s-])([A-G])([#♯b♭]?)/g;
+const MINOR = /^(?:m(?!aj)|-(?![A-G]))/;
 
 /** Transpose a chord symbol: root and slash bass move, everything else is kept. */
 export function transposeChord(text, fromKey, toKey) {
   const by = interval(fromKey, toKey), pretty = /[♯♭]/.test(text);
-  return text.replace(ROOT, (_, before, step, acc) => {
+  let rootShift = 0, rootEnd = -1;
+  return text.replace(ROOT, (match, before, step, acc, offset) => {
     let { step: s, alter } = move(step, ALTERS[acc] ?? 0, 4, by);
     // double sharps and flats are never written in chord symbols
-    if (Math.abs(alter) > 1) {
-      const up = alter > 0;
-      const n = STEPS.indexOf(s) + (up ? 1 : -1), next = STEPS[(n + 7) % 7];
-      const gap = ((SEMI[next] - SEMI[s]) * (up ? 1 : -1) + 12) % 12;
-      s = next; alter += up ? -gap : gap;
+    while (Math.abs(alter) > 1) ({ step: s, alter } = respell(s, alter, alter > 0 ? 1 : -1));
+    if (before === '/') {
+      if (rootShift && !/\s/.test(text.slice(rootEnd, offset)) && alter === rootShift) {
+        ({ step: s, alter } = respell(s, alter, rootShift));
+      }
+      rootShift = 0;
+    } else {
+      const rest = text.slice(offset + match.length);
+      if ((s === 'F' && alter === -1) || (s === 'C' && alter === -1 && MINOR.test(rest))) {
+        ({ step: s, alter } = respell(s, alter, -1));
+        rootShift = -1;
+      } else if ((s === 'E' && alter === 1) || (s === 'B' && alter === 1)) {
+        ({ step: s, alter } = respell(s, alter, 1));
+        rootShift = 1;
+      } else {
+        rootShift = 0;
+      }
+      rootEnd = offset + match.length;
     }
     const sign = alter > 0 ? (pretty ? '♯' : '#') : alter < 0 ? (pretty ? '♭' : 'b') : '';
     return before + s + sign.repeat(Math.abs(alter));
