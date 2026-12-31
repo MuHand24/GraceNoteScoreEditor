@@ -17,11 +17,13 @@
 
 .rhead > .container {
   display: grid;
-  grid-template-columns: auto minmax(0, auto) auto minmax(min-content, auto) minmax(0, 1fr) auto;
-  grid-template-areas: "back title key meta order acts";
+  grid-template-columns: auto minmax(0, auto) auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    "back title key .  acts"
+    "back meta  key .  acts"
+    ".    order order order order";
   align-items: center;
-  gap: var(--space-2xs) var(--space-md);
-  min-height: 72px;
+  gap: 0 var(--space-md);
   padding-block: var(--space-xs);
 }
 
@@ -31,6 +33,7 @@
 
 .rhead h1 {
   grid-area: title;
+  align-self: end;
   display: -webkit-box;
   overflow: hidden;
   font-size: var(--text-xl);
@@ -51,6 +54,7 @@
 
 .rmeta {
   grid-area: meta;
+  align-self: start;
   display: flex;
   flex-wrap: wrap;
   column-gap: var(--space-sm);
@@ -59,17 +63,74 @@
   white-space: nowrap;
 }
 
-/* a very long 歌序 scrolls in its own two lines: the header stays low */
+/* a very long 歌序 scrolls in its own two rows: the header stays low */
 .rorder {
   grid-area: order;
   min-width: 0;
-  max-height: 3.6rem;
+  max-height: 88px;
   overflow-y: auto;
+}
+
+.rorder .order-line {
+  gap: 0;
+}
+
+/* a letter of the 歌序: the highlighter stays its own size in a target of 44px */
+.jump {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 36px;
+  min-height: 44px;
+  padding: 0 var(--space-3xs);
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  touch-action: manipulation;
+}
+
+.jump:hover:not(:disabled) {
+  background: var(--color-paper-3);
+}
+
+.jump:focus-visible {
+  outline-offset: -2px; /* the row may scroll, which would cut an outer ring */
+}
+
+/* the section gone to */
+.jump[aria-current] {
+  box-shadow: inset 0 -4px 0 var(--color-accent);
+}
+
+/* no section of that name in the music: the letter without its colour */
+.jump:disabled .swipe {
+  background: transparent;
+  color: var(--color-muted);
+  font-weight: 500;
+}
+
+.rcapo {
+  font-size: var(--text-md);
+  font-weight: 700;
+}
+
+.rcapo-pick {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2xs);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.rhead .rcapo-pick select {
+  width: 12.5rem;
+  padding-inline: var(--space-2xs);
 }
 
 .rhead .acts {
   grid-area: acts;
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   align-items: center;
   gap: var(--space-xs);
@@ -116,50 +177,50 @@
   white-space: nowrap;
 }
 
-/* two rows: 歌序 on its own */
 @media (max-width: 75rem) {
-  .rhead > .container {
-    grid-template-columns: auto minmax(0, auto) auto minmax(min-content, 1fr) auto;
-    grid-template-areas:
-      "back title key meta acts"
-      ".    order order order order";
-    min-height: 0;
+  .rcapo {
+    display: block;
+    font-size: var(--text-sm);
+    line-height: 1.35;
+  }
+
+  .rcapo .comma {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+
+  .rhead .rcapo-pick select {
+    width: 8rem;
   }
 }
 
 /*
- * Phones: three rows that wrap. With a large font size in the browser the header's own text stops growing at
- * about 128% so that the music keeps its room, and what still does not fit goes to another row.
+ * Phones: the title with the facts under it beside the key, then the controls, then 歌序. With a large font size
+ * in the browser the header's own text stops growing at about 128% so that the music keeps its room, and the
+ * controls that do not fit go to another row.
  */
 @media (max-width: 44rem) {
   .rhead > .container {
-    display: flex;
-    flex-wrap: wrap;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      "back  title key"
+      "back  meta  key"
+      "acts  acts  acts"
+      "order order order";
     gap: 0 var(--space-xs);
-    padding-block: var(--space-2xs);
-  }
-
-  /* ends the first row: back, title, key */
-  .rhead > .container::after {
-    content: "";
-    order: 1;
-    flex-basis: 100%;
+    padding-block: var(--space-2xs) 0; /* the letters' targets bring their own air */
   }
 
   .rhead h1 {
-    flex: 1 1 0;
-    min-width: 0;
     font-size: min(var(--text-lg), 22px);
   }
 
   .rkey {
     font-size: min(var(--text-key), 48px);
+    text-align: right;
   }
 
   .rmeta {
-    order: 2;
-    flex: 1 1 auto;
-    flex-direction: column;
     font-size: min(var(--text-sm), 18px);
     line-height: 1.35;
   }
@@ -169,20 +230,22 @@
   }
 
   .rhead .acts {
-    order: 2;
-    flex-wrap: wrap;
-    margin-left: auto;
-  }
-
-  .rorder {
-    order: 3;
-    flex-basis: 100%;
-  }
-
-  .rmeta,
-  .rhead .acts,
-  .rorder {
     margin-top: var(--space-2xs);
+  }
+
+  .rcapo {
+    font-size: min(var(--text-sm), 17px);
+  }
+
+  .rcapo-pick {
+    flex: 1 1 6.5rem;
+    min-width: 0;
+    font-size: min(var(--text-sm), 18px);
+  }
+
+  .rhead .rcapo-pick select {
+    flex: 1;
+    width: 0;
   }
 
   /* 44px in all: the frame is drawn inside, not around */
@@ -194,12 +257,12 @@
 
   .rhead .seg button {
     min-height: 44px;
-    padding-inline: var(--space-sm);
+    padding-inline: var(--space-xs);
     font-size: min(var(--text-sm), 18px);
   }
 
   .rhead .acts .btn {
-    padding-inline: var(--space-sm);
+    padding-inline: var(--space-xs);
     font-size: min(var(--text-md), 20px);
   }
 
@@ -241,6 +304,20 @@
   }
 }
 
+/* the narrowest phones: the controls close up, so that the capo can still be read */
+@media (max-width: 22.5rem) {
+  .rhead .acts,
+  .rcapo-pick {
+    gap: var(--space-3xs);
+  }
+
+  .rhead .seg button,
+  .rhead .acts .btn,
+  .rhead .rcapo-pick select {
+    padding-inline: var(--space-3xs);
+  }
+}
+
 /* a phone turned sideways: the top bar scrolls away and the header is slim */
 @media (max-height: 500px) {
   body.reading {
@@ -252,13 +329,12 @@
   }
 
   .rhead > .container {
-    min-height: 0;
     padding-block: var(--space-2xs);
     row-gap: 0;
   }
 
   .rorder {
-    max-height: 1.8rem;
+    max-height: 44px;
   }
 
   .read-body {
@@ -267,19 +343,25 @@
 }
 
 @media (max-height: 500px) and (max-width: 44rem) {
-  /* back, title, key and the switch on one row, facts and 歌序 on the next */
+  /* back, title, key and the controls on one row, 歌序 across the next */
+  .rhead > .container {
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    grid-template-areas:
+      "back  title key   acts"
+      "back  meta  key   acts"
+      "order order order order";
+  }
+
   .rhead .acts {
-    order: 0;
     margin-top: 0;
   }
 
-  .rmeta {
+  .rhead .rcapo-pick {
     flex: none;
-    flex-direction: row;
   }
 
-  .rorder {
-    order: 2;
-    flex: 1 1 0;
+  .rhead .rcapo-pick select {
+    flex: none;
+    width: 5.5rem;
   }
 }

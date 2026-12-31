@@ -1,4 +1,6 @@
 // Pure helpers of 看譜 (no DOM), tested in test/ui.
+import { KEY_CHOICES, interval } from '../core/pitch.js';
+import { transposeScore } from '../core/score.js';
 
 /** The lines of a drawn sheet, top to bottom, from the measure boxes renderReading() returns. */
 export function linesOf(measureBoxes) {
@@ -48,6 +50,12 @@ export function turnScroll(lines, { scroll, top, bottom, max }, dir) {
   return Math.max(0, y);
 }
 
+/** Where to scroll to bring the line holding measure `m` to the top, as a page turn does. Same arguments as turnScroll. */
+export function sectionTop(lines, { top, max }, m) {
+  const i = lines.findLastIndex(l => l.m <= m);
+  return i > 0 ? Math.max(0, Math.min(lines[i].top - top - GAP, max)) : 0;
+}
+
 /**
  * Where a song stands in a week: {item, at, count, previous, next}, counting only the songs still in the
  * library. null when the week does not list it (or there is no week).
@@ -70,3 +78,46 @@ export const isGone = (error, listed) => !listed && error.code === 'bad';
 
 /** A score with nothing to read in it. */
 export const isBlank = score => !score.measures.some(m => m.chords?.some(c => c.text) || m.notes.some(n => n.p || n.slash));
+
+/* ---------- capo ---------- */
+
+const EASY = new Set(['C', 'G', 'D', 'A', 'E']); // shapes with open chords
+const CAPOS = [1, 2, 3, 4, 5, 6, 7];
+const KEPT = 200; // songs a device remembers a capo for
+
+/** The key whose chord shapes sound in `key` with the capo on fret `capo`: that many semitones lower. */
+export const shapeKey = (key, capo) => KEY_CHOICES[(interval('C', key).semis - capo + 24) % 12];
+
+/** [value, label] for the Capo select of a song sounding in `key`. */
+export const capoOptions = key => [['0', '不用'], ...CAPOS.map(n => {
+  const shape = shapeKey(key, n);
+  return [String(n), `Capo ${n}，彈 ${shape}${EASY.has(shape) ? '（好按）' : ''}`];
+})];
+
+/**
+ * The score with the chord symbols of the shapes to play; notes, keys and everything else stay as they
+ * sound. Every section moves by the same interval, key changes included.
+ */
+export function capoScore(score, capo) {
+  if (!capo) return score;
+  const down = transposeScore(score, shapeKey(score.key, capo));
+  return { ...score, measures: score.measures.map((m, i) => ({ ...m, chords: down.measures[i].chords })) };
+}
+
+// what is kept on the device: [[song id, sounding key, capo]], the latest choice last
+function capoList(raw) {
+  try {
+    const list = JSON.parse(raw);
+    return Array.isArray(list) ? list.filter(e => Array.isArray(e) && typeof e[0] === 'string' && typeof e[1] === 'string' && CAPOS.includes(e[2])) : [];
+  } catch { return []; }
+}
+
+/** The capo kept in `raw` for this song in this sounding key; 0 for none, or when `raw` is damaged. */
+export const capoRead = (raw, id, key) => capoList(raw).find(e => e[0] === id && e[1] === key)?.[2] ?? 0;
+
+/** `raw` with that choice made (0 removes it); only the latest ones are kept. */
+export function capoWrite(raw, id, key, capo) {
+  const list = capoList(raw).filter(e => e[0] !== id || e[1] !== key);
+  if (capo) list.push([id, key, capo]);
+  return JSON.stringify(list.slice(-KEPT));
+}
