@@ -435,13 +435,13 @@ td.c-key {
   }
 
   .set-main .order-button {
-    padding-bottom: 8px;
+    padding-bottom: var(--space-xs);
   }
 
   .set-compact {
     display: block;
     /* over the padding under the 歌序 button, which stays the one to take the tap */
-    margin-top: -8px;
+    margin-top: calc(var(--space-xs) * -1);
     pointer-events: none;
   }
 
@@ -555,7 +555,7 @@ td.c-key {
   .brief {
     display: block;
     /* over the padding under the title, which stays the one to take the tap */
-    margin-top: -8px;
+    margin-top: calc(var(--space-xs) * -1);
     padding-bottom: var(--space-2xs);
     pointer-events: none;
   }
