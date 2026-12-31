@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { readingLayout, SCALES } from '../../src/view/reading.js';
-import { engraveJianpu } from '../../src/view/jianpu.js';
+import { place } from '../../src/view/engrave.js';
 import { newMeasure } from '../../src/core/score.js';
 import { song, compound, tags, stress, notes } from './fixtures.js';
 import { crowded, huge, oneBar, empty } from './reading-fixtures.js';
@@ -31,10 +31,11 @@ test('signs keep their readable sizes', () => {
     assert.ok(narrow.size * text >= 16 && narrow.min * text >= 14 && wide.min * text >= 20 && floor * text >= 11);
   }
   assert.ok(SCALES.staff.wide.min * 40 >= 36 && SCALES.jianpu.wide.min * 31 >= 26 && SCALES.jianpu.narrow.min * 31 >= 20);
+  assert.equal(SCALES.jianpu.narrow.max, 1.05); // digits 33 px, lyrics 24, chords 22
   each((layout, { notation, width }) => {
     const { narrow, wide } = sizes(notation);
     if (width >= 600) assert.ok(layout.scale >= wide.min);
-    else assert.ok(layout.scale >= narrow.min && layout.scale <= narrow.size);
+    else assert.ok(layout.scale >= narrow.min && layout.scale <= (narrow.max ?? narrow.size));
   });
 });
 
@@ -44,6 +45,32 @@ test('a phone reads at 16 px unless a tall song gets much shorter smaller', () =
     if (layout.scale < size) assert.ok(layout.height * layout.scale > 500, name);
   }
   assert.equal(readingLayout(oneBar, { width: 343 }).scale, SCALES.staff.narrow.size);
+});
+
+test('簡譜 grows on a phone while the lines stay the same', () => {
+  const bar = () => newMeasure({ notes: notes('q:C5 q:D5 q:E5 q:F5', 1) });
+  const short = { key: 'C', time: '4/4', measures: [bar(), bar(), bar(), bar()] };
+  const jianpu = readingLayout(short, { width: 375, notation: 'jianpu' });
+  assert.ok(jianpu.scale >= 1 && jianpu.scale <= 1.05, String(jianpu.scale));
+  assert.deepEqual(lines(jianpu), [[0, 1], [2, 3]]);
+  assert.equal(readingLayout(short, { width: 375 }).scale, SCALES.staff.narrow.size);
+  // never at the price of a line: the same cuts as at 16 px
+  for (const [name, score] of Object.entries(all)) for (const width of [320, 375]) {
+    const grown = readingLayout(score, { width, notation: 'jianpu' });
+    if (grown.scale <= SCALES.jianpu.narrow.size) continue;
+    const { size } = SCALES.jianpu.narrow;
+    SCALES.jianpu.narrow.max = size;
+    try {
+      assert.deepEqual(lines(grown), lines(readingLayout(score, { width, notation: 'jianpu' })), name);
+    } finally { SCALES.jianpu.narrow.max = 1.05; }
+  }
+});
+
+test('a chord starts after the 1=X of an untagged key change', () => {
+  // what 簡譜 gives place() for such a bar: room for the mark in tagW, and no section tag
+  const column = { chord: 'D', chordW: 20, nat: 30, left: 0, right: 19, lyrics: [] };
+  const line = [{ pm: { measure: {}, tag: null, tagW: 60, columns: [column] }, head: 7 }];
+  assert.ok(place(line, 1).xs[0][0] >= 69);
 });
 
 test('every bar is kept once, in order, at most 2 a line on a phone and 4 on wide screens, plus a pickup', () => {

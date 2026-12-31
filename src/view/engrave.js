@@ -189,8 +189,8 @@ export function place(line, f) {
   let lastChord = null;
   line.forEach(({ pm, head }, j) => {
     const cols = pm.columns, pos = [];
-    // The section tag sits on the chord row, so a chord may not start before the tag ends.
-    if (pm.tag) lastChord = Math.max(lastChord ?? 0, x + pm.tagW);
+    // A section tag (or 簡譜's `1=X`) sits on the chord row, so a chord may not start before it ends.
+    if (pm.tagW) lastChord = Math.max(lastChord ?? 0, x + pm.tagW);
     let prevX = null, prev = null;
     for (const c of cols) {
       let cx;

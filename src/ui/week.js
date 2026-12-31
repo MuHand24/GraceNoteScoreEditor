@@ -6,6 +6,8 @@ import { weekItem, downloadSong, renameSong, deleteSong } from './songs.js';
 import { KEY_CHOICES } from '../core/pitch.js';
 
 let chosen = null;
+// the week songs are being fetched for, and the page now open: both outlive a change of screen
+let adding = null, page = null;
 
 export async function show(el, ctx, { query }) {
   // nothing from a background refresh is taken up while a change of ours is on its way
@@ -113,7 +115,22 @@ export async function show(el, ctx, { query }) {
     });
   }
 
+  /** Redraw around the button that adds, which keeps the focus while it says it is busy. */
+  function showAdding() {
+    const had = document.activeElement?.classList.contains('add-songs') || document.activeElement === document.body;
+    keepPlace(el, draw);
+    if (had) el.querySelector('.add-songs')?.focus({ preventScroll: true });
+  }
+
+  /** Put fetched songs in a week, leaving out those that are there by now. */
+  function addItems(date, items) {
+    const w = weeks.find(x => x.date === date);
+    const more = items.filter(x => !w?.items.some(y => y.songId === x.songId));
+    if (more.length) change(date, old => [...old, ...more]);
+  }
+
   async function addSongs() {
+    if (adding) return;
     const date = chosen;
     const have = new Set(week().items.map(i => i.songId));
     const picked = new Set();
@@ -133,10 +150,15 @@ export async function show(el, ctx, { query }) {
         actions(button('取消', () => close()), button('加入', () => close([...picked]), { class: 'main' })));
     });
     if (!ids?.length) return;
+    adding = date;
+    page.showAdding();
     try {
       const items = await Promise.all(ids.map(id => weekItem(ctx, id)));
-      if (weeks.some(w => w.date === date)) change(date, old => [...old, ...items]);
-    } catch (e) { ctx.fail(e, '加歌失敗'); }
+      page.addItems(date, items);
+    } catch (e) { ctx.fail(e, '加歌失敗'); } finally {
+      adding = null;
+      page.showAdding();
+    }
   }
 
   async function editOrder(i) {
@@ -222,7 +244,9 @@ export async function show(el, ctx, { query }) {
       h('div', { class: 'head' }, h('h1', null, w ? `${dateLabel(w.date)}主日` : '歌單'),
         w && h('div', { class: 'acts' },
           w.items.length ? h('a', { class: 'btn', href: `#/export?week=${w.date}` }, '整週匯出 PDF') : null,
-          primary('從總庫加歌', 'plus', addSongs))),
+          adding === w.date
+            ? primary('加入中…', null, addSongs, { class: 'add-songs', 'aria-busy': true, 'aria-disabled': true })
+            : primary('從總庫加歌', 'plus', addSongs, { class: 'add-songs' }))),
       h('nav', { class: 'week-tabs', 'aria-label': '週次' },
         sorted().map(x => h('button', { type: 'button', 'aria-pressed': x.date === chosen, onclick: () => { chosen = x.date; draw(); el.querySelector('.week-tabs [aria-pressed="true"]')?.focus(); } },
           dateLabel(x.date), x.date === thisSunday ? ' 本週' : '')),
@@ -244,6 +268,7 @@ export async function show(el, ctx, { query }) {
 
   pickDefault();
   draw();
+  page = { showAdding, addItems };
   ready = true;
   return { destroy: stop };
 }

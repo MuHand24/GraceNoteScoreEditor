@@ -2,19 +2,23 @@
 import { h, icon, replace } from './dom.js';
 import { button, segmented, orderLine, toast, whenCalm, errorText } from './widgets.js';
 import { orderOf, inWeek } from './logic.js';
-import { linesOf, turnScroll, weekPlace, isBlank } from './reading.js';
+import { linesOf, turnScroll, weekPlace, isBlank, isGone } from './reading.js';
 import { renderReading } from '../view/reading.js';
 
 const NOTATIONS = [['staff', '五線譜'], ['jianpu', '簡譜']];
 const NOTATION = 'gn-read-notation'; // this device, for every song
 const TURNED = 'gn-read-turned';     // set once a page has been turned: the hint is not needed again
 const HINT = '點譜的下方往下翻、上方往回；方向鍵和翻頁踏板也可以。';
+const PHONE_HINT = '點下方往下翻，點上方往回。';
 const FORWARD = new Set(['PageDown', 'ArrowDown', 'ArrowRight', ' ']);
 const BACK = new Set(['PageUp', 'ArrowUp', 'ArrowLeft']);
 
 const kept = {}; // private mode: what was chosen lasts until the page is closed
 const recall = name => { try { return localStorage.getItem(name) ?? kept[name] ?? null; } catch { return kept[name] ?? null; } };
 const keep = (name, value) => { kept[name] = value; try { localStorage.setItem(name, value); } catch { /* private mode */ } };
+
+// where the music was when 編輯 was opened from here: {song, m, id, offset}, taken up by the next visit to it
+let left = null;
 
 /** Keeps the screen on while the page is open, where the browser can. Returns the release. */
 function stayAwake() {
@@ -39,7 +43,11 @@ function stayAwake() {
 
 export function show(el, ctx, { id, query }) {
   const date = query.get('week');
-  const url = songId => `#/read/${encodeURIComponent(songId)}?week=${date}`;
+  const asked = Number(query.get('at')) || undefined; // which entry, for a song the week lists twice
+  const url = to => `#/read/${encodeURIComponent(to.id)}?week=${date}${to.place ? `&at=${to.place}` : ''}`;
+  const visit = JSON.stringify([id, date, asked]);
+  let resume = left?.song === visit ? left : null;
+  left = null; // any other song forgets it
   let gone = false, song = null, shownAs = '', drawnWidth = 0, lines = [], host = null, keyText = null;
   let held = null; // the bar last kept at the top, and where that left the page
   let notation = recall(NOTATION) === 'jianpu' ? 'jianpu' : 'staff';
@@ -62,13 +70,13 @@ export function show(el, ctx, { id, query }) {
     ]);
     const meta = songs.find(s => s.id === id);
     if (got.error) {
-      if (meta || got.error.code === 'auth' || got.error.code === 'forbidden') throw got.error;
+      if (!isGone(got.error, meta)) throw got.error;
       return { missing: true };
     }
     const master = got.value.score;
-    const place = weekPlace(weeks.find(w => w.date === date), songs, id);
+    const place = weekPlace(weeks.find(w => w.date === date), songs, id, asked);
     const score = inWeek(master, place?.item);
-    const neighbour = item => item && { id: item.songId, title: songs.find(s => s.id === item.songId)?.title || '未命名' };
+    const neighbour = to => to && { id: to.songId, place: to.place, title: songs.find(s => s.id === to.songId)?.title || '未命名' };
     return {
       score,
       title: score.title || '未命名',
@@ -113,7 +121,8 @@ export function show(el, ctx, { id, query }) {
     const turner = (label, to) => button(label, () => open(to), { disabled: !to });
     const bar = inList && h('nav', { class: 'turn phone-bar', 'aria-label': '換歌' },
       turner('上一首', place.previous),
-      h('span', { class: 'quiet num' }, `第 ${place.at + 1} 首，共 ${place.count} 首`),
+      // two halves, so that a narrow bar breaks between them
+      h('p', { class: 'rcount quiet num' }, h('span', null, `第 ${place.at + 1} 首，`), h('span', null, `共 ${place.count} 首`)),
       turner('下一首', place.next));
     const note = date && !inList ? h('p', { class: 'read-note', role: 'status' }, '這首歌不在這一週的歌單裡，顯示總庫的版本。') : null;
 
@@ -125,7 +134,7 @@ export function show(el, ctx, { id, query }) {
     }
     host = h('div', { class: 'read-host', onclick: tapped });
     replace(body, note,
-      recall(TURNED) ? null : h('p', { class: 'read-hint quiet' }, HINT),
+      recall(TURNED) ? null : h('p', { class: 'read-hint quiet' }, h('span', { class: 'phone' }, PHONE_HINT), h('span', { class: 'desk' }, HINT)),
       h('div', { class: 'read-sheet sheet-paper' }, host),
       bar);
     render();
@@ -133,7 +142,7 @@ export function show(el, ctx, { id, query }) {
     watch.observe(host);
   }
 
-  const nameKey = () => { keyText.textContent = `${notation === 'jianpu' ? '1=' : ''}${song.score.key}`; };
+  const nameKey = () => { if (keyText && !song.missing) keyText.textContent = `${notation === 'jianpu' ? '1=' : ''}${song.score.key}`; };
 
   function render() {
     drawnWidth = host.clientWidth;
@@ -159,23 +168,37 @@ export function show(el, ctx, { id, query }) {
     };
   }
 
+  // The bar at the top and how far it is from there: null at the top of the song.
+  function anchorNow() {
+    if (!host || !lines.length || scrollY <= 0) return null;
+    // unmoved since the last redraw: the same bar still, or turning a phone back and forth would creep up
+    if (held && Math.abs(held.y - scrollY) < 2) return held;
+    const v = view();
+    const line = v.lines.find(l => (l.top + l.bottom) / 2 > v.scroll + v.top) ?? v.lines.at(-1);
+    return { m: line.m, id: song.score.measures[line.m]?.id, offset: line.top - v.scroll - v.top };
+  }
+
+  function putBack(anchor) {
+    if (!anchor || !host || !lines.length) return;
+    // by the bar itself, which may have moved if bars were added or removed before it
+    const found = song.score.measures.findIndex(m => m.id === anchor.id);
+    const m = found < 0 ? anchor.m : found;
+    const v = view();
+    const line = v.lines.findLast(l => l.m <= m) ?? v.lines[0];
+    scrollTo({ top: line.top - v.top - anchor.offset, behavior: 'instant' });
+    held = { ...anchor, m, y: scrollY };
+  }
+
   // Draw again (a new width, notation or content) with the bar that was at the top still there.
   function redraw(all = false) {
     if (gone || !song) return;
-    let anchor = null;
-    if (host && lines.length && scrollY > 0) {
-      const v = view();
-      const line = v.lines.find(l => (l.top + l.bottom) / 2 > v.scroll + v.top) ?? v.lines.at(-1);
-      // unmoved since the last redraw: the same bar still, or turning a phone back and forth would creep up
-      anchor = held && Math.abs(held.y - scrollY) < 2 ? held : { m: line.m, offset: line.top - v.scroll - v.top };
-    }
+    const anchor = anchorNow();
     if (all) draw();
-    else if (host) { nameKey(); render(); }
-    if (!anchor || !host || !lines.length) return;
-    const v = view();
-    const line = v.lines.findLast(l => l.m <= anchor.m) ?? v.lines[0];
-    scrollTo({ top: line.top - v.top - anchor.offset, behavior: 'instant' });
-    held = { ...anchor, y: scrollY };
+    else {
+      nameKey(); // the header of a blank song has the key too
+      if (host) render();
+    }
+    putBack(anchor);
   }
 
   const watch = new ResizeObserver(() => { if (host && Math.abs(host.clientWidth - drawnWidth) >= 1) redraw(); });
@@ -183,7 +206,7 @@ export function show(el, ctx, { id, query }) {
   /* ---------- turning pages and songs ---------- */
 
   function open(to) {
-    if (to) location.replace(url(to.id)); // Back goes to the list, not through every song
+    if (to) location.replace(url(to)); // Back goes to the list, not through every song
   }
 
   function turn(dir) {
@@ -193,11 +216,13 @@ export function show(el, ctx, { id, query }) {
     if (y !== null) {
       keep(TURNED, '1');
       scrollTo({ top: y, behavior: 'instant' });
-    } else if (dir > 0 && song.place) {
-      if (!song.place.next) return toast('已經是最後一首');
+    } else if (song.place) {
+      // past either end of the song: its neighbour in the week
+      const to = dir > 0 ? song.place.next : song.place.previous;
+      if (!to) return toast(dir > 0 ? '已經是最後一首' : '已經是第一首');
       keep(TURNED, '1');
-      toast(`下一首：${song.place.next.title}`);
-      open(song.place.next);
+      toast(`${dir > 0 ? '下一首' : '上一首'}：${to.title}`);
+      open(to);
     }
   }
 
@@ -226,6 +251,8 @@ export function show(el, ctx, { id, query }) {
       song = first;
       shownAs = JSON.stringify(first);
       draw();
+      putBack(resume);
+      resume = null;
       // loaded ahead, so that the next song shows at once
       if (first.place?.next) ctx.store.getSong(first.place.next.id).catch(() => {});
     } catch (e) {
@@ -258,6 +285,9 @@ export function show(el, ctx, { id, query }) {
 
   return {
     destroy() {
+      // the address is already the next page's, and the music is still on screen
+      const anchor = location.hash.startsWith(`#/edit/${encodeURIComponent(id)}`) ? anchorNow() : null;
+      if (anchor) left = { ...anchor, song: visit, y: undefined };
       gone = true;
       clearTimeout(slow);
       calm.stop();

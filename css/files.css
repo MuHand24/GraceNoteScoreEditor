@@ -298,6 +298,16 @@ summary .quiet {
     padding: var(--space-lg) var(--space-md);
   }
 
+  /* 調整內容 on the title row, the count under them */
+  .p-export .head .export-jump {
+    margin-left: auto;
+  }
+
+  .p-export .head .quiet {
+    order: 1;
+    flex-basis: 100%;
+  }
+
   /* what is printed first, then what to change about it */
   .export-pick {
     order: 2;

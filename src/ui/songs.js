@@ -44,7 +44,17 @@ export async function weekItem(ctx, id) {
   return { songId: id, title: score.title, key: score.key, order: [...orderOf(score)], tempo: score.tempo ?? null };
 }
 
+// songs on their way into a week: one at a time each, and the button that asked says so
+const adding = new Set();
+export const isAdding = id => adding.has(id);
+
 export async function addToWeek(ctx, id, title) {
+  if (adding.has(id)) return;
+  adding.add(id);
+  try { await add(ctx, id, title); } finally { adding.delete(id); }
+}
+
+async function add(ctx, id, title) {
   let weeks;
   try { weeks = await ctx.store.listWeeks(); } catch (e) { return ctx.fail(e); }
   const today = isoDate(new Date());
@@ -57,10 +67,11 @@ export async function addToWeek(ctx, id, title) {
   });
   if (!date) return;
   try {
-    // saved on top of what the server holds now
+    // the slow part first: then it is added to what the week holds by then
+    const item = await weekItem(ctx, id);
     const week = (await ctx.store.listWeeks({ fresh: true })).find(w => w.date === date) ?? { date, items: [], rev: 0 };
     if (week.items.some(i => i.songId === id)) return toast('這週已經有這首歌');
-    await ctx.store.saveWeek({ ...week, items: [...week.items, await weekItem(ctx, id)] });
+    await ctx.store.saveWeek({ ...week, items: [...week.items, item] });
     toast(`已加入 ${dateLabel(date)}`);
   } catch (e) { ctx.fail(e, '加入失敗'); }
 }

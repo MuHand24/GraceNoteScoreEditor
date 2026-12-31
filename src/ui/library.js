@@ -2,11 +2,12 @@
 import { h, replace } from './dom.js';
 import { button, primary, moreButton, openMenu, attachMenu, select, empty, whenCalm, keepPlace } from './widgets.js';
 import { filterSongs, sortSongs, KIND_NAMES } from './logic.js';
-import { downloadSong, renameSong, deleteSong, addToWeek } from './songs.js';
+import { downloadSong, renameSong, deleteSong, addToWeek, isAdding } from './songs.js';
 
 const COLUMNS = [['title', '歌名', 'c-title'], ['key', '原調', 'c-key'], ['chars', '字數', 'c-chars'], ['tempo', '拍速', 'c-tempo'], ['time', '拍號', 'c-time'], ['source', '原譜', 'c-source'], ['lastUsed', '上次使用', 'c-last']];
 const NONE = { q: '', len: '', key: '', tempo: '', meter: '' };
 let filters = { ...NONE }, sort = { by: 'title', dir: 1 };
+let repaint = () => {}; // of the page now open: an add may end after a change of screen
 
 export async function show(el, ctx) {
   let ready = false;
@@ -54,7 +55,14 @@ export async function show(el, ctx) {
     table.scrollLeft = left;
   }
 
-  const addSong = async song => { await addToWeek(ctx, song.id, song.title); await reload(); };
+  const addSong = async song => {
+    if (isAdding(song.id)) return;
+    const done = addToWeek(ctx, song.id, song.title);
+    repaint();
+    await done;
+    repaint();
+    await reload();
+  };
 
   const items = song => [
     { label: '看譜', run: () => ctx.go(`#/read/${encodeURIComponent(song.id)}`) },
@@ -67,7 +75,15 @@ export async function show(el, ctx) {
     { label: '刪除', danger: true, run: async () => { if (await deleteSong(ctx, song.id, song.title)) reload(); } },
   ];
 
+  const clear = h('button', { type: 'button', class: 'link', onclick: () => {
+    filters = { ...NONE };
+    for (const [k, c] of Object.entries(controls)) c.value = filters[k];
+    draw();
+    search.focus(); // the button is gone
+  } }, '清除條件');
+
   function draw() {
+    clear.hidden = !Object.values(filters).some(Boolean);
     const rows = sortSongs(filterSongs(songs, filters), sort.by, sort.dir);
     count.textContent = `${rows.length} 首`;
     if (!songs.length) {
@@ -89,14 +105,19 @@ export async function show(el, ctx) {
         const more = (x, y, from) => openMenu(x, y, title, items(song), from);
         const used = song.lastUsed ? song.lastUsed.replaceAll('-', '/') : '尚未使用';
         const source = KIND_NAMES[song.source] ?? '';
+        // phones: one quiet line, without what is not known
+        const [, month, day] = song.lastUsed?.split('-') ?? [];
+        const brief = [song.tempo ? `拍速 ${song.tempo}` : null, month ? `上次 ${Number(month)}/${Number(day)}` : null].filter(Boolean).join('，');
         const row = h('tr', null,
           h('th', { scope: 'row', class: 'c-title' }, h('a', { href }, title),
             // the columns a narrow window has no room for
-            h('span', { class: 'facts' }, [source, song.lastUsed ? `上次使用 ${used}` : used].filter(Boolean).join('，'))),
+            h('span', { class: 'facts' }, [source, song.lastUsed ? `上次使用 ${used}` : used].filter(Boolean).join('，')),
+            h('span', { class: 'brief' }, brief)),
           cell('c-key', song.key), cell('c-chars', String(song.chars ?? '')),
-          cell(`c-tempo${song.tempo ? '' : ' unknown'}`, h('span', { class: 'phone' }, '拍速 '), song.tempo ? String(song.tempo) : '—'),
+          cell('c-tempo', song.tempo ? String(song.tempo) : '—'),
           cell('c-time', song.time), cell('c-source', source), cell('c-last', used),
-          cell('c-add', button('加入歌單', () => addSong(song), { 'aria-label': `${title} 加入歌單` })),
+          cell('c-add', button(isAdding(song.id) ? '加入中…' : '加入歌單', () => addSong(song),
+            { 'aria-label': `${title} 加入歌單`, ...isAdding(song.id) && { 'aria-busy': true, 'aria-disabled': true } })),
           cell('c-more', moreButton(`${title} 的選單`, more)));
         attachMenu(row, more);
         return row;
@@ -108,14 +129,11 @@ export async function show(el, ctx) {
     search,
     panel,
     h('div', { class: 'list-head' },
-      h('span', { class: 'quiet' }, '按右鍵、長按或點 ⋯ 看更多操作'),
-      h('button', { type: 'button', class: 'link', onclick: () => {
-        filters = { ...NONE };
-        for (const [k, c] of Object.entries(controls)) c.value = filters[k];
-        draw();
-      } }, '清除條件')),
+      h('span', { class: 'quiet desk' }, '按右鍵、長按或點 ⋯ 看更多操作'),
+      clear),
     table);
   draw();
+  repaint = () => keepPlace(table, draw);
   ready = true;
   return { destroy: stop };
 }

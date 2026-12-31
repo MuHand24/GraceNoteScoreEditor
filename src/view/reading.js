@@ -16,12 +16,14 @@ const ALONE = .4;     // and for a bar with a line to itself, before the sheet i
 
 /*
  * Screen px per engraving unit. A phone reads at `size` (lyrics and chords 16 px) and only a tall song goes
- * down, at most to `min` (14 px); wider screens take from `min` (20 px, jianpu digits 26, staff 36) to `max`.
- * `floor` (11 px) is how small a single line that is too long may get.
+ * down, at most to `min` (14 px). 簡譜, whose signs are small for their lines, then grows on a phone to as much
+ * as `max` (digits 33 px, lyrics 24, chords 22) where the lines stay the same. Wider screens take from
+ * `min` (20 px, jianpu digits 26, staff 36) to `max`. `floor` (11 px) is how small a single line that is
+ * too long may get.
  */
 export const SCALES = {
   staff: { narrow: { size: .85, min: .74 }, wide: { min: 1.06, max: 1.3 }, floor: .58 },
-  jianpu: { narrow: { size: .77, min: .67 }, wide: { min: .96, max: 1.25 }, floor: .53 },
+  jianpu: { narrow: { size: .77, min: .67, max: 1.05 }, wide: { min: .96, max: 1.25 }, floor: .53 },
 };
 const TALL = 640;     // a phone song taller than this (px) may be set smaller ...
 const SAVES = .85;    // ... if that leaves at most this much of its height
@@ -125,13 +127,19 @@ export function readingLayout(score, { width, notation = 'staff' }) {
   };
 
   if (narrow) {
-    const { size, min } = sizes.narrow;
+    const { size, min, max = size } = sizes.narrow;
     const usual = at(size);
     const tall = usual.height * size;
-    if (tall <= TALL) return usual;
-    for (let k = 1; size - k * .01 > min - .001; k++) {
-      const smaller = at(Math.round((size - k * .01) * 100) / 100);
-      if (smaller.height * smaller.scale <= tall * SAVES) return smaller;
+    if (tall > TALL) {
+      for (let k = 1; size - k * .01 > min - .001; k++) {
+        const smaller = at(Math.round((size - k * .01) * 100) / 100);
+        if (smaller.height * smaller.scale <= tall * SAVES) return smaller;
+      }
+    }
+    const cuts = layout => JSON.stringify(layout.systems.map(s => s.measures));
+    for (let k = 0; max - k * .02 > size + .001; k++) {
+      const larger = at(Math.round((max - k * .02) * 100) / 100);
+      if (!larger.wider && cuts(larger) === cuts(usual)) return larger;
     }
     return usual;
   }

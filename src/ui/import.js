@@ -18,7 +18,8 @@ const KINDS = [['auto', '自動判斷'], ['jianpu', '簡譜'], ['staff', '五線
 
 // The queue outlives the page: processing goes on while other pages are open.
 const jobs = [];
-let kind = 'auto', merge = false, skipAi = false, redraw = () => {};
+const away = () => {};
+let kind = 'auto', merge = false, skipAi = false, redraw = away; // away: 匯入 is not the open screen
 
 // Each stage has its own limit and a job holds a slot only while in that stage.
 const reading = limit(deviceReadSize());
@@ -48,7 +49,8 @@ async function start(ctx, job) {
   try {
     await work(ctx, job, signal);
     job.state = 'done';
-    toast(`${job.name} 匯入完成`);
+    // on this screen its card says so, and a toast would cover the cards
+    if (redraw === away) toast(`${job.name} 匯入完成`);
   } catch (e) {
     if (signal.aborted) return; // cancel() has said so already, and a retry may be under way
     console.error(e);
@@ -318,5 +320,5 @@ export async function show(el, ctx) {
       h('section', { class: 'import-queue' }, h('div', { class: 'queue-head' }, h('h2', null, '處理中的樂譜'), cancelAll), queue,
         ctx.store.capabilities.ai && h('p', { class: 'quiet' }, '當天的 AI 額度用完時，會跳過 AI 對照，仍然可以校對。'))));
   draw();
-  return { destroy() { stopClock(); if (redraw === draw) redraw = () => {}; } };
+  return { destroy() { stopClock(); if (redraw === draw) redraw = away; } };
 }

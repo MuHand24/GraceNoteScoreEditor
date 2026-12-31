@@ -172,11 +172,21 @@ function valuesFor(beats) {
   return exact ? [exact] : fillRests(beats).map(({ d, dots }) => ({ d, dots, tuplet: null }));
 }
 
+/** The score element and its parts; what is wrong with a file that has none goes along as the cause. */
+function partwise(text) {
+  try {
+    const root = child(parseXml(text), 'score-partwise');
+    if (!root) throw new Error('not a partwise MusicXML score');
+    const parts = all(root, 'part');
+    if (!parts.length) throw new Error('the score has no part');
+    return { root, parts };
+  } catch (cause) {
+    throw new Error('這個 MusicXML 檔案不完整或已損壞，請重新匯出後再試', { cause });
+  }
+}
+
 export function fromMusicXML(text) {
-  const root = child(parseXml(text), 'score-partwise');
-  if (!root) throw new Error('not a partwise MusicXML score');
-  const parts = all(root, 'part');
-  if (!parts.length) throw new Error('the score has no part');
+  const { root, parts } = partwise(text);
   const general = new Set(); // warnings for the whole file
   if (parts.length > 1) general.add('only the first part was read');
 

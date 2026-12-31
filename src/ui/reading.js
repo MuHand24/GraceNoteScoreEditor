@@ -51,13 +51,22 @@ export function turnScroll(lines, { scroll, top, bottom, max }, dir) {
 /**
  * Where a song stands in a week: {item, at, count, previous, next}, counting only the songs still in the
  * library. null when the week does not list it (or there is no week).
+ * A week may list a song twice (old data): `place` says which, as its number in the week's own list from 1
+ * (else the first). `previous` and `next` are {songId, place}, `place` null unless the song is listed twice.
  */
-export function weekPlace(week, songs, id) {
+export function weekPlace(week, songs, id, place) {
   const known = new Set(songs.map(s => s.id));
-  const items = (week?.items ?? []).filter(i => known.has(i.songId));
-  const at = items.findIndex(i => i.songId === id);
-  return at < 0 ? null : { item: items[at], at, count: items.length, previous: items[at - 1] ?? null, next: items[at + 1] ?? null };
+  const items = (week?.items ?? []).map((item, i) => ({ item, place: i + 1 })).filter(e => known.has(e.item.songId));
+  let at = items.findIndex(e => e.place === place && e.item.songId === id);
+  if (at < 0) at = items.findIndex(e => e.item.songId === id);
+  if (at < 0) return null;
+  const twice = songId => items.filter(e => e.item.songId === songId).length > 1;
+  const to = e => e ? { songId: e.item.songId, place: twice(e.item.songId) ? e.place : null } : null;
+  return { item: items[at].item, at, count: items.length, previous: to(items[at - 1]), next: to(items[at + 1]) };
 }
+
+/** Whether a song that did not load is really gone: offline, a new song may only be missing from the cached list. */
+export const isGone = (error, listed) => !listed && error.code === 'bad';
 
 /** A score with nothing to read in it. */
 export const isBlank = score => !score.measures.some(m => m.chords?.some(c => c.text) || m.notes.some(n => n.p || n.slash));

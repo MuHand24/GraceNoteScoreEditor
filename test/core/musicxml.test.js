@@ -57,8 +57,13 @@ test('files from other programs', () => {
 });
 
 test('broken input is refused', () => {
-  assert.throws(() => fromMusicXML('<score-partwise><part>'));
-  assert.throws(() => fromMusicXML('<html></html>'));
+  // what the user reads is Chinese; what was wrong is kept for the console
+  for (const [text, why] of [
+    ['<score-partwise><part>', /invalid XML/],
+    ['<score-partwise></part>', /invalid XML/],
+    ['<html></html>', /partwise/],
+    ['<score-partwise></score-partwise>', /no part/],
+  ]) assert.throws(() => fromMusicXML(text), e => e.message === '這個 MusicXML 檔案不完整或已損壞，請重新匯出後再試' && why.test(e.cause.message));
 });
 
 test('title, names and copyright survive writing and reading', () => {

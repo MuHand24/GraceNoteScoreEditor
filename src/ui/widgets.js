@@ -244,7 +244,7 @@ export function orderEditor(order, onChange) {
     const plus = h('button', { type: 'button', class: 'add-tag', 'aria-label': '加一段', title: '加一段', 'aria-haspopup': 'menu', onclick: e => {
       const r = e.currentTarget.getBoundingClientRect();
       openMenu(r.left, r.bottom + 2, '加一段', TAGS.map(tag => ({ label: tag, swipe: tag, run: () => change([...current, tag], current.length + 1) })), e.currentTarget);
-    } }, '+');
+    } }, icon('plus', 20));
     replace(line, tags, plus);
   }
   draw();

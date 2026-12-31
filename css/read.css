@@ -112,6 +112,10 @@
   text-align: center;
 }
 
+.rcount span {
+  white-space: nowrap;
+}
+
 /* two rows: 歌序 on its own */
 @media (max-width: 75rem) {
   .rhead > .container {
@@ -123,33 +127,80 @@
   }
 }
 
+/*
+ * Phones: three rows that wrap. With a large font size in the browser the header's own text stops growing at
+ * about 128% so that the music keeps its room, and what still does not fit goes to another row.
+ */
 @media (max-width: 44rem) {
   .rhead > .container {
-    grid-template-columns: auto minmax(0, 1fr) auto auto;
-    grid-template-areas:
-      "back  title title key"
-      "meta  meta  acts  acts"
-      "order order order order";
+    display: flex;
+    flex-wrap: wrap;
     gap: 0 var(--space-xs);
     padding-block: var(--space-2xs);
   }
 
+  /* ends the first row: back, title, key */
+  .rhead > .container::after {
+    content: "";
+    order: 1;
+    flex-basis: 100%;
+  }
+
   .rhead h1 {
-    font-size: var(--text-lg);
+    flex: 1 1 0;
+    min-width: 0;
+    font-size: min(var(--text-lg), 22px);
   }
 
   .rkey {
-    font-size: var(--text-key);
+    font-size: min(var(--text-key), 48px);
   }
 
   .rmeta {
+    order: 2;
+    flex: 1 1 auto;
     flex-direction: column;
+    font-size: min(var(--text-sm), 18px);
     line-height: 1.35;
   }
 
-  .rhead .seg button,
+  .rhead .swipe {
+    font-size: min(var(--text-sm), 18px);
+  }
+
+  .rhead .acts {
+    order: 2;
+    flex-wrap: wrap;
+    margin-left: auto;
+  }
+
+  .rorder {
+    order: 3;
+    flex-basis: 100%;
+  }
+
+  .rmeta,
+  .rhead .acts,
+  .rorder {
+    margin-top: var(--space-2xs);
+  }
+
+  /* 44px in all: the frame is drawn inside, not around */
+  .rhead .seg {
+    padding: 0;
+    border: 0;
+    box-shadow: inset 0 0 0 1px var(--color-rule);
+  }
+
+  .rhead .seg button {
+    min-height: 44px;
+    padding-inline: var(--space-sm);
+    font-size: min(var(--text-sm), 18px);
+  }
+
   .rhead .acts .btn {
     padding-inline: var(--space-sm);
+    font-size: min(var(--text-md), 20px);
   }
 
   .read-body {
@@ -166,13 +217,17 @@
     gap: var(--space-xs);
   }
 
-  .turn span {
-    font-size: var(--text-sm);
-    white-space: nowrap;
+  .turn .rcount {
+    flex: 1 1 0;
+    min-width: 0;
+    font-size: min(var(--text-sm), 17px);
+    line-height: 1.35;
   }
 
   .turn .btn {
+    flex: none;
     padding-inline: var(--space-sm);
+    font-size: min(var(--text-md), 20px);
   }
 
   .read-sheet {
@@ -212,14 +267,19 @@
 }
 
 @media (max-height: 500px) and (max-width: 44rem) {
-  .rhead > .container {
-    grid-template-columns: auto minmax(0, 1fr) auto auto;
-    grid-template-areas:
-      "back title key   acts"
-      "meta meta  order order";
+  /* back, title, key and the switch on one row, facts and 歌序 on the next */
+  .rhead .acts {
+    order: 0;
+    margin-top: 0;
   }
 
   .rmeta {
+    flex: none;
     flex-direction: row;
+  }
+
+  .rorder {
+    order: 2;
+    flex: 1 1 0;
   }
 }

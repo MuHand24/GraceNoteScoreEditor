@@ -103,6 +103,17 @@ body {
 html {
   scrollbar-color: var(--color-muted) var(--color-paper);
   scroll-padding-top: 96px;
+  /* what the keyboard moves to is scrolled clear of the fixed bars at the bottom */
+  scroll-padding-bottom: calc(var(--tabs) + var(--dock) + var(--tail) + var(--space-xs));
+}
+
+/* Focus inside a bar that stays put needs no room made for it: the padding would scroll the page instead. */
+:root:has(:is(.top, .stick, .rhead, .toolbar, .side) :focus) {
+  scroll-padding-top: 0;
+}
+
+:root:has(:is(.top, .phone-bar, .review-bar) :focus) {
+  scroll-padding-bottom: 0;
 }
 
 body {
@@ -395,7 +406,8 @@ button[aria-busy="true"]:disabled {
   background: var(--color-paper-3);
 }
 
-.btn:disabled {
+.btn:disabled,
+.btn[aria-disabled="true"] {
   border-color: var(--color-rule);
   background: var(--color-paper-2);
   color: var(--color-muted);
@@ -415,7 +427,8 @@ button[aria-busy="true"]:disabled {
   background: var(--color-muted);
 }
 
-.btn.main:disabled {
+.btn.main:disabled,
+.btn.main[aria-disabled="true"] {
   border-color: var(--color-muted);
   background: var(--color-muted);
   color: var(--color-paper);
@@ -920,18 +933,20 @@ dialog p {
 }
 
 .order-line .add-tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-width: 44px;
   min-height: 44px;
+  padding: 0;
   border: 0;
   border-radius: 7px;
   background: transparent;
-  color: var(--color-muted);
-  font-size: var(--text-xl);
+  color: var(--color-ink);
 }
 
 .order-line .add-tag:hover {
   background: var(--color-paper-3);
-  color: var(--color-ink);
 }
 
 .order-button {
@@ -982,13 +997,14 @@ dialog p {
     --text-key: 2rem;
   }
 
-  body {
+  /* on the root, not the body: its scroll padding needs them too */
+  :root {
     --tabs: calc(62px + var(--safe));
   }
 
   /* 看譜 and 編輯 with a song: the whole screen is theirs, with their own back button */
-  body.reading,
-  body.editing {
+  :root:has(body.reading),
+  :root:has(body.editing) {
     --tabs: 0px;
     --tail: var(--safe);
     --stick: 0px;
@@ -999,8 +1015,12 @@ dialog p {
     display: none;
   }
 
-  body:has(.phone-bar) {
+  :root:has(.phone-bar) {
     --dock: 68px;
+  }
+
+  :root:has(.editor-head :focus) {
+    scroll-padding-top: 0;
   }
 
   .desk {
