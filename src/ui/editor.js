@@ -6,6 +6,7 @@ import {
   reviewItems, dismissItem, adoptAI, transposeReview, dateLabel, inWeek, lastSong, whereLabel, withLineBreaks, layoutSignature,
 } from './logic.js';
 import { downloadMusicXML } from './songs.js';
+import { entryIn, fieldChange, saveWeekEntry } from './editor-save.js';
 import { transposeScore, setNote, insertNote, deleteNote, insertMeasure, deleteMeasure, setMeasure, setChord, setLyric, newNote, keyAt } from '../core/score.js';
 import { transposeChord, KEY_CHOICES } from '../core/pitch.js';
 import { TAGS } from '../core/sections.js';
@@ -76,7 +77,17 @@ export async function show(el, ctx, { id, query }) {
   const mapper = () => pitchMapper(score(), view());
 
   const weekChanged = () => !!week && (now().key !== saved.key || JSON.stringify(now().order) !== JSON.stringify(saved.order));
-  const dirty = () => now().score !== saved.score || weekChanged();
+  // a song field being typed in is applied when it is left, or on saving: until then it is pending
+  let typed = null;
+  const fieldNames = new Map(); // input -> the score's name for it
+  const pending = () => !!typed && !!fieldChange(score(), fieldNames.get(typed), typed.value);
+  const dirty = () => now().score !== saved.score || weekChanged() || pending();
+  function commitField(input) {
+    if (typed === input) typed = null;
+    const change = fieldChange(score(), fieldNames.get(input), input.value);
+    if (change) edit({ ...score(), ...change });
+  }
+  const commitTyped = () => { if (typed) commitField(typed); };
 
   function commit(patch) {
     const next = { ...now(), ...patch };
@@ -543,6 +554,7 @@ export async function show(el, ctx, { id, query }) {
     closeInline(true);
     const waited = !!saving;
     while (saving) if (!await saving) return false;
+    commitTyped();
     if (!dirty()) { if (!waited) toast('沒有要儲存的變更'); return true; }
     saving = write();
     try { return await saving; } finally { saving = null; }
@@ -558,12 +570,7 @@ export async function show(el, ctx, { id, query }) {
         rev = meta.rev;
         saved = { ...saved, score: state.score };
       }
-      if (week && (state.key !== saved.key || JSON.stringify(state.order) !== JSON.stringify(saved.order))) {
-        const items = week.items.map((x, i) => i === weekIndex ? { ...x, title: state.score.title, key: state.key, order: state.order } : x);
-        const stored = await store.saveWeek({ date: week.date, items, rev: week.rev });
-        week = { date: week.date, items, rev: stored.rev };
-        saved = { ...saved, key: state.key, order: state.order };
-      }
+      if (week && !await writeWeek(state)) return true;
       toast('已儲存');
       return true;
     } catch (e) {
@@ -574,6 +581,37 @@ export async function show(el, ctx, { id, query }) {
       saveButton.disabled = false;
       drawSave();
     }
+  }
+
+  /** False when the week no longer lists the song: that was said, and nothing is left waiting to be saved. */
+  async function writeWeek(state) {
+    const patch = {};
+    if (state.key !== saved.key) patch.key = state.key;
+    if (JSON.stringify(state.order) !== JSON.stringify(saved.order)) patch.order = state.order;
+    if (!Object.keys(patch).length) return true;
+    const stored = await saveWeekEntry(store, week.date, { songId: id, index: weekIndex, patch: { title: state.score.title, ...patch } });
+    if (!stored) {
+      saved = { ...saved, key: state.key, order: state.order };
+      toast(`這首歌已經不在 ${dateLabel(week.date)}的歌單裡，本週的調和歌序沒有存到（歌曲本身的修改不受影響）`, 'error');
+      return false;
+    }
+    week = stored.week;
+    weekIndex = stored.index;
+    item = week.items[weekIndex];
+    // what was not changed here may have been changed elsewhere: take it up, also in the steps to undo
+    const base = saved;
+    saved = { ...saved, key: item.key, order: item.order };
+    let taken = false;
+    for (const field of ['key', 'order']) {
+      const was = JSON.stringify(base[field]);
+      if (field in patch || JSON.stringify(item[field]) === was) continue;
+      history.forEach((entry, i) => { if (JSON.stringify(entry[field]) === was) history[i] = { ...entry, [field]: item[field] }; });
+      taken = true;
+    }
+    cached = null;
+    if (taken) draw();
+    else drawData();
+    return true;
   }
 
   async function conflict(e) {
@@ -597,7 +635,7 @@ export async function show(el, ctx, { id, query }) {
         if (other && other.rev <= week.rev) other = null;
       }
     } catch { return; }
-    const index = other ? other.items.findIndex(i => i.songId === id) : -1;
+    const index = other ? entryIn(other.items, id, weekIndex) : -1;
     if (gone || dirty() || !fresh && index < 0) return;
     if (calm.blocked()) return calm.run();
     stopPlayback();
@@ -661,15 +699,20 @@ export async function show(el, ctx, { id, query }) {
   const orderBox = h('div', { class: 'order-box' });
   const saveButton = primary('儲存', 'check', save, { class: 'save' });
   const saveLabel = saveButton.querySelector('.primary-label');
-  const titleInput = h('input', { class: 'title-input', 'aria-label': '歌名', maxlength: 200, placeholder: '歌名', onchange: e => edit({ ...score(), title: e.target.value.trim() }) });
+  const songField = (name, props) => {
+    const input = h('input', {
+      ...props,
+      oninput: () => { typed = fieldChange(score(), name, input.value) ? input : null; if (!saveButton.disabled) drawSave(); },
+      onchange: () => { commitField(input); drawData(); },
+    });
+    fieldNames.set(input, name);
+    return input;
+  };
+  const titleInput = songField('title', { class: 'title-input', 'aria-label': '歌名', maxlength: 200, placeholder: '歌名' });
   const whereText = h('span', { class: 'where' });
-  const bpm = h('input', { type: 'number', min: 20, max: 400, inputmode: 'numeric', onchange: e => {
-    const v = Math.round(Number(e.target.value));
-    edit({ ...score(), tempo: v >= 20 && v <= 400 ? v : null });
-    drawData();
-  } });
+  const bpm = songField('tempo', { type: 'number', min: 20, max: 400, inputmode: 'numeric' });
   const timeSelect = select(TIMES.includes(song.score.time) ? TIMES : [song.score.time, ...TIMES], song.score.time, { onchange: e => edit({ ...score(), time: e.target.value }) });
-  const textInput = (name, maxlength = 200) => h('input', { type: 'text', maxlength, onchange: e => edit({ ...score(), [name]: e.target.value.trim() }) });
+  const textInput = (name, maxlength = 200) => songField(name, { type: 'text', maxlength });
   const texts = Object.fromEntries(['titleEn', 'subtitle', 'lyricist', 'composer', 'translator'].map(name => [name, textInput(name)]));
   texts.copyright = textInput('copyright', 500);
   const keyOut = h('output', { 'aria-live': 'polite' });
@@ -872,7 +915,7 @@ export async function show(el, ctx, { id, query }) {
       if (mod && key === 's') e.preventDefault(); // never the browser's own 另存新檔
       return;
     }
-    if (mod && key === 's') { e.preventDefault(); e.target.blur?.(); save(); return; }
+    if (mod && key === 's') { e.preventDefault(); if (!e.isComposing) save(); return; }
     if (e.target.closest?.('input, select, textarea')) return;
     if (mod && key === 'z') { e.preventDefault(); jump(e.shiftKey ? 1 : -1); return; }
     if (mod && key === 'y') { e.preventDefault(); jump(1); return; }
@@ -942,6 +985,7 @@ export async function show(el, ctx, { id, query }) {
     dirty,
     async leave() {
       closeInline(true);
+      commitTyped();
       if (!dirty()) return true;
       const choice = await dialog('還沒儲存', close => h('div', null, h('p', null, '離開前要儲存這次的修改嗎？'),
         actions(button('留在這裡', () => close()), button('不儲存', () => close('drop'), { class: 'danger-fill' }), button('儲存後離開', () => close('save'), { class: 'main' }))));

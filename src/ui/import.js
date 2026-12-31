@@ -5,7 +5,7 @@ import { attachReview, reviewItems, KIND_NAMES } from './logic.js';
 import { loadFile } from '../import/load.js';
 import { readPages } from '../import/read.js';
 import { runCheck, beatIssues } from '../ai/check.js';
-import { limit, saveNew, deviceReadSize } from '../import/queue.js';
+import { limit, saveNew, atRisk, deviceReadSize } from '../import/queue.js';
 import { readTextInWorker, closeText } from '../ocr/client.js';
 import { firstUseNote } from '../ocr/reread.js';
 import { applyText } from '../ocr/apply.js';
@@ -27,6 +27,16 @@ const asking = limit(3); // requests, over all jobs: the free quota
 const saving = limit(1); // the backend locks while it writes: parallel saves would fail
 
 const busy = job => job.state === 'waiting' || job.state === 'working';
+
+/** Whether leaving the app now would lose work of the queue. */
+export const unsaved = () => jobs.some(atRisk);
+
+/** Stop and forget every job: after signing out nothing of them is for the next person. */
+export function clear() {
+  for (const job of jobs) job.run.abort();
+  jobs.length = 0;
+  redraw();
+}
 
 const isImage = f => f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/i.test(f.name);
 const baseName = f => f.name.replace(/\.[^.]+$/, '').trim() || '未命名';
@@ -165,11 +175,16 @@ async function work(ctx, job, signal) {
     job.id = meta.id;
     job.name = meta.title;
     try {
-      for (let i = 0; i < pages.length; i++) await ctx.store.putOriginal(meta.id, i, await jpeg(pages[i].canvas));
+      for (let i = 0; i < pages.length; i++) {
+        const picture = await jpeg(pages[i].canvas);
+        signal.throwIfAborted(); // signed out meanwhile: the rest is not sent in someone else's name
+        await ctx.store.putOriginal(meta.id, i, picture);
+      }
     } catch (e) {
       job.aiNote = `歌已存好，但原圖沒有存到：${errorText(e)}`;
     }
   }, { signal });
+  signal.throwIfAborted();
   job.left = reviewItems(score).length;
   job.score = job.pages = null;
   job.saving = false;

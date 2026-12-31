@@ -393,7 +393,8 @@ function drawLine(ctx, { line, placed, h, spans, extra, x, y, k }) {
   const startX = placed.bars[0] + line[0].head - 7, endX = placed.width - 2;
   for (const { curve, y: cy, hasA, hasB } of extra.arcs) {
     // a curve carried over from the line above needs some length even before the first digit
-    const x1 = hasA ? drawn.get(curve.a.note) + 2 : Math.min(startX, drawn.get(curve.b.note) - 30);
+    // one that only passes over this line has neither end here and runs from edge to edge
+    const x1 = hasA ? drawn.get(curve.a.note) + 2 : hasB ? Math.min(startX, drawn.get(curve.b.note) - 30) : startX;
     const x2 = hasB ? drawn.get(curve.b.note) - 2 : endX;
     const at = base + cy, rise = Math.min(10, 5 + (x2 - x1) * .05) * 1.33, lean = Math.min(20, (x2 - x1) * .3);
     el(group, 'path', {

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { limit, readSize, saveNew, sharedLoader } from '../../src/import/queue.js';
+import { atRisk, limit, readSize, saveNew, sharedLoader } from '../../src/import/queue.js';
 import { createPool } from '../../src/ocr/pool.js';
 import { StoreError } from '../../src/data/errors.js';
 
@@ -216,4 +216,14 @@ test('sharedLoader: an error reaches every caller and the next call asks again',
   l.load('b');
   await new Promise(done => setImmediate(done));
   assert.deepEqual(l.asked, ['a', 'b', 'b']);
+});
+
+test('atRisk: under way, or read and not stored', () => {
+  assert.equal(atRisk({ state: 'waiting' }), true);
+  assert.equal(atRisk({ state: 'working' }), true);
+  assert.equal(atRisk({ state: 'failed', score: {} }), true);
+  assert.equal(atRisk({ state: 'cancelled', score: {} }), true);
+  assert.equal(atRisk({ state: 'failed' }), false);
+  assert.equal(atRisk({ state: 'cancelled', score: null }), false);
+  assert.equal(atRisk({ state: 'done', score: null }), false);
 });
