@@ -13,6 +13,8 @@ import { fromMusicXML } from '../core/musicxml.js';
 import { newId } from '../core/score.js';
 
 const STEPS = ['程式讀譜', '讀文字', 'AI 對照', '人工校對'];
+const DOING = ['正在讀譜', '正在讀歌詞與和弦']; // said under the name; the later steps have words of their own
+const KINDS = [['auto', '自動判斷'], ['jianpu', '簡譜'], ['staff', '五線譜']];
 
 // The queue outlives the page: processing goes on while other pages are open.
 const jobs = [];
@@ -195,12 +197,14 @@ async function addText(job, score, pages, readings, step, signal) {
   }
 }
 
-/** What the card says under the steps. */
+/** What the card says under the name. */
 function noteOf(job) {
   if (job.state === 'waiting') return '排隊中';
   if (job.state === 'cancelled') return '已取消';
-  const ai = job.state === 'working' && job.aiRun;
-  if (!ai) return job.note;
+  if (job.state === 'failed') return `沒有完成：${job.note}`;
+  if (job.state === 'done') return job.left ? `讀好了，有 ${job.left} 處要確認` : '讀好了，沒有特別要確認的地方';
+  const ai = job.aiRun;
+  if (!ai) return [DOING[job.step], job.note].filter(Boolean).join('，');
   const now = ai.running ? `等 AI 回覆，已 ${Math.floor((Date.now() - ai.since) / 1000)} 秒` : '等待 AI 空檔';
   return ai.total ? `${now}，複查 ${ai.done}／${ai.total} 小節` : now;
 }
@@ -213,41 +217,42 @@ const setLine = (node, text, name = 'muted small') => { setText(node, text ?? ''
 
 /** One job's card. It is made once and then only updated. */
 function jobCard(ctx, job) {
-  const name = h('strong'), label = h('span', { class: 'muted small' });
+  const name = h('strong'), label = h('span', { class: 'quiet' });
   const steps = STEPS.map(() => h('li'));
+  const list = h('ol', { class: 'steps' }, steps);
   const note = h('p'), textNote = h('p'), aiNote = h('p');
-  const open = primary('開啟校對', null, null, { href: '#/import' });
+  const open = primary('開始校對', null, null, { href: '#/import' });
   const retry = button('再試一次', () => { start(ctx, job); focus(); });
   const skip = button('略過 AI', () => { job.aiRun?.skip(); stop.focus({ preventScroll: true }); });
   const stop = button('取消', () => { cancel(job); focus(); });
   const remove = h('button', { type: 'button', class: 'link', onclick: () => { jobs.splice(jobs.indexOf(job), 1); redraw(); } }, '移除');
   const actions = [open, retry, skip, stop, remove];
   const card = h('article', { class: 'job' },
-    h('div', { class: 'job-main' }, name, label, h('ol', { class: 'steps' }, steps), note, textNote, aiNote),
-    h('div', { class: 'job-actions' }, actions));
+    h('div', { class: 'job-line' },
+      h('div', { class: 'job-main' }, name, label, note, textNote, aiNote),
+      h('div', { class: 'job-actions' }, actions)),
+    list);
   // the pressed button is gone: go on to the next one, not to the top of the page
   const focus = () => actions.find(a => !a.hidden)?.focus({ preventScroll: true });
 
   card.update = () => {
     const { state, step } = job;
     setText(name, job.name);
-    setText(label, job.label ?? (job.files.length > 1 ? `${job.files.length} 張圖` : ''));
+    setLine(label, job.label ?? (job.files.length > 1 ? `${job.files.length} 張圖` : ''), 'quiet');
     steps.forEach((li, i) => {
       const skipped = i === 1 && job.text === 'skip' || i === 2 && job.ai === 'skip';
-      const at = state === 'waiting' ? '' : state === 'done' ? (i < 3 ? 'done' : 'now') : i < step ? 'done' : i === step ? (state === 'failed' ? 'failed' : state === 'working' ? 'now' : '') : '';
-      setText(li, STEPS[i] + (skipped ? ' 略過' : at === 'now' && state === 'working' ? '中' : ''));
+      const at = i < step ? 'done' : i === step ? (state === 'failed' ? 'failed' : 'now') : '';
+      setText(li, STEPS[i] + (skipped ? ' 略過' : ''));
       setClass(li, `${at} ${skipped ? 'skipped' : ''}`);
       if (at !== 'now') li.removeAttribute('aria-current');
       else li.setAttribute('aria-current', 'step');
     });
-    setLine(note, noteOf(job), state === 'failed' ? 'warn small' : 'muted small');
+    setShown(list, state === 'working' || state === 'failed');
+    setLine(note, noteOf(job), state === 'failed' ? 'warn small' : 'quiet');
     setLine(textNote, job.textNote, 'warn small');
-    setLine(aiNote, job.aiNote);
+    setLine(aiNote, job.aiNote, 'quiet');
     setShown(open, state === 'done');
-    if (state === 'done') {
-      setText(open.querySelector('.primary-label'), job.left ? `校對 ${job.left} 處` : '開啟校對');
-      open.setAttribute('href', `#/edit/${encodeURIComponent(job.id)}`);
-    }
+    if (state === 'done') open.setAttribute('href', `#/edit/${encodeURIComponent(job.id)}`);
     setShown(retry, state === 'failed' || state === 'cancelled');
     setShown(skip, state === 'working' && !!job.aiRun);
     setShown(stop, busy(job) && !job.saving);
@@ -259,18 +264,32 @@ function jobCard(ctx, job) {
 
 export async function show(el, ctx) {
   const queue = h('div', { class: 'queue' });
-  const input = h('input', { type: 'file', multiple: true, accept: '.pdf,.png,.jpg,.jpeg,.webp,.musicxml,.xml,.mxl,application/pdf,image/*', 'aria-label': '選擇樂譜檔案', onchange: e => { enqueue(ctx, e.target.files); e.target.value = ''; } });
-  const drop = h('label', { class: 'drop' },
-    h('span', { class: 'drop-icon' }, icon('upload', 36)),
-    h('strong', null, '把樂譜拖到這裡'),
-    h('span', null, '或點一下選擇檔案，可以一次多份'),
-    h('span', { class: 'muted small' }, 'PDF、PNG、JPG、MusicXML'),
+  const input = h('input', { type: 'file', class: 'sr', tabindex: -1, multiple: true, accept: '.pdf,.png,.jpg,.jpeg,.webp,.musicxml,.xml,.mxl,application/pdf,image/*', 'aria-label': '選擇樂譜檔案', onchange: e => { enqueue(ctx, e.target.files); e.target.value = ''; } });
+  const drop = h('div', { class: 'drop' },
+    primary('選擇樂譜檔案', 'upload', null),
+    h('p', null, '也可以把檔案拖到這裡，一次多份。'),
+    h('p', { class: 'quiet' }, 'PDF、PNG、JPG、MusicXML'),
     input);
+  // the button and the rest of the area both open the file chooser
+  drop.addEventListener('click', e => { if (e.target !== input) input.click(); });
   drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
-  drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+  drop.addEventListener('dragleave', e => { if (!drop.contains(e.relatedTarget)) drop.classList.remove('over'); });
   drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('over'); enqueue(ctx, e.dataTransfer.files); });
 
-  const check = (text, value, set) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: value, onchange: e => set(e.target.checked) }), h('span', null, text));
+  // the folded settings say in their heading what is not as usual
+  const changed = h('span', { class: 'quiet' });
+  const sayChanged = () => {
+    const list = [kind !== 'auto' && `只當${KINDS.find(k => k[0] === kind)[1]}讀`, merge && '多張圖算一首', skipAi && ctx.store.capabilities.ai && '不送 AI'].filter(Boolean);
+    changed.textContent = list.length ? `已改：${list.join('、')}` : '';
+  };
+  sayChanged();
+  const check = (text, value, set) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: value, onchange: e => { set(e.target.checked); sayChanged(); } }), h('span', null, text));
+  const settings = h('details', { class: 'import-settings' },
+    h('summary', null, h('span', null, '匯入設定'), changed),
+    h('div', { class: 'stack' },
+      h('div', null, h('span', { class: 'lab', 'aria-hidden': 'true' }, '譜的種類'), segmented('樂譜類型', KINDS, kind, v => { kind = v; sayChanged(); })),
+      check('一次選的多張圖片是同一首歌（依檔名排頁）', merge, v => { merge = v; }),
+      ctx.store.capabilities.ai && check('這次不送 AI 對照（樂譜上有個人資料時）', skipAi, v => { skipAi = v; })));
 
   const nothing = h('div', { class: 'empty' }, h('p', null, '還沒有檔案。選好樂譜後，進度會出現在這裡。'));
   queue.append(nothing);
@@ -292,17 +311,12 @@ export async function show(el, ctx) {
   };
   redraw = draw;
 
-  replace(el, h('h1', null, '匯入樂譜'),
+  replace(el, h('div', { class: 'head' }, h('h1', null, '匯入樂譜')),
     h('div', { class: 'import-columns' },
-      h('section', { class: 'import-pick' },
-        segmented('樂譜類型', [['auto', '自動判斷'], ['jianpu', '簡譜'], ['staff', '五線譜']], kind, v => { kind = v; }),
-        drop,
-        check('一次選的多張圖片是同一首歌（依檔名排頁）', merge, v => { merge = v; }),
-        ctx.store.capabilities.ai
-          ? check('這次不送 AI 對照（樂譜上有個人資料時）', skipAi, v => { skipAi = v; })
-          : h('p', { class: 'muted small' }, '目前沒有 AI 對照，只用程式讀譜。')),
+      h('section', { class: 'import-pick' }, drop, settings,
+        !ctx.store.capabilities.ai && h('p', { class: 'quiet' }, '目前沒有 AI 對照，只用程式讀譜。')),
       h('section', { class: 'import-queue' }, h('div', { class: 'queue-head' }, h('h2', null, '處理中的樂譜'), cancelAll), queue,
-        ctx.store.capabilities.ai && h('p', { class: 'muted small' }, '當天的 AI 額度用完時，會跳過 AI 對照，仍然可以校對。'))));
+        ctx.store.capabilities.ai && h('p', { class: 'quiet' }, '當天的 AI 額度用完時，會跳過 AI 對照，仍然可以校對。'))));
   draw();
   return { destroy() { stopClock(); if (redraw === draw) redraw = () => {}; } };
 }
