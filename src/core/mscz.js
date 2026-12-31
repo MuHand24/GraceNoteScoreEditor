@@ -409,9 +409,13 @@ export function fromMscx(text) {
   let key = null, time = '4/4', nextNewSystem = false;
   const voltas = [];
   let openVolta = null;
+  const measureByEid = new Map(), chordByEid = new Map(), noteByEid = new Map();
+  const eidTies = [];
 
   const measureEls = all(staves[0], 'Measure');
   measureEls.forEach((mEl, mi) => {
+    const mEid = textAt(mEl, 'eid')?.trim();
+    if (mEid) measureByEid.set(mEid, mi);
     const m = newMeasure({ newSystem: nextNewSystem && mi > 0 });
     nextNewSystem = false;
     const warn = w => { if (!m.warnings.includes(w)) m.warnings.push(w); };
@@ -579,17 +583,23 @@ export function fromMscx(text) {
 
             const noteEls = all(el, 'Note');
             if (noteEls.length > 1) warn('chords of notes: only the top note was kept');
-            let topPitch = null, topTie = false, isSlash = false;
+            let topPitch = null, topTie = false, topEid = '', isSlash = false;
             const pitched = [];
             for (const ne of noteEls) {
+              for (const te of all(ne, 'Tie')) {
+                const start = textAt(te, 'startElement')?.trim();
+                const end = textAt(te, 'endElement')?.trim();
+                if (start || end) eidTies.push({ start, end });
+              }
               if (textAt(ne, 'head') === 'slash') { isSlash = true; continue; }
               const pv = Number(textAt(ne, 'pitch'));
               if (!Number.isFinite(pv)) continue;
               const tv = textAt(ne, 'tpc');
               const p = pitchFromMidiTpc(pv, tv !== undefined ? Number(tv) : NaN);
               const tie = all(ne, 'Spanner').some(s => s.attrs.type === 'Tie' && (child(s, 'next') || (child(s, 'Tie') && !child(s, 'prev'))))
-                || !!child(ne, 'Tie');
-              pitched.push({ p, tie });
+                || all(ne, 'Tie').some(te => !child(te, 'startElement') && !child(te, 'endElement'));
+              const eid = textAt(ne, 'eid')?.trim() || '';
+              pitched.push({ p, tie, eid });
             }
             if (pitched.length) {
               isSlash = false;
@@ -597,6 +607,7 @@ export function fromMscx(text) {
               for (const item of pitched) if (midi(item.p) > midi(best.p)) best = item;
               topPitch = best.p;
               topTie = best.tie;
+              topEid = best.eid;
             }
 
             const chordSpanners = all(el, 'Spanner').filter(s => s.attrs.type === 'Slur');
@@ -623,6 +634,9 @@ export function fromMscx(text) {
               notes[0].slurStart = slurStart;
               notes.at(-1).slurEnd = slurEnd;
               notes[0].lyrics = Array.from(lyrics, t => t ?? '');
+              const cEid = textAt(el, 'eid')?.trim();
+              if (cEid) chordByEid.set(cEid, { first: notes[0], last: notes.at(-1) });
+              if (topEid) noteByEid.set(topEid, notes.at(-1));
               events.push({ at: fBeats(cursor), notes });
             }
             cursor = fAdd(cursor, durFrac);
@@ -649,6 +663,35 @@ export function fromMscx(text) {
     m.chords.sort((a, b) => a.at - b.at);
     score.measures.push(m);
   });
+
+  for (const mapEl of all(sc, 'SpannerMap')) {
+    for (const el of mapEl.children) {
+      const start = textAt(el, 'startElement')?.trim();
+      const end = textAt(el, 'endElement')?.trim();
+      if (!start || !end) continue;
+      if (el.name === 'Tie') {
+        eidTies.push({ start, end });
+      } else if (el.name === 'Slur') {
+        const from = chordByEid.get(start), to = chordByEid.get(end);
+        if (from && to) {
+          from.first.slurStart = true;
+          to.last.slurEnd = true;
+        }
+      } else if (el.name === 'Volta') {
+        const from = measureByEid.get(start), to = measureByEid.get(end);
+        if (from !== undefined && to !== undefined && from <= to) {
+          const numText = textAt(el, 'endings') || textAt(el, 'beginText') || '1';
+          const n = Math.min(3, Math.max(1, parseInt(numText, 10) || 1));
+          voltas.push({ n, from, to });
+        }
+      }
+    }
+  }
+  for (const { start, end } of eidTies) {
+    if (start && end && start !== end && noteByEid.has(start) && noteByEid.has(end)) {
+      noteByEid.get(start).tie = true;
+    }
+  }
 
   if (openVolta) voltas.push({ ...openVolta, to: score.measures.length - 1 });
   for (const v of voltas) {
