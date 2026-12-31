@@ -49,8 +49,8 @@ export async function show(el, ctx, { query }) {
     const week = weeks.find(w => w.date === value);
     const meta = id => songs.find(s => s.id === id);
     rows = week
-      ? week.items.filter(i => meta(i.songId)).map(i => ({ id: i.songId, title: meta(i.songId).title, key: i.key, tempo: i.tempo, order: i.order, on: true }))
-      : [...songs].sort((a, b) => a.title.localeCompare(b.title, 'zh-Hant')).map(s => ({ id: s.id, title: s.title, key: null, tempo: null, order: null, on: false }));
+      ? week.items.filter(i => meta(i.songId)).map(i => ({ id: i.songId, title: meta(i.songId).title, key: i.key, order: i.order, on: true }))
+      : [...songs].sort((a, b) => a.title.localeCompare(b.title, 'zh-Hant')).map(s => ({ id: s.id, title: s.title, key: null, order: null, on: false }));
   }
   choose(source);
   if (one) {
@@ -164,7 +164,7 @@ export async function show(el, ctx, { query }) {
 
   // What the preview is made of: it is only redrawn after a refresh when this differs.
   const signature = () => JSON.stringify([weeks.find(w => w.date === source)?.date, overview,
-    rows.filter(r => r.on).map(r => [r.id, r.key, r.tempo, r.order, notationOf(r.id), songs.find(s => s.id === r.id)?.rev])]);
+    rows.filter(r => r.on).map(r => [r.id, r.key, r.order, notationOf(r.id), songs.find(s => s.id === r.id)?.rev])]);
 
   function preview() {
     const mine = ++turn;

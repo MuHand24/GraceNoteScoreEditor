@@ -49,7 +49,7 @@ Note    { id, p:null|{step:'B',alter:-1,oct:4}, d:'w'|'h'|'q'|'e'|'s'|'t', dots:
  The remote store is wrapped by `src/data/cached.js` (memory only, nothing on the device; emptied on sign-in, sign-out, 'auth' and 'forbidden'): `listSongs/listWeeks/listMembers/getSong` take `{fresh:true}`, lists are served from the cache and refetched in the background after 20 s; `onChange(fn)` → unsubscribe, `fn(names)` with 'songs' | 'weeks' | 'members' (also after own writes); `onExpired(fn)` = a background request found the session gone; `warm()` prefetches the coming week's scores (2 at a time, after user requests); `listWeeks` waits for week saves under way; answers are copies. Pages redraw through `whenCalm`/`keepPlace` (widgets.js).
  Every remote request has a timeout, counted from sending to the end of the answer: 60 s; saveSong and putOriginal 120 s; ask 120 s (runCheck asks for 60 s on crop questions).
  Meta { id, title, chars, key, time, tempo, source, lastUsed, updatedAt, rev }   chars = characters in the title without spaces and punctuation
- Week { date:'2027-01-03', items:[{ songId, title, key, order:['V1','C'], tempo }], rev }   key/order belong to that week only, the master is unchanged
+ Week { date:'2027-01-03', items:[{ songId, title, key, order:['V1','C'], tempo }], rev }   key/order belong to that week only, the master is unchanged; tempo follows the song
  Errors: `StoreError` with `code`: 'auth' | 'forbidden' | 'conflict' | 'network' | 'timeout' | 'quota' | 'bad'. A caller's own abort is not a StoreError: it rejects with the signal's reason.
 `src/config.js`: `export default { clientId:'', apiUrl:'' }`; public values only.
 

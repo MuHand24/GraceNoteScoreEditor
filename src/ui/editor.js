@@ -65,7 +65,7 @@ export async function show(el, ctx, { id, query }) {
   const view = () => {
     const { score: s, key } = now();
     if (!week) return s;
-    if (cached?.from !== s || cached.key !== key) cached = { from: s, key, score: inWeek(s, { key, tempo: item.tempo }) };
+    if (cached?.from !== s || cached.key !== key) cached = { from: s, key, score: inWeek(s, { key }) };
     return cached.score;
   };
   const mapper = () => pitchMapper(score(), view());
