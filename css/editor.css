@@ -763,6 +763,11 @@ dialog.ms-dialog {
   background: var(--color-paper);
 }
 
+/* the page behind must not keep a scrollbar over the dialog's right edge */
+html:has(dialog.ms-dialog[open]) {
+  overflow: hidden;
+}
+
 dialog.ms-dialog[open] {
   display: flex;
   flex-direction: column;

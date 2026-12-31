@@ -248,3 +248,11 @@ test('a week as text for a chat', () => {
   ] };
   assert.equal(L.weekText(week, [{ id: 'a', title: '星光小路' }]), '1 月 3 日主日\n1. 星光小路\u3000Eb\u3000V1 V2 C B\n2. 刪掉的歌\u3000D');
 });
+
+test('a reading with no note in it holds no music', () => {
+  const score = measures => ({ measures });
+  assert.equal(L.hasMusic(score([{ notes: [] }])), false);
+  assert.equal(L.hasMusic(score([{ notes: [{ p: null }] }])), false);
+  assert.equal(L.hasMusic(score([{ notes: [] }, { notes: [{ p: { step: 'C', alter: 0, oct: 4 } }] }])), true);
+  assert.equal(L.hasMusic(score([{ notes: [{ p: null, slash: true }] }])), true);
+});

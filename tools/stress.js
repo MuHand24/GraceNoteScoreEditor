@@ -2,6 +2,8 @@
 // Reads artificially spoiled copies of the local samples (uneven light, tilt, curl ...) and counts the notes
 // still read right, against the truth files or else against the reading of the clean page.
 // --held: other spoilings, not used while tuning. --all: every sample. --raw: skip src/reader/prepare.js.
+// --drawn: no samples, but the made-up page of tools/drawn.js (hairline grey staff, landscape jianpu), turned
+// by angles from -5 to 5 degrees, in uneven light and on a table.
 import { readFileSync, readdirSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { availableParallelism } from 'node:os';
@@ -9,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { readPgm } from './pgm.js';
 import { resizeToWidth } from '../src/reader/image.js';
 import { prepare } from '../src/reader/prepare.js';
+import { staffPage, jianpuPage } from './drawn.js';
 
 // ---- spoilings (seeded, so that runs repeat) ----
 let seed = 1;
@@ -85,18 +88,24 @@ const HELD = {
   phone: pipe(curl(-.005), persp(.04, -.008), onTable(.88, -3, 70), map((v, x, y) => v * (.95 - .4 * y)), blur(1), noise(5)),
 };
 
+const DRAWN = {
+  ...Object.fromEntries([0, -5, -3, -2, -1.5, -1, -.5, .5, 1, 1.5, 2, 3, 5].map(a => [`turn${a}`, rot(a)])),
+  uneven: map((v, x, y) => v * (1 - .3 * x - .15 * y)), table: onTable(.8, 0, 40), tabletilt: onTable(.8, 3, 40),
+};
+
 // ---- reading and scoring ----
 const root = new URL('..', import.meta.url), U = p => new URL(encodeURI(p).replaceAll('#', '%23'), root);
 const args = process.argv.slice(2), flags = args.filter(a => a.startsWith('--'));
 const [kind, only = ''] = args.filter(a => !a.startsWith('--'));
-const flag = name => flags.includes(name), cases = flag('--held') ? HELD : TUNED;
-if (kind !== 'jianpu' && kind !== 'staff') { console.error('usage: node tools/stress.js jianpu|staff [case filter] [--held] [--all] [--raw]'); process.exit(1); }
+const flag = name => flags.includes(name), cases = flag('--drawn') ? DRAWN : flag('--held') ? HELD : TUNED;
+if (kind !== 'jianpu' && kind !== 'staff') { console.error('usage: node tools/stress.js jianpu|staff [case filter] [--held] [--drawn] [--all] [--raw]'); process.exit(1); }
 const read = kind === 'jianpu' ? (await import('../src/reader/jianpu.js')).readJianpu : (await import('../src/reader/staff.js')).readStaff;
 
 const JIANPU = n => n.includes('second_sample_simple') || ['above all', '只為你國你名', '神真是我的力量'].includes(n);
 const truths = JSON.parse(readFileSync(U('recognition-test/truth/index.json'), 'utf8'));
-const names = readdirSync(U('.cache/pgm/')).map(f => f.replace(/\.pgm$/, '')).filter(n => JIANPU(n) === (kind === 'jianpu'));
-const sample = flag('--all') ? names : names.filter((n, i) => truths.some(t => t.sample === n) || i % (kind === 'jianpu' ? 5 : 4) === 0);
+const drawn = flag('--drawn') && (kind === 'jianpu' ? jianpuPage() : staffPage());
+const names = drawn ? [] : readdirSync(U('.cache/pgm/')).map(f => f.replace(/\.pgm$/, '')).filter(n => JIANPU(n) === (kind === 'jianpu'));
+const sample = drawn ? ['drawn'] : flag('--all') ? names : names.filter((n, i) => truths.some(t => t.sample === n) || i % (kind === 'jianpu' ? 5 : 4) === 0);
 const tokens = s => s.trim().split(/\s+/).filter(Boolean).map(t => t.replace(/[~()]/g, ''));
 const notesOf = image => read(image).measures.flatMap(m => tokens(m.notes));
 const common = (a, b) => {
@@ -113,8 +122,8 @@ function runCase(name) {
   let hit = 0, all = 0, extra = 0, ready = 0, reading = 0;
   const per = [];
   for (const n of sample) {
-    const image = readPgm(U(`.cache/pgm/${n}.pgm`)), truth = truths.find(t => t.sample === n);
-    const want = truth ? readFileSync(U('recognition-test/truth/' + truth.file), 'utf8').split('\n').filter(l => l.trim()).flatMap(l => tokens(l.slice(l.indexOf(':') + 1)))
+    const image = drawn ? drawn.image : readPgm(U(`.cache/pgm/${n}.pgm`)), truth = !drawn && truths.find(t => t.sample === n);
+    const want = drawn ? drawn.measures.flatMap(tokens) : truth ? readFileSync(U('recognition-test/truth/' + truth.file), 'utf8').split('\n').filter(l => l.trim()).flatMap(l => tokens(l.slice(l.indexOf(':') + 1)))
       : notesOf(flag('--raw') ? image : prepare(image).image);
     seed = 7;
     const spoilt = cases[name](image);

@@ -243,12 +243,16 @@ export function attachReview(score, issues) {
 
 const WARNINGS = [
   [/[\u4e00-\u9fff]/, null],
+  [/staff .*not read/i, '這一頁有一行五線譜沒有讀到，請對照原圖'],
   [/time signature/i, '拍號請確認'],
   [/key/i, '調號請確認'],
   [/chord/i, '和弦請確認'],
   [/lyric/i, '歌詞請確認'],
   [/\b(tie|slur)/i, '連結線請確認'],
 ];
+
+/** Whether a reading holds anything at all: not so for a blank page or a picture that is no score. */
+export const hasMusic = score => score.measures.some(m => m.notes.some(n => n.p || n.slash));
 
 /** Reader warnings are written in English; say them briefly in Chinese. */
 export function warningText(w) {

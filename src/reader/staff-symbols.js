@@ -44,6 +44,18 @@ function fillHoles(ink, w) {
       for (const q of [x > 0 ? p - 1 : -1, x < w - 1 ? p + 1 : -1, p - w, p + w]) if (q >= 0 && q < seen.length && seen[q]) { seen[q] = 0; stack.push(q); }
     }
     if (open || px.length > (x1 - x0 + 1) * (y1 - y0 + 1) * .92 || x1 - x0 + 1 > SP * 1.15 || y1 - y0 + 1 > SP * 1.0 || px.length < 6 || x1 - x0 < 3) continue;
+    // paper shut in between two staff lines (by an accidental and the note after it) has a line above and below
+    // and the accidental's upright stroke as one straight side, which the oval hole of a note head does not
+    const lineAt = y => [.2, .5, .8].some(f => {
+      const x = Math.round(x0 + (x1 - x0) * f);
+      let a = x, b = x;
+      if (!ink[y * w + x]) return false;
+      while (a > 0 && ink[y * w + a - 1]) a--;
+      while (b < w - 1 && ink[y * w + b + 1]) b++;
+      return b - a > SP * 4;
+    });
+    const upright = x => px.reduce((n, p) => n + (p % w === x), 0) > (y1 - y0 + 1) * .7;
+    if ((upright(x0) || upright(x1)) && lineAt(y0 - 1) && lineAt(y1 + 1)) continue;
     holes.push({ x0, x1: x1 + 1, y0, y1: y1 + 1, px });
     for (const p of px) filled[p] = 1;
   }

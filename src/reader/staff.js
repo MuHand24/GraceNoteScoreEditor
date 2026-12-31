@@ -1,6 +1,6 @@
 // Pure-code reader for printed treble-staff lead sheets. Runs in the browser; no dependencies.
-import { components, readSharper } from './image.js';
-import { SP, MID, HEIGHT, findStaves, joined, extractStrip, measureLines, removeLines } from './staff-lines.js';
+import { components, readSharper, clearlyBetter } from './image.js';
+import { SP, MID, HEIGHT, findStaves, solidPage, joined, extractStrip, measureLines, removeLines } from './staff-lines.js';
 import { findHeads, findBeams, beamsAt, dotsAt, accidental, blockRests, isSlash, restType, digit, verticals } from './staff-symbols.js';
 
 const TOP = MID - 2 * SP, BOTTOM = MID + 2 * SP;
@@ -368,12 +368,18 @@ function segments(st) {
 
 /** `hints` ({ time, key }) apply when the page prints none, e.g. the second page of a song. */
 export function readStaff(img, hints = {}) {
-  return readSharper(img, page => readPage(page, hints));
+  const read = page => readSharper(page, p => readPage(p, hints));
+  const first = read(img), solid = solidPage(img).image;
+  if (solid === img) return first;
+  // faint lines: the darkened page too, and whichever reading has more that adds up
+  const second = read(solid);
+  return clearlyBetter(second, first) ? second : first;
 }
 
 function readPage(img, hints) {
   const warnings = [];
   let staves = findStaves(img);
+  if (staves.skipped) warnings.push('a staff of another size on this page was not read');
   // for brace-joined systems (treble + bass) read the upper staff only
   const lower = new Set();
   for (let i = 1; i < staves.length; i++) if (!lower.has(i - 1) && joined(img, staves[i - 1], staves[i])) lower.add(i);

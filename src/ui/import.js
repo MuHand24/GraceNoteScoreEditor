@@ -1,7 +1,7 @@
 // 匯入: a queue of files, one song each: program reading → text recognition → AI check → human proofreading.
 import { h, replace, icon } from './dom.js';
 import { primary, button, segmented, errorText, toast } from './widgets.js';
-import { attachReview, reviewItems, KIND_NAMES } from './logic.js';
+import { attachReview, reviewItems, hasMusic, KIND_NAMES } from './logic.js';
 import { loadFile } from '../import/load.js';
 import { readPages } from '../import/read.js';
 import { runCheck, beatIssues } from '../ai/check.js';
@@ -101,7 +101,7 @@ async function read(job, signal, step) {
   const found = await readPages(pages, { kind: job.kind, signal, onProgress: p => { if (!signal.aborted) step(0, p.total > 1 ? `第 ${Math.min(p.done + 1, p.total)}／${p.total} 頁` : ''); } });
   signal.throwIfAborted();
   job.label = KIND_NAMES[found.notation];
-  if (!found.score.measures.length) throw new Error('沒有讀到任何小節。請換清楚一點的圖，或改選樂譜類型。');
+  if (!hasMusic(found.score)) throw new Error('沒有讀到任何小節。請換清楚一點的圖，或改選樂譜類型。');
   const score = await addText(job, found.score, pages, found.readings, step, signal);
   return { score, pages: pages.map(p => ({ canvas: p.canvas })) }; // the gray copy is no longer needed
 }

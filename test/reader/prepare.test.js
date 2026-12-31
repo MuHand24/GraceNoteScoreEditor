@@ -4,6 +4,7 @@ import { prepare } from '../../src/reader/prepare.js';
 import { readSharper, sharpen } from '../../src/reader/image.js';
 import { restType } from '../../src/reader/staff-symbols.js';
 import { preparePages, readImages } from '../../src/import/read.js';
+import { staffPage, jianpuPage } from '../../tools/drawn.js';
 
 const W = 900, H = 1200;
 const white = (w = W, h = H) => ({ width: w, height: h, data: new Uint8Array(w * h).fill(255) });
@@ -22,10 +23,11 @@ function drawing() {
 }
 /** New picture whose pixel (x, y) comes from at(x, y) of the old one. */
 function warp(img, at) {
-  const out = white(img.width, img.height);
-  for (let y = 0; y < img.height; y++) for (let x = 0; x < img.width; x++) {
-    const [sx, sy] = at(x, y).map(Math.round);
-    if (sx >= 0 && sy >= 0 && sx < img.width && sy < img.height) out.data[y * img.width + x] = img.data[sy * img.width + sx];
+  const { width: w, height: h, data } = img, out = white(w, h);
+  const read = (x, y) => x >= 0 && y >= 0 && x < w && y < h ? data[y * w + x] : 255;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const [sx, sy] = at(x, y), X = Math.floor(sx), Y = Math.floor(sy), a = sx - X, b = sy - Y;
+    out.data[y * w + x] = Math.round((read(X, Y) * (1 - a) + read(X + 1, Y) * a) * (1 - b) + (read(X, Y + 1) * (1 - a) + read(X + 1, Y + 1) * a) * b);
   }
   return out;
 }
@@ -169,4 +171,41 @@ test('an eighth rest with a long tail is told from a sixteenth', () => {
   for (let y = 146; y < 188; y++) set(Math.round(30 - (y - 146) * .4), y, Math.round(30 - (y - 146) * .4) + 3, y + 1);
   let area = 0; for (const v of clean) area += v;
   assert.equal(restType(clean, w, { x0: 10, x1: 33, y0: 140, y1: 188, area }), 'e');
+});
+
+/** The notes of a reading that match the drawn page, measure by measure. */
+const rightMeasures = (result, want) => result.readings[0].measures.filter((m, i) => m.notes.replace(/[~()]/g, '') === want[i]).length;
+
+test('a page with hairline grey staff lines is read whole, level or turned', () => {
+  const { image, measures } = staffPage();
+  for (const deg of [0, .5, -1, 1.5, -2, 3, -5, 5]) {
+    const out = readImages([deg ? rotated(image, deg) : image]);
+    assert.equal(out.notation, 'staff', `${deg} degrees`);
+    assert.equal(out.readings[0].measures.length, 20, `${deg} degrees`);
+    assert.ok(rightMeasures(out, measures) >= 19, `${deg} degrees: ${rightMeasures(out, measures)} measures right`);
+  }
+});
+
+test('grey lines stay readable in uneven light and on a table', () => {
+  const { image, measures } = staffPage();
+  const shaded = map(image, (v, x, y) => v * (1 - .3 * x / image.width - .15 * y / image.height));
+  const table = white(2068, 2807);
+  table.data.fill(35);
+  for (let y = 0; y < image.height; y++) table.data.set(image.data.subarray(y * image.width, (y + 1) * image.width), (y + 234) * 2068 + 207);
+  for (const [name, img] of [['shade', shaded], ['table', table]]) {
+    const out = readImages([img]);
+    assert.equal(out.readings[0].measures.length, 20, name);
+    assert.ok(rightMeasures(out, measures) >= 19, name);
+  }
+});
+
+test('a turned page is rotated, never bent, also a landscape one', () => {
+  for (const { image, measures } of [jianpuPage(), staffPage()]) {
+    for (const deg of [.5, 1, -2, 3, 5]) {
+      const out = prepare(rotated(image, deg));
+      assert.equal(out.bend, 0, `${image.width}x${image.height} at ${deg}`);
+      if (Math.abs(deg) >= .5) assert.ok(Math.abs(Math.abs(out.angle) - Math.abs(deg)) < .2, `angle ${out.angle} for ${deg}`);
+    }
+    assert.equal(measures.length, 20);
+  }
 });

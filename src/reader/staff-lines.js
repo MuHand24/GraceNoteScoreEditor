@@ -63,6 +63,9 @@ export function findStaves(img) {
   let staves = clusters.filter(cl => cl.pts.length >= 6).map(cl => ({ pts: cl.pts, sp: median(cl.pts.map(p => p.sp)), c: median(cl.pts.map(p => p.c)) }));
   if (!staves.length) return [];
   const sp = median(staves.map(s => s.sp));
+  // a long staff of another size (cue notes, say) is not read, and the reader has to say so
+  const long = s => s.pts[s.pts.length - 1].x - s.pts[0].x > W * .4;
+  const skipped = staves.filter(s => Math.abs(s.sp - sp) >= sp * .25 && long(s)).length;
   staves = staves.filter(s => Math.abs(s.sp - sp) < sp * .25).sort((a, b) => a.c - b.c);
 
   const dark = (x, y) => x >= 0 && x < W && y >= 0 && y < H && data[y * W + x] < 200;
@@ -90,6 +93,7 @@ export function findStaves(img) {
     s.x1 = walk(Math.round(s.pts[s.pts.length - 1].x), 1);
     refine(img, s);
   }
+  staves.skipped = skipped;
   return staves;
 }
 
@@ -135,6 +139,60 @@ function refine(img, s) {
     const k = Math.max(0, Math.min(path.length - 1, x - xa)), a = Math.floor(k), b = Math.min(path.length - 1, a + 1);
     return path[a] + (path[b] - path[a]) * (k - a);
   };
+}
+
+// Printed hairlines are often grey, and fainter than the fixed levels used here and by the reader.
+const BLACK = 60, FAINT = 140, DARKEN = 4, PAPER = 225, TINY = 8;
+
+/**
+ * The page with its hairlines made dark: grey pixels with paper a little way to both sides, above and below,
+ * left and right, or corner to corner. Solid shapes and their soft edges are left as they are, so nothing else grows fatter.
+ */
+const curveOf = power => Uint8Array.from({ length: 256 }, (_, v) => Math.round(255 * (v / 255) ** power));
+
+function darkenHairlines({ width: W, height: H, data }) {
+  const curve = curveOf(DARKEN);
+  const out = Uint8Array.from(data), side = 2 * W;
+  for (let y = 2; y < H - 2; y++) for (let x = 2, k = y * W + 2; x < W - 2; x++, k++) {
+    const v = data[k];
+    // diagonally too: where a barline crosses a staff line, only the corners are paper
+    if (v <= PAPER && [side, 2, side + 2, side - 2].some(d => data[k - d] > PAPER && data[k + d] > PAPER)) out[k] = curve[v];
+  }
+  return { width: W, height: H, data: out };
+}
+
+/** The usual darkness of the staff lines in `img` where `staves` say they run. */
+function lineLevel(img, staves) {
+  const { width: W, height: H, data } = img, found = [];
+  for (const s of staves) for (let x = Math.ceil(s.x0); x < s.x1; x += 7) {
+    const c = s.centre(x);
+    for (let k = -2; k <= 2; k++) {
+      const y = Math.round(c + k * s.sp);
+      let darkest = 255;
+      for (let v = Math.max(0, y - 1); v <= Math.min(H - 1, y + 1); v++) darkest = Math.min(darkest, data[v * W + x]);
+      found.push(darkest);
+    }
+  }
+  return found.length ? median(found) : 0;
+}
+
+/**
+ * The page with its hairlines darkened, where the staff lines are so faint that staves would be missed or
+ * read without their barlines; otherwise the page itself. `staves` are those found on the returned picture.
+ */
+export function solidPage(img) {
+  const plain = findStaves(img);
+  // lines printed black need no second look
+  if (plain.length && lineLevel(img, plain) < BLACK) return { image: img, staves: plain };
+  const dark = darkenHairlines(img);
+  const staves = findStaves(dark);
+  if (!(staves.length > plain.length || staves.length && lineLevel(img, staves) > FAINT)) return { image: img, staves: plain };
+  if (staves[0].sp >= TINY) return { image: dark, staves };
+  // in a very small picture the notes are as faint as the lines: darken everything a little first
+  const curve = curveOf(2);
+  const heavy = darkenHairlines({ width: img.width, height: img.height, data: img.data.map(v => curve[v]) });
+  const found = findStaves(heavy);
+  return found.length >= staves.length ? { image: heavy, staves: found } : { image: dark, staves };
 }
 
 /** Is there a continuous vertical stroke joining the left edges of two staves (brace / grand staff)? */

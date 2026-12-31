@@ -35,6 +35,10 @@ export function sharpen({ width, height, data }, amount) {
 }
 
 const offBeat = m => m.warnings.some(w => w.startsWith('beats '));
+/** Measures that add up, less those that do not. */
+const score = r => r.measures.length - 2 * r.measures.filter(offBeat).length;
+/** Better by at least two, so that a reading is not swapped for one odd measure. */
+export const clearlyBetter = (second, first) => score(second) >= score(first) + 2;
 
 /**
  * The thin strokes of a soft or small picture can be too faint for a reader's fixed levels. Where measures
@@ -44,9 +48,8 @@ const offBeat = m => m.warnings.some(w => w.startsWith('beats '));
 export function readSharper(img, read) {
   const first = read(img), bad = first.measures.filter(offBeat).length;
   if (first.measures.length && bad < 2) return first;
-  const score = r => r.measures.length - 2 * r.measures.filter(offBeat).length;
   const second = read(sharpen(img, 1.5));
-  return score(second) >= score(first) + 2 ? second : first;
+  return clearlyBetter(second, first) ? second : first;
 }
 
 export function binarize(img, threshold = 128) {

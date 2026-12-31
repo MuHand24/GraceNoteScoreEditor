@@ -5,7 +5,9 @@
 // prepare(gray) -> { image, changed, angle, bend, lit, toPage(x, y) }
 // A page that needs nothing is returned as the very same object, and weak evidence means "needs nothing".
 
-const MAX_PIXELS = 16e6, SAMPLE = 60000;
+const MAX_PIXELS = 16e6, SAMPLE = 60000, GREY_PRINT = 1.8;
+// What a bend may be, as shares of the page width: less is not worth a resampling, more is no sheet of paper.
+const LEAST_BEND = .006, MOST_BEND = .025;
 const clamp = (v, lo, hi) => v < lo ? lo : v > hi ? hi : v;
 const quantile = (values, q) => { const s = [...values].sort((a, b) => a - b); return s[Math.min(s.length - 1, Math.floor(q * s.length))]; };
 
@@ -164,16 +166,22 @@ function relight(image) {
 
 // ---- shape ----
 
-/** Ink of a reduced copy (about 1100 px wide) as points [x, y, weight] in page pixels. */
+/**
+ * Ink of a reduced copy (about 1100 px wide) as points [x, y, weight] in page pixels. Hairline grey staff
+ * lines are the straightest thing on a page and must not be missed: where counting every clearly grey place
+ * finds far more than counting the dark ones, the print itself is grey, and all of it counts.
+ */
 function inkPoints({ width: W, height: H, data }) {
   const f = Math.max(1, Math.round(W / 1100)), w = Math.floor(W / f), h = Math.floor(H / f);
-  const xs = [], ys = [], ws = [];
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+  // [level below which a pixel is ink, least share of it in a point]
+  const levels = [[200, .12], [235, .07]].map(([paper, least]) => ({ paper, least, xs: [], ys: [], ws: [] }));
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) for (const { paper, least, xs, ys, ws } of levels) {
     let sum = 0;
-    for (let j = 0; j < f; j++) for (let i = 0; i < f; i++) sum += Math.max(0, 200 - data[(y * f + j) * W + x * f + i]);
-    const v = sum / (f * f * 200);
-    if (v > .12) { xs.push((x + .5) * f); ys.push((y + .5) * f); ws.push(v); }
+    for (let j = 0; j < f; j++) for (let i = 0; i < f; i++) sum += Math.max(0, paper - data[(y * f + j) * W + x * f + i]);
+    const v = sum / (f * f * paper);
+    if (v > least) { xs.push((x + .5) * f); ys.push((y + .5) * f); ws.push(v); }
   }
+  const [dark, grey] = levels, { xs, ys, ws } = grey.xs.length > dark.xs.length * GREY_PRINT ? grey : dark;
   // a dense page says no more about its shape than every third or fourth point of it does
   const every = Math.max(1, Math.ceil(xs.length / SAMPLE)), some = list => Float32Array.from({ length: Math.ceil(list.length / every) }, (_, i) => list[i * every]);
   return { f, n: Math.ceil(xs.length / every), x: some(xs), y: some(ys), w: some(ws), dense: xs.length / (w * h) };
@@ -244,10 +252,21 @@ function findBend(x, y, weights, W, H, unit) {
       }
     }
   }
-  // the farthest any point of the page would be moved
-  let most = 0;
-  for (let u = -1; u <= 1; u += .1) for (const v of [-1, 0, 1]) most = Math.max(most, Math.abs(shiftAt(c, u, v)));
-  return { c, gain: top / level, most };
+  return { c, gain: top / level };
+}
+
+/**
+ * How much of a field is more than a straight slope: a turned page fitted by a field is nearly all slope,
+ * and only rotation may deal with that (it brings the upright strokes upright too).
+ * -> the field with the farthest it moves a point (most) and the same without its slope (left).
+ */
+function measure({ c, gain }, W) {
+  const farthest = field => {
+    let far = 0;
+    for (let u = -1; u <= 1; u += .1) for (const v of [-1, 0, 1]) far = Math.max(far, Math.abs(shiftAt(field, u, v)));
+    return far;
+  };
+  return { c, gain, most: farthest(c), left: farthest([0, ...c.slice(1)]) };
 }
 
 /** Slope of the rows and how they bend, or null when the page is level and flat (or says too little). */
@@ -257,20 +276,24 @@ function findShape(image) {
   if (pts.n < 1500 || pts.dense > .4) return null;
   const turn = findAngle(pts, W, H);
   const slanted = Math.abs(turn.angle) >= .35 * Math.PI / 180 && turn.gain >= 1.05;
-  // Rows that bend can pull the best single angle well away from level, and from there the search for the
-  // bend may not find its way back: try it from level too, and keep what ends up sharpest.
-  const starts = (slanted ? [[turn.angle, turn.gain], [0, 1]] : [[0, 1]]).map(([angle, gain]) => {
+  const search = angle => {
     const c = Math.cos(angle), s = Math.sin(angle);
     const x = Float32Array.from({ length: pts.n }, (_, i) => (pts.x[i] - W / 2) * c + (pts.y[i] - H / 2) * s + W / 2);
     const y = Float32Array.from({ length: pts.n }, (_, i) => (pts.y[i] - H / 2) * c - (pts.x[i] - W / 2) * s + H / 2);
-    let bend = findBend(x, y, pts.w, W, H, pts.f);
-    // on a page already known to be out of true, less is enough to believe it is bent as well; a bend under
-    // 0.6% of the width the readers follow by themselves, and resampling would only soften the page
-    if (bend.gain < (slanted ? 1.05 : 1.12) || bend.most < W * .006) bend = null;
-    return { angle, bend, pts, total: gain * (bend?.gain ?? 1) };
-  });
-  const best = starts.reduce((a, b) => b.total > a.total ? b : a);
-  return best.angle || best.bend ? best : null;
+    const found = measure(findBend(x, y, pts.w, W, H, pts.f), W);
+    // on a page already known to be out of true, less is enough to believe it is bent as well; a slight bend
+    // the readers follow by themselves, and resampling would only soften the page
+    const believed = found.gain >= (slanted ? 1.05 : 1.12) && found.most >= W * LEAST_BEND && found.most <= W * MOST_BEND
+      // from level, a field that is nearly all slope is just a turned page
+      && (angle !== 0 || found.left >= W * LEAST_BEND / 2 && found.left >= found.most * .3);
+    return believed ? { angle, bend: found, pts, total: (angle ? turn.gain : 1) * found.gain } : null;
+  };
+  // Rows that bend can pull the best single angle well away from level, and from there the search for the
+  // bend may not find its way back: try it from level too, and keep what ends up sharpest. A slope alone is
+  // always the rotation that was measured, never a field.
+  const rotation = slanted ? { angle: turn.angle, bend: null, pts, total: turn.gain } : null;
+  const found = [rotation, search(0), slanted ? search(turn.angle) : null].filter(Boolean);
+  return found.length ? found.reduce((a, b) => b.total > a.total ? b : a) : null;
 }
 
 /** One resampling for rotation and bend together. The page grows when turned ink would fall off it. */

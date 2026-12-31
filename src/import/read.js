@@ -1,6 +1,6 @@
 // Page images -> Score. The recognition itself runs in a Web Worker so the page stays responsive.
 import { prepare } from '../reader/prepare.js';
-import { findStaves } from '../reader/staff-lines.js';
+import { findStaves, solidPage } from '../reader/staff-lines.js';
 import { BASELINE } from './pdftext.js';
 import { sharpen } from '../reader/image.js';
 import { readJianpu } from '../reader/jianpu.js';
@@ -10,9 +10,9 @@ import { repaint } from './load.js';
 
 /** 'staff' when the page has five-line staves running over a good part of its width. */
 export function detectNotation(image) {
-  const wide = img => findStaves(img).some(s => s.x1 - s.x0 > img.width * .4);
-  // the thin lines of a small, soft picture only show once it is sharpened
-  return wide(image) || wide(sharpen(image, 1.5)) ? 'staff' : 'jianpu';
+  const wide = staves => staves.some(s => s.x1 - s.x0 > image.width * .4);
+  // faint hairlines only show once darkened, the thin lines of a small, soft picture once it is sharpened
+  return wide(findStaves(image)) || wide(solidPage(image).staves) || wide(findStaves(sharpen(image, 1.5))) ? 'staff' : 'jianpu';
 }
 
 /**
