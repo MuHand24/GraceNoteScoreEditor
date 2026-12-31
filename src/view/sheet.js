@@ -4,6 +4,7 @@ import { engraveJianpu } from './jianpu.js';
 import { sectionRanges } from './playback.js';
 import { colorOf } from '../core/sections.js';
 import { parseCredits, upgradeScore } from '../core/credits.js';
+import { keyAt } from '../core/score.js';
 
 export const PAGE = { w: 595, h: 842 };
 const MARGIN = 34;
@@ -122,10 +123,11 @@ function footer(svg, lines, dateLabel) {
   if (dateLabel) addText(svg, PAGE.w - MARGIN, BASE, dateLabel, { size: 9 }, { 'text-anchor': 'end' });
 }
 
-function header(svg, score, { order, pageText, first, jianpu }) {
+function header(svg, score, { order, pageText, first, key = score.key, jianpu }) {
   const right = PAGE.w - MARGIN, width = right - MARGIN;
-  const info = [jianpu ? `1=${score.key}` : `Key ${score.key}`];
-  if (score.originalKey && score.originalKey !== score.key) info.push(`原調 ${score.originalKey}`);
+  const firstKey = keyAt(score, 0);
+  const info = [jianpu ? `1=${key}` : `Key ${key}`];
+  if (key === firstKey && score.originalKey && score.originalKey !== key) info.push(`原調 ${score.originalKey}`);
   if (score.tempo) info.push(`♩= ${score.tempo}`);
   const infoStyle = { size: 11, weight: 700, font: `Arial,${TEXT_FONT}` };
   const infoText = info.join('   ');
@@ -157,14 +159,15 @@ export function renderSheet(score, { order, dateLabel, pageLabel, originalKey, n
   const legal = copyrightLines(info);
   const bottom = BASE - LEADING * legal.length - 9; // above the footer
 
+  const pageKey = system => keyAt(score, system?.measures[0] ?? 0);
   // Paginate with a scratch page to learn the header height.
-  const top = first => header(newPage(), info, { order: line, first, pageText: '9/9', jianpu });
+  const top = (first, key) => header(newPage(), info, { order: line, first, key, pageText: '9/9', jianpu });
   const paginate = (systems, scale, gap) => {
     const pages = [[]];
-    let y = top(true);
+    let y = top(true, pageKey(systems[0]));
     for (const system of systems) {
       const h = system.height * scale;
-      if (pages.at(-1).length && y + h > bottom) { pages.push([]); y = top(false); }
+      if (pages.at(-1).length && y + h > bottom) { pages.push([]); y = top(false, pageKey(system)); }
       pages.at(-1).push(system);
       y += h + gap;
     }
@@ -192,7 +195,7 @@ export function renderSheet(score, { order, dateLabel, pageLabel, originalKey, n
     svg.setAttribute('viewBox', `0 0 ${PAGE.w} ${PAGE.h}`);
     el(svg, 'rect', { x: 0, y: 0, width: PAGE.w, height: PAGE.h, fill: '#fff', stroke: 'none' });
     const pageText = pages.length > 1 ? (pageLabel ? pageLabel(i + 1, pages.length) : `${i + 1}/${pages.length}`) : '';
-    let cy = header(svg, info, { order: line, first: i === 0, pageText, jianpu });
+    let cy = header(svg, info, { order: line, first: i === 0, key: pageKey(list[0]), pageText, jianpu });
     const body = ctx.openGroup();
     body.setAttribute('transform', `scale(${scale})`);
     for (const system of list) {
