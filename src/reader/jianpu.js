@@ -7,9 +7,11 @@
 import { resizeToWidth, binarize, components, readSharper } from './image.js';
 import { glyphGrid, matcher } from './jianpu-glyphs.js';
 import { DIGITS, LETTERS } from './jianpu-templates.js';
+import { APP_LETTERS } from './jianpu-app-letters.js';
 
 const WIDTH = 1786, LINE_LEVEL = 175;
-const classifyDigit = matcher(DIGITS), classifyLetter = matcher(LETTERS);
+const classifyDigit = matcher(DIGITS), classifyLetter = matcher(Object.fromEntries(Object.keys({ ...LETTERS, ...APP_LETTERS })
+  .map(k => [k, [...LETTERS[k] ?? [], ...APP_LETTERS[k] ?? []]])));
 
 const median = a => { const s = [...a].sort((x, y) => x - y); return s.length ? s[s.length >> 1] : 0; };
 const boxW = c => c.x1 - c.x0, boxH = c => c.y1 - c.y0;
@@ -285,7 +287,8 @@ function readRow(mask, faint, comps, row, dh, upscaled) {
   }
   // a key change printed inside the row ("1= C") is not music
   const changes = keyMarks(near.filter(c => Math.abs(midY(c) - cy) < 1.6 * dh), W, dh).filter(m => Math.abs(m.cy - cy) < .4 * dh);
-  const inChange = x => changes.some(m => x >= m.x0 && x <= m.x1);
+  const marks = [...changes, ...timeMarks(near.filter(c => Math.abs(midY(c) - cy) < 1.2 * dh), dh)];
+  const inChange = x => marks.some(m => x >= m.x0 && x <= m.x1);
   digits.splice(0, digits.length, ...digits.filter(c => !inChange(midX(c))));
   digits.sort((a, b) => a.x0 - b.x0);
   const lines = horizontalStrokes(faint, bot + 1, bot + 1.1 * dh, .62 * dh).filter(s => s.y1 - s.y0 < .25 * dh
@@ -463,6 +466,15 @@ function token(n) {
 
 const beatsOf = n => (.5 ** n.under * [1, 1.5, 1.75][n.aug] + n.dashes) * (n.triplet ? 2 / 3 : 1);
 
+/** Time signatures printed inside a row: a short rule with a small number right above and right below it. */
+function timeMarks(comps, dh) {
+  return comps.filter(c => boxH(c) <= .2 * dh && boxW(c) >= .45 * dh && boxW(c) <= 1.8 * dh).flatMap(bar => {
+    const beside = above => comps.some(c => boxH(c) > .3 * dh && boxH(c) < .85 * dh && c.x0 >= bar.x0 - .3 * dh && c.x1 <= bar.x1 + .3 * dh
+      && (above ? c.y1 <= bar.y0 && bar.y0 - c.y1 < .25 * dh : c.y0 >= bar.y1 && c.y0 - bar.y1 < .25 * dh));
+    return beside(true) && beside(false) ? [{ x0: bar.x0 - .3 * dh, x1: bar.x1 + .3 * dh }] : [];
+  });
+}
+
 /** Time signature from the small stacked numbers in the header, if they can be read. */
 function readTime(comps, firstRowTop, W, dh) {
   for (const bar of comps) {
@@ -496,7 +508,9 @@ function keyMarks(comps, W, dh) {
     const letter = right.find(c => boxH(c) > .55 * dh && Math.abs(midY(c) - cy) < .35 * dh);
     let key = null;
     if (letter && classifyLetter(glyphGrid(letter, W)).score > .65) {
-      const sign = right.find(c => c !== letter && c.x1 <= letter.x0 + 2 && midY(c) < midY(letter));
+      // the sign is printed before the letter ("bE") or, by some programs, after it ("Eb")
+      const sign = right.find(c => c !== letter && c.x1 <= letter.x0 + 2 && midY(c) < midY(letter))
+        ?? right.find(c => c.x0 >= letter.x1 - 2 && c.x0 - letter.x1 < .5 * dh && boxH(c) > .5 * dh && boxW(c) < .9 * boxH(c) && Math.abs(midY(c) - cy) < .5 * dh);
       let prefix = '';
       if (sign) {
         let ink = 0; for (const p of sign.pixels) if (p % W >= midX(sign) && ((p / W) | 0) < sign.y0 + boxH(sign) * .35) ink++;
@@ -613,6 +627,8 @@ function readPage(img) {
     if (!fine[i]) m.warnings.unshift(`beats ${+m.beats.toFixed(3)}, expected ${full}`);
     delete m.beats;
   });
-  const header = keyMarks(comps.filter(c => c.y1 < top), W, dh).find(m => m.x0 < W * .3 && m.key);
+  // usually at the left above the music; some programs (this one too) print it at the right
+  const printed = keyMarks(comps.filter(c => c.y1 < top), W, dh).filter(m => m.key);
+  const header = printed.find(m => m.x0 < W * .3) ?? printed.find(m => m.x0 > W * .7);
   return { notation: 'jianpu', key: header?.key ?? null, time, measures };
 }

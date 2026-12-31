@@ -143,7 +143,7 @@ test('review items: differences, beats and warnings can each be settled', () => 
   ]);
   assert.equal(score.review.length, 1);
   const items = L.reviewItems(score);
-  assert.deepEqual(items.map(i => [i.kind, i.m]), [['diff', 0], ['beats', 1], ['warn', 1]]);
+  assert.deepEqual(items.map(i => [i.kind, i.m]), [['diff', 0], ['beats', 1], ['warn', 1], ['beats', 2]]);
   assert.deepEqual(L.diffLabels(items[0].program, items[0].ai), { program: 'E4 四分', ai: 'G4 四分' });
   const adopted = L.adoptAI(setNote(score, 0, 2, { lyrics: ['la'] }), items[0]);
   assert.equal(adopted.measures[0].notes[2].p.step, 'G');

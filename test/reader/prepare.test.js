@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { prepare } from '../../src/reader/prepare.js';
 import { readSharper, sharpen } from '../../src/reader/image.js';
-import { restType } from '../../src/reader/staff-symbols.js';
+import { restType, blockRests, beamsAt, findBeams } from '../../src/reader/staff-symbols.js';
 import { preparePages, readImages } from '../../src/import/read.js';
 import { staffPage, jianpuPage } from '../../tools/drawn.js';
 
@@ -208,4 +208,53 @@ test('a turned page is rotated, never bent, also a landscape one', () => {
     }
     assert.equal(measures.length, 20);
   }
+});
+
+test('a half note behind a natural is read', () => {
+  const { image, measures } = staffPage({ naturals: true });
+  for (const deg of [0, 2]) {
+    const out = readImages([deg ? rotated(image, deg) : image]);
+    // every half note, each behind its natural
+    const read = out.readings[0].measures.map(m => m.notes).join(' ').split(' ');
+    const halves = text => text.filter(t => /n\d\/h/.test(t)).length;
+    assert.equal(halves(read), halves(measures.join(' ').split(' ')), `${deg} degrees`);
+  }
+});
+
+test('a jianpu page with its key at the right and a time signature in the first row', () => {
+  for (const key of ['G', 'B', 'E']) {
+    const { image, measures } = jianpuPage({ key });
+    const [read] = readImages([image], { kind: 'jianpu' }).readings;
+    assert.equal(read.key, key);
+    assert.equal(read.measures.length, 20);
+    assert.equal(read.measures[0].notes, measures[0], 'the signature is no note');
+  }
+});
+
+/** An empty staff strip (spacing 20, middle line at row 160) with filled rectangles. */
+function strip(...rects) {
+  const w = 200, ink = new Uint8Array(w * 320);
+  for (const [x0, y0, x1, y1] of rects) for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) ink[y * w + x] = 1;
+  return { w, ink };
+}
+
+test('a half rest is counted once', () => {
+  const { w, ink } = strip([80, 150, 104, 160]);
+  const found = blockRests(ink, w, { rows: [120, 140, 160, 180, 200], thick: 2 }, 0);
+  assert.equal(found.filter(r => r.type === 'h').length, 1);
+});
+
+test('lettering under a stem is no flag, a flag is', () => {
+  const head = { x: 90, y: 130, size: 1, dir: 'down', stem: { xa: 79, xb: 81, y0: 130, y1: 201 } };
+  const stem = [79, 130, 82, 201];
+  const flagged = strip(stem, [82, 190, 96, 201]);
+  assert.equal(beamsAt(flagged.clean ?? flagged.ink, flagged.w, head, [head]), 1);
+  const lettered = strip(stem, [70, 201, 96, 204], [85, 208, 96, 212]);
+  assert.equal(beamsAt(lettered.ink, lettered.w, head, [head]), 0);
+});
+
+test('the outline of a flag beside its stem makes no beam', () => {
+  const { w, ink } = strip([60, 190, 82, 201]);
+  const stems = [{ x: 61, y0: 130, y1: 201 }, { x: 81, y0: 150, y1: 201 }];
+  assert.equal(findBeams(ink, w, stems).length, 0);
 });

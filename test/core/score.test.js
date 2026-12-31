@@ -31,6 +31,13 @@ test('pickup, split and last measures are not errors', () => {
   assert.deepEqual(S.checkBeats(s), [{ i: 3, have: 2, want: 4 }]);
 });
 
+test('a short last measure is an error unless it completes the pickup', () => {
+  const half = () => full().slice(0, 2);
+  assert.deepEqual(S.checkBeats(score({ notes: full() }, { notes: full() }, { notes: half() })).map(b => b.i), [2]);
+  assert.deepEqual(S.checkBeats(score({ notes: [q('G')] }, { notes: full() }, { notes: full().slice(0, 3) })), []);
+  assert.deepEqual(S.checkBeats(score({ notes: [q('G')] }, { notes: full() }, { notes: half() })).map(b => b.i), [2]);
+});
+
 test('edits are pure', () => {
   const a = score({ notes: full() }, { notes: full() });
   const b = S.setNote(a, 0, 0, { d: 'h' });

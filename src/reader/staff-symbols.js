@@ -56,7 +56,9 @@ function fillHoles(ink, w) {
     });
     const upright = x => px.reduce((n, p) => n + (p % w === x), 0) > (y1 - y0 + 1) * .7;
     if ((upright(x0) || upright(x1)) && lineAt(y0 - 1) && lineAt(y1 + 1)) continue;
-    holes.push({ x0, x1: x1 + 1, y0, y1: y1 + 1, px });
+    // the hole of a note head ends in a curve on both sides
+    const straight = x => px.reduce((n, p) => n + (p % w === x || p % w === x + 1), 0) > (y1 - y0 + 1) * 1.3;
+    holes.push({ x0, x1: x1 + 1, y0, y1: y1 + 1, px, oval: !straight(x0) && !straight(x1 - 1) });
     for (const p of px) filled[p] = 1;
   }
   // close the staff line that separates two halves of a hole
@@ -65,7 +67,10 @@ function fillHoles(ink, w) {
     if (gap < 0 || gap > SP * .3 || Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) < 3) continue;
     for (let x = Math.max(a.x0, b.x0); x < Math.min(a.x1, b.x1); x++) for (let y = a.y1; y < b.y0; y++) filled[y * w + x] = 1;
   }
-  return { filled, holes };
+  // the same with the oval holes only: paper shut in against an accidental cannot then join it to its note
+  const ovals = Uint8Array.from(ink);
+  for (const h of holes) if (h.oval) for (const p of h.px) ovals[p] = 1;
+  return { filled, ovals, holes };
 }
 
 /** Thin vertical strokes (stems, barlines): { x, y0, y1, width }. */
@@ -97,6 +102,10 @@ const count = (ink, w, x0, x1, y0, y1) => {
 
 /* ---------- beams ---------- */
 
+// Two beamed stems stand at least this far apart. A flag's own outline, nearly upright about a head's
+// width from its stem, must not count as a second one: the head between them would pass for a beam.
+const APART = SP * 1.2;
+
 /** Beams: pairs of stem tips joined by a thick bar. Returns { a, b } tip points, left to right. */
 export function findBeams(clean, w, stems) {
   const tips = stems.flatMap(s => [{ x: s.x, y: s.y0, stem: s, into: 1 }, { x: s.x, y: s.y1 - 1, stem: s, into: -1 }]).sort((p, q) => p.x - q.x);
@@ -109,7 +118,7 @@ export function findBeams(clean, w, stems) {
     return b - a + 1;
   };
   for (const a of tips) for (const b of tips) {
-    if (b.into !== a.into || b.x - a.x < SP * .9 || b.x - a.x > SP * 5 || Math.abs(b.y - a.y) > SP * 2) continue;
+    if (b.into !== a.into || b.x - a.x < APART || b.x - a.x > SP * 5 || Math.abs(b.y - a.y) > SP * 2) continue;
     let solid = true;
     for (let x = Math.ceil(a.x) + 3; solid && x <= b.x - 3; x++) {
       const y = a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x);
@@ -189,7 +198,11 @@ function ledgersOk(ink, w, head) {
       while (b < w - 1 && ink[row + b + 1]) b++;
       shortest = Math.min(shortest, b - a);
     }
-    return best > .75 && shortest < SP * 2.8;
+    // a ledger line through a head above the staff sticks out to its left: without that, what stands there is
+    // the small note of a tempo mark (to its right comes the "=") or other print
+    const through = s > 8 && Math.abs(step - s) < .6;
+    const beside = [-.7, -.75, -.8].some(dx => [-3, -2, -1, 0, 1, 2, 3].some(d => ink[(y + d) * w + Math.round(head.x + dx * SP)]));
+    return best > .75 && shortest < SP * 2.8 && (!through || beside);
   });
 }
 
@@ -225,7 +238,7 @@ export function findHeads(ink, w, from, lines, clean, gray) {
     const tips = stems.map(s => ({ x: s.x, y: Math.abs(s.y0 - h.y) < Math.abs(s.y1 - h.y) ? s.y0 : s.y1 }))
       .filter(t => Math.abs(t.y - h.y) < SP * .75 && Math.abs(t.x - h.x) < SP * 3);
     return tips.some(a => tips.some(b => {
-      if (!(a.x < h.x && b.x > h.x) || b.x - a.x < SP * .9) return false;
+      if (!(a.x < h.x && b.x > h.x) || b.x - a.x < APART) return false;
       for (let x = Math.ceil(a.x); x <= b.x; x++) {
         const y = Math.round(h.y + (b.y - a.y) * (x - h.x) / (b.x - a.x));
         if ([-3, 0, 3].filter(d => clean[(y + d) * w + x]).length < 2) return false;
@@ -250,7 +263,7 @@ export function findHeads(ink, w, from, lines, clean, gray) {
   }
 
   // thin outlines of hollow heads fade out on small scans too: close them with the lighter mask
-  const { filled, holes } = fillHoles(light, w);
+  const { filled, ovals, holes } = fillHoles(light, w);
   /** Centre x of the hole(s) inside a blob, or null if it has none. */
   const holeAt = h => {
     const hs = holes.filter(o => Math.abs((o.x0 + o.x1) / 2 - h.x) < SP * .5 && Math.abs((o.y0 + o.y1) / 2 - h.y) < SP * .55);
@@ -271,6 +284,16 @@ export function findHeads(ink, w, from, lines, clean, gray) {
     // (a printed accidental, seen as an upright stroke, may stand close on the left)
     const signed = stems.some(s => s.x < centre - SP * .8 && s.x > centre - SP * 2.2 && s.y1 - s.y0 > SP * 1.6 && s.y1 - s.y0 < SP * 3.2 && s.y0 < h.y && s.y1 > h.y);
     if (wall(-.75, -.4) > .5 && wall(.4, .75) > .5 && (signed || wall(-1.3, -1.05) < .3) && wall(1.05, 1.3) < .3) add(h, { filled: false, whole: true });
+  }
+
+  // half notes hidden in a blob with what stands before them: look again with the oval holes alone filled
+  // (also on the normal mask: in a very small picture the lighter one closes the holes up)
+  const firm = fillHoles(ink, w);
+  const inside = (list, h) => list.some(o => Math.abs((o.x0 + o.x1) / 2 - h.x) < SP * .5 && Math.abs((o.y0 + o.y1) / 2 - h.y) < SP * .55 && o.px.length > SP * SP * .07);
+  for (const h of [ovals, firm.ovals].flatMap(mask => headBlobs(erode(mask, w, ellipse(.43, .29, -22), 3), w, 1.5, .85))) {
+    if (!inRange(h) || near(h, 1) || !inside(holes, h) && !inside(firm.holes, h)) continue;
+    const a = stemFor(h, stems, 1);
+    if (a) add(h, { ...a, filled: false });
   }
 
   // cue-size heads (introductions printed small)
@@ -323,20 +346,24 @@ export function beamsAt(clean, w, head, heads) {
     const found = [];
     for (const off of [3, 5, 7]) {
       const x = Math.round(side < 0 ? s.xa - off : s.xb + off);
-      let run = 0, n = 0, gapped = 0;
+      let run = 0, n = 0, gapped = 0, past = 0;
+      // the tip is the outer edge of a flag or beam: ink lying mostly past it is print under or over the note
+      const within = () => past <= run / 2;
       for (let k = -5; k <= reach; k++) {
         const y = Math.round(tip + dir * k);
         const on = y >= 0 && y < HEIGHT && clean[y * w + x];
-        if (on) { run++; gapped = 0; } else {
-          if (run >= minT) n += run > SP * 1.45 * head.size ? 3 : run > SP * .88 * head.size ? 2 : 1;
-          run = 0; gapped++;
+        if (on) { run++; gapped = 0; if (k < -1) past++; } else {
+          if (run >= minT && within()) n += run > SP * 1.45 * head.size ? 3 : run > SP * .88 * head.size ? 2 : 1;
+          run = 0; gapped++; past = 0;
         }
       }
-      if (run >= minT && run < SP * .9) n++;
+      if (run >= minT && run < SP * .9 && within()) n++;
       found.push(n);
     }
+    // a flag or beam starts at the stem: nothing right beside it means lettering a little further off
+    const beside = found[0];
     found.sort((a, b) => a - b);
-    counts.push(found[1]);
+    counts.push(beside ? found[1] : 0);
   }
   return Math.min(3, Math.max(...counts));
 }
@@ -399,8 +426,11 @@ export function blockRests(ink, w, lines, from) {
       if (on && start < 0) start = x;
       if (!on && start >= 0) {
         const len = x - start;
+        const mid = (start + x) / 2;
         if (len > SP * min && len < SP * max && count(ink, w, start, x, beyond, beyond + 2) < .25 &&
-          count(ink, w, start - 5, start - 2, ya + 1, yb) < .5 && count(ink, w, x + 2, x + 5, ya + 1, yb) < .5) out.push({ x: (start + x) / 2, y, type });
+          count(ink, w, start - 5, start - 2, ya + 1, yb) < .5 && count(ink, w, x + 2, x + 5, ya + 1, yb) < .5 &&
+          // a rest of full size passes for a cue-size one too: count it once
+          !out.some(o => o.type === type && Math.abs(o.x - mid) < SP)) out.push({ x: mid, y, type });
         start = -1;
       }
     }

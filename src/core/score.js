@@ -68,14 +68,19 @@ export const timeAt = (score, i) => inForce(score, i, 'time');
 export const expectedBeats = (score, i) => beatsOfTime(timeAt(score, i));
 
 /**
- * Measures whose length is wrong: [{ i, have, want }]. A pickup, a short last measure and the two
- * halves of a measure split by a line break, double bar or repeat sign are not errors.
+ * Measures whose length is wrong: [{ i, have, want }]. A pickup, the last measure that completes it and the
+ * two halves of a measure split by a line break, double bar or repeat sign are not errors. A short last
+ * measure without a pickup to complete is: a note was probably missed there.
  */
 export function checkBeats(score) {
   const ms = score.measures;
   const all = ms.map((m, i) => ({ i, have: measureBeats(m), want: expectedBeats(score, i) }));
   const fine = all.map(a => same(a.have, a.want));
-  if (ms.length > 1) for (const i of [0, ms.length - 1]) if (all[i].have < all[i].want && all[i].have > 0) fine[i] = true;
+  const short = a => a.have > 0 && a.have < a.want, first = all[0], last = all[all.length - 1];
+  if (ms.length > 1 && short(first)) {
+    fine[0] = true;
+    if (same(first.have + last.have, last.want)) fine[all.length - 1] = true;
+  }
   for (let i = 1; i < ms.length; i++) {
     const a = all[i - 1], b = all[i];
     // the pickup and last measure are fine on their own but may still pair with a neighbour
