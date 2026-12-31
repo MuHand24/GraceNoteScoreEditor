@@ -3,7 +3,7 @@ import { h, replace, icon, noteIcon } from './dom.js';
 import { button, primary, iconButton, segmented, field, select, openMenu, attachMenu, dialog, actions, orderEditor, empty, toast, whenCalm } from './widgets.js';
 import {
   orderOf, printedOrder, keyStep, pitchMapper, stepPitch, nearestPitch, onsetOf, neighbour, noteText, diffLabels,
-  reviewItems, dismissItem, adoptAI, transposeReview, dateLabel, inWeek, lastSong, whereLabel, withLineBreaks,
+  reviewItems, dismissItem, adoptAI, transposeReview, dateLabel, inWeek, lastSong, whereLabel, withLineBreaks, layoutSignature,
 } from './logic.js';
 import { downloadMusicXML } from './songs.js';
 import { transposeScore, setNote, insertNote, deleteNote, insertMeasure, deleteMeasure, setMeasure, setChord, setLyric, newNote, keyAt } from '../core/score.js';
@@ -43,7 +43,7 @@ export async function show(el, ctx, { id, query }) {
     const previous = last();
     // back with its week, or the change would go into the master; a week that is gone is reported below
     if (previous && (await store.listSongs()).some(s => s.id === previous.id)) {
-      return ctx.go(`#/edit/${encodeURIComponent(previous.id)}${previous.week ? `?week=${encodeURIComponent(previous.week)}` : ''}`);
+      return ctx.replace(`#/edit/${encodeURIComponent(previous.id)}${previous.week ? `?week=${encodeURIComponent(previous.week)}` : ''}`);
     }
     return chooser(el, ctx);
   }
@@ -217,7 +217,7 @@ export async function show(el, ctx, { id, query }) {
   const rereadItem = () => originals.length && { label: '重新讀取文字', run: rereadText };
   const menuTitle = () => {
     const { m, n } = selected;
-    return n === null ? `第 ${m + 1} 小節` : `第 ${m + 1} 小節・${noteText(view().measures[m].notes[n])}`;
+    return n === null ? `第 ${m + 1} 小節` : `第 ${m + 1} 小節，${noteText(view().measures[m].notes[n])}`;
   };
   function selectionItems(x, y) {
     const { m, n } = selected;
@@ -252,8 +252,6 @@ export async function show(el, ctx, { id, query }) {
   function moreMenu(x, y, from) {
     const phone = narrow.matches;
     openMenu(x, y, selected ? menuTitle() : '更多', [
-      phone && { label: '復原', disabled: pos === 0, run: () => jump(-1) },
-      phone && { label: '重做', disabled: pos === history.length - 1, run: () => jump(1) },
       phone && { label: player ? '停止播放' : '播放旋律', run: togglePlay },
       phone && '-',
       ...(selected ? selectionItems(x, y) : phone ? [
@@ -261,7 +259,6 @@ export async function show(el, ctx, { id, query }) {
         { label: '加小節', run: () => addMeasure() },
       ] : []),
       '-',
-      phone && { label: '排列歌序…', run: orderDialog },
       phone && { label: '歌曲資料', run: showData },
       phone && { label: '匯出 PDF', run: () => ctx.go(exportHash()) },
       { label: '下載 MusicXML', run: download },
@@ -355,8 +352,10 @@ export async function show(el, ctx, { id, query }) {
   /** The same for the page, where it scrolls: the box must not be under the bars at its top or bottom. */
   function reveal(box) {
     intoView(scoreScroll, box);
-    const top = scoreArea.getBoundingClientRect().top + box.y - scoreScroll.scrollTop;
-    const under = narrow.matches ? head.offsetHeight : toolbar.getBoundingClientRect().height + (document.querySelector('.top')?.offsetHeight ?? 0);
+    // where the area is now says how far its own scroller has moved it
+    const top = scoreArea.getBoundingClientRect().top + box.y;
+    const under = narrow.matches ? head.offsetHeight
+      : (document.querySelector('.top')?.offsetHeight ?? 0) + (getComputedStyle(toolbar).position === 'sticky' ? toolbar.offsetHeight : 0);
     const over = innerHeight - (dock.offsetHeight || 0) - (reviewBar.offsetHeight || 0);
     if (top < under || top + Math.min(box.h, over - under) > over) scrollBy(0, top - under - 8);
   }
@@ -364,6 +363,13 @@ export async function show(el, ctx, { id, query }) {
     const box = m === null ? null : boxes?.measureBoxes.find(b => b.m === m);
     playMark.hidden = !box;
     if (box) { place(playMark, box); reveal(box); }
+  }
+
+  let phoneLines = null; // readingLayout tries many sizes: half the time of a redraw, so it is kept
+  function linesFor(shown, width) {
+    const made = `${width} ${layoutSignature(shown)}`;
+    if (phoneLines?.made !== made) phoneLines = { made, layout: readingLayout(shown, { width }) };
+    return phoneLines.layout;
   }
 
   function drawScore() {
@@ -375,7 +381,7 @@ export async function show(el, ctx, { id, query }) {
     let drawn = shown, width = Math.max(room, 340), scale = room < 600 ? .66 : .8;
     // a phone takes the size and the lines of 看譜, so that notes can be read and tapped
     if (narrow.matches) {
-      const layout = readingLayout(shown, { width: room - 2 });
+      const layout = linesFor(shown, room - 2);
       drawn = withLineBreaks(shown, layout.systems.map(system => system.measures));
       scale = layout.scale;
       width = layout.wider ? Math.ceil((layout.width + 2) * scale) : room;
@@ -405,6 +411,17 @@ export async function show(el, ctx, { id, query }) {
     if (keep) was.apply();
   }
 
+  /** Before anything else changes notes or measures, the typed text goes to the note it was typed for. */
+  function finishInline() {
+    if (!inline) return;
+    closeInline(true);
+    scoreScroll.focus({ preventScroll: true });
+  }
+
+  // a press on the score must not blur the input: blur redraws the score, and the click would find nothing
+  scoreArea.addEventListener('pointerdown', e => { if (inline && !inline.box.contains(e.target)) e.preventDefault(); });
+  scoreArea.addEventListener('click', e => { if (inline && !e.target.closest('.inline-input, [data-m]')) finishInline(); });
+
   const sung = at => at.n !== null && (score().measures[at.m].notes[at.n].p || score().measures[at.m].notes[at.n].slash);
 
   function openInline(type) {
@@ -426,7 +443,7 @@ export async function show(el, ctx, { id, query }) {
       : measure.notes[n].lyrics[verse] ?? '';
     const input = h('input', { type: 'text', value, maxlength: 40, autocomplete: 'off', spellcheck: 'false', 'aria-label': type === 'chord' ? `第 ${m + 1} 小節的和弦` : `第 ${verse + 1} 段歌詞` });
     const hint = h('span', { class: 'inline-hint' }, type === 'chord' ? '和弦' : `第 ${verse + 1} 段`,
-      h('span', { class: 'keys' }, type === 'chord' ? '・Tab 下一個' : '・Tab 下一個・↑↓ 換段'));
+      h('span', { class: 'keys' }, type === 'chord' ? '，Tab 下一個' : '，Tab 下一個，↑↓ 換段'));
     // without a Tab key these go on; the input must keep the focus, or the keyboard closes
     const hop = (label, dir) => h('button', { type: 'button', class: 'btn hop', onpointerdown: e => e.preventDefault(), onclick: () => goOn(dir) }, label);
     const box = h('div', { class: 'inline-input' }, h('div', { class: 'inline-row' }, hop('上一個', -1), input, hop('下一個', 1)), hint);
@@ -456,6 +473,11 @@ export async function show(el, ctx, { id, query }) {
     };
     input.addEventListener('keydown', e => {
       e.stopPropagation();
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        if (!e.isComposing) { done(true); save(); }
+        return;
+      }
       if (e.isComposing) return;
       if (e.key === 'Tab') { e.preventDefault(); goOn(e.shiftKey ? -1 : 1); }
       else if (e.key === 'Enter') { e.preventDefault(); done(true); }
@@ -467,7 +489,7 @@ export async function show(el, ctx, { id, query }) {
         openInline(type);
       }
     });
-    input.addEventListener('blur', () => { if (inline === current) { closeInline(true); draw(); } });
+    input.addEventListener('blur', () => { if (inline === current) closeInline(true); });
     scoreArea.append(box);
     const x = Math.max(0, Math.min(noteBox?.x ?? measureBox.x, scoreArea.clientWidth - box.offsetWidth - 4));
     box.style.left = `${x}px`;
@@ -513,10 +535,18 @@ export async function show(el, ctx, { id, query }) {
 
   /* ---------- saving ---------- */
 
+  let saving = null;
+  /** True when the changes are stored. Asked while a save runs, it waits for that one and then stores what came since. */
   async function save() {
     closeInline(true);
-    if (!dirty()) { toast('沒有要儲存的變更'); return true; }
-    if (saveButton.disabled) return false;
+    const waited = !!saving;
+    while (saving) if (!await saving) return false;
+    if (!dirty()) { if (!waited) toast('沒有要儲存的變更'); return true; }
+    saving = write();
+    try { return await saving; } finally { saving = null; }
+  }
+
+  async function write() {
     saveButton.disabled = true;
     saveLabel.textContent = '儲存中…';
     const state = now();
@@ -592,14 +622,14 @@ export async function show(el, ctx, { id, query }) {
   /* ---------- layout ---------- */
 
   // a button that leaves the focus where it was, so that typing on the score goes on
-  const tool = (label, picture, run, props = {}) => h('button', { type: 'button', ...props, class: 'tool', onclick: run, onpointerdown: e => e.preventDefault() },
+  const tool = (label, picture, run, props = {}) => h('button', { type: 'button', ...props, class: 'tool', onclick: e => { finishInline(); run(e); }, onpointerdown: e => e.preventDefault() },
     h('span', { class: 'tool-icon' }, picture), label);
   const sep = () => h('span', { class: 'tool-sep', 'aria-hidden': 'true' });
   const word = text => h('strong', null, text);
   const below = e => e.currentTarget.getBoundingClientRect();
   const undoButton = tool('復原', icon('undo'), () => jump(-1), { title: '復原 Ctrl+Z' });
   const redoButton = tool('重做', icon('redo'), () => jump(1), { title: '重做 Ctrl+Y' });
-  const quick = (name, label, step) => iconButton(name, label, () => jump(step), { class: 'plain phone', onpointerdown: e => e.preventDefault() });
+  const quick = (name, label, step) => iconButton(name, label, () => jump(step), { class: `plain phone ${name}`, onpointerdown: e => e.preventDefault() });
   const undoQuick = quick('undo', '復原', -1), redoQuick = quick('redo', '重做', 1);
   const playButton = button('▶ 播放旋律', togglePlay, { class: 'plain play' });
   const up = () => tool('升高', icon('arrowUp'), () => move(1), { title: '升高（↑，Shift+↑ 高八度）' });
@@ -655,25 +685,15 @@ export async function show(el, ctx, { id, query }) {
     saveButton.classList.toggle('clean', !changed);
   }
 
-  const orderNow = () => week ? now().order : orderOf(score());
   function drawOrder() {
     const focused = orderBox.contains(document.activeElement) ? [...orderBox.querySelectorAll('button')].indexOf(document.activeElement) : -1;
-    const order = orderNow();
+    const order = week ? now().order : orderOf(score());
     const printed = printedOrder(score());
     replace(orderBox, h('div', { class: 'pane-label' }, week ? '本週歌序' : '歌序', h('span', { class: 'desk' }, '點字母移除，+ 加一段')),
       orderEditor(order, setOrder),
       !week && score().order && printed.length && JSON.stringify(order) !== JSON.stringify(printed)
         ? h('button', { type: 'button', class: 'link small', onclick: () => { const { order: _, ...rest } = score(); edit(rest); } }, '照譜面順序') : null);
-    const line = orderBox.querySelector('.order-line');
-    // a strip that has to scroll gives up dragging by finger; 更多 has a dialog for that
-    line.classList.toggle('long', line.scrollWidth > line.clientWidth + 1);
     if (focused >= 0) { const all = orderBox.querySelectorAll('button'); all[Math.min(focused, all.length - 1)]?.focus(); }
-  }
-  function orderDialog() {
-    dialog(week ? '本週歌序' : '歌序', close => h('div', null,
-      h('p', { class: 'muted small' }, '點字母移除，拖曳可換位置，+ 加一段'),
-      orderEditor(orderNow(), setOrder),
-      actions(button('完成', () => close(), { class: 'main' }))));
   }
 
   function drawData() {
@@ -726,10 +746,17 @@ export async function show(el, ctx, { id, query }) {
 
   /* Where the list is not beside the score, one item at a time stands under it, the measure in sight above. */
   function drawReview(items = reviewItems(score())) {
+    const buttons = () => [...reviewBar.querySelectorAll('button')];
+    // the panel is drawn anew after every choice; the keyboard stays where it was in it
+    const focused = buttons().indexOf(document.activeElement);
     if (review !== null && !items.length) review = null;
     reviewBar.hidden = review === null;
     el.classList.toggle('reviewing', review !== null);
-    if (review === null) return replace(reviewBar);
+    if (review === null) {
+      replace(reviewBar);
+      if (focused >= 0) scoreScroll.focus({ preventScroll: true });
+      return;
+    }
     review = Math.min(review, items.length - 1);
     const turn = (name, label, dir) => iconButton(name, label, () => showReview((review + dir + items.length) % items.length), { class: 'plain' });
     replace(reviewBar,
@@ -738,15 +765,14 @@ export async function show(el, ctx, { id, query }) {
         turn('arrowUp', '上一處', -1), turn('arrowDown', '下一處', 1),
         button('收起', () => { review = null; drawReview(); countButton.focus({ preventScroll: true }); }, { class: 'plain' })),
       issueCard(items[review], () => showReview(review)));
+    if (focused >= 0) buttons()[Math.min(focused, buttons().length - 1)].focus({ preventScroll: true });
   }
   function showReview(i) {
     const items = reviewItems(score());
-    const focused = reviewBar.contains(document.activeElement);
     review = items.length ? Math.min(i, items.length - 1) : null;
     drawReview(items);
     if (review === null) return toast('校對完成');
     goTo(items[review].m);
-    if (focused) reviewBar.querySelector('button')?.focus({ preventScroll: true });
   }
 
   const scorePane = h('section', { class: 'score-pane', 'aria-label': '可編輯樂譜' }, h('div', { class: 'pane-label' }, '可編輯樂譜'), h('div', { class: 'paper' }, scoreScroll), status);
@@ -838,9 +864,12 @@ export async function show(el, ctx, { id, query }) {
   });
 
   function keys(e) {
-    if (document.querySelector('dialog[open], .menu')) return;
     const mod = e.ctrlKey || e.metaKey;
     const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    if (document.querySelector('dialog[open], .menu')) {
+      if (mod && key === 's') e.preventDefault(); // never the browser's own 另存新檔
+      return;
+    }
     if (mod && key === 's') { e.preventDefault(); e.target.blur?.(); save(); return; }
     if (e.target.closest?.('input, select, textarea')) return;
     if (mod && key === 'z') { e.preventDefault(); jump(e.shiftKey ? 1 : -1); return; }
@@ -882,7 +911,7 @@ export async function show(el, ctx, { id, query }) {
   resize.observe(scoreScroll);
   layout();
   draw();
-  document.fonts?.ready.then(() => { if (!gone && !inline) draw(); });
+  document.fonts?.ready.then(() => { if (!gone && !inline) { phoneLines = null; draw(); } });
 
   store.getOriginals(id).then(blobs => {
     if (gone || !blobs.length) return;
@@ -910,7 +939,8 @@ export async function show(el, ctx, { id, query }) {
       if (!dirty()) return true;
       const choice = await dialog('還沒儲存', close => h('div', null, h('p', null, '離開前要儲存這次的修改嗎？'),
         actions(button('留在這裡', () => close()), button('不儲存', () => close('drop'), { class: 'danger-fill' }), button('儲存後離開', () => close('save'), { class: 'main' }))));
-      if (choice === 'save') return save();
+      // after a conflict the newest version may have been loaded instead: nothing is left to lose then
+      if (choice === 'save') return !dirty() || await save() || !dirty();
       return choice === 'drop';
     },
     destroy() {

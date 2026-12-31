@@ -138,6 +138,28 @@ export function withLineBreaks(score, lines) {
   return { ...score, measures: score.measures.map((m, i) => !!m.newSystem === starts.has(i) ? m : { ...m, newSystem: starts.has(i) }) };
 }
 
+/**
+ * What the choice of lines on screen depends on. Which pitch a note has is left out: moving notes up and down
+ * keeps the lines, and the engraver shrinks a line that no longer fits.
+ */
+export const layoutSignature = score => JSON.stringify([score.key, score.time, score.measures],
+  (name, value) => name === 'p' ? !!value : name === 'id' || name === 'src' ? undefined : value);
+
+/* ---------- history ---------- */
+
+/**
+ * The number of the history entry now open. `stamp` is what the entry says; a new one comes after the
+ * screen before it, `{name, index}`, except that 看譜 turns songs by replacing its entry.
+ */
+export function entryIndex(stamp, last, name) {
+  if (stamp !== undefined) return stamp;
+  if (!last) return 0;
+  return name === 'read' && last.name === 'read' ? last.index : last.index + 1;
+}
+
+/** How far history.go must walk to undo a refused move; an entry without a number was just added by a link. */
+export const stepsBack = (stamp, index) => stamp === undefined ? -1 : index - stamp;
+
 /* ---------- names ---------- */
 
 export const VALUE_NAMES = { w: '全', h: '二分', q: '四分', e: '八分', s: '十六分', t: '三十二分' };

@@ -3,6 +3,7 @@ import config from './config.js';
 import { createStore } from './data/store.js';
 import { h, icon, replace } from './ui/dom.js';
 import { toast, closeOverlays, errorText } from './ui/widgets.js';
+import { entryIndex, stepsBack } from './ui/logic.js';
 import * as login from './ui/login.js';
 import * as importPage from './ui/import.js';
 import * as editor from './ui/editor.js';
@@ -26,11 +27,19 @@ const ROUTES = {
 const root = document.getElementById('app');
 const store = createStore(config);
 let current = null, currentHash = null, sequence = 0, main = null;
+// each history entry is numbered, so that a refused move can be walked back
+let currentName = null, currentIndex = 0, before = null, asking = false, returning = false;
 
 const ctx = {
   store, config,
   get user() { return store.user; },
   go(hash) { if (location.hash === hash) route(); else location.hash = hash; },
+  /** Another address for the screen being opened, without an entry that Back would be sent on from again. */
+  replace(hash) {
+    // the screen just left already has that address: go back to its entry, so there are not two alike
+    if (before?.hash === hash && currentIndex === before.index + 1) history.back();
+    else { history.replaceState(history.state, '', hash); route(); }
+  },
   /** Show an error; a lost session goes back to the login page. */
   fail(e, what) {
     console.error(e);
@@ -95,17 +104,34 @@ function showLogin(message) {
   login.show(root, ctx, { message });
 }
 
+/** Return to the entry of the screen that stays, leaving the list of entries as it was. */
+function stayPut() {
+  if (location.hash === currentHash) return;
+  const steps = stepsBack(history.state?.i, currentIndex);
+  if (!steps) return history.replaceState(history.state, '', currentHash);
+  returning = true;
+  history.go(steps);
+}
+
 async function route() {
-  if (!main) return;
-  if (current?.leave && location.hash !== currentHash && !await current.leave()) {
-    history.replaceState(null, '', currentHash);
-    return;
+  // while the question is on screen, further moves wait for its answer
+  if (!main || asking) return;
+  if (current?.leave && location.hash !== currentHash) {
+    asking = true;
+    let leaving = false;
+    try { leaving = await current.leave(); } finally { asking = false; }
+    if (!leaving) return stayPut();
   }
   let { name, id, query } = parse();
   if (!allowed(name) || name === 'read' && !id) {
     name = 'week'; id = null; query = new URLSearchParams();
-    history.replaceState(null, '', '#/week');
+    history.replaceState(history.state, '', '#/week');
   }
+  const index = entryIndex(history.state?.i, currentName && { name: currentName, index: currentIndex }, name);
+  if (history.state?.i !== index) history.replaceState({ i: index }, '');
+  if (location.hash !== currentHash) before = { hash: currentHash, index: currentIndex };
+  currentName = name;
+  currentIndex = index;
   const turn = ++sequence;
   current?.destroy?.();
   current = null;
@@ -141,7 +167,12 @@ async function route() {
 }
 
 async function start() {
-  addEventListener('hashchange', route);
+  addEventListener('hashchange', () => {
+    // walking back to the screen that stayed: it is there already
+    const back = returning && location.hash === currentHash;
+    returning = false;
+    if (!back) route();
+  });
   addEventListener('beforeunload', e => { if (current?.dirty?.()) { e.preventDefault(); e.returnValue = ''; } });
   // a file dropped outside the drop area must not make the browser leave the page
   for (const type of ['dragover', 'drop']) addEventListener(type, e => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); });

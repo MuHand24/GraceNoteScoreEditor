@@ -202,7 +202,7 @@
 
 .source-pane,
 .score-pane {
-  flex: 1 1 320px;
+  flex: 1 1 280px;
   min-width: 0;
 }
 
@@ -280,8 +280,7 @@
 
 .src-outline {
   position: absolute;
-  border: 3px solid var(--sheet-accent);
-  background: var(--sheet-mark);
+  border: 2px solid var(--sheet-ink);
   pointer-events: none;
 }
 
@@ -441,6 +440,21 @@
   }
 }
 
+/* a small desktop or a tablet on its side: narrower edges and tools keep the toolbar to one row */
+@media (min-width: 60.0625rem) and (max-width: 75rem) {
+  body.editing {
+    --gutter: 24px;
+  }
+
+  .tool {
+    width: 40px;
+  }
+
+  .tool-sep {
+    margin-inline: 0;
+  }
+}
+
 /* ---------- one column: the side goes below the score, the toolbar slides ---------- */
 @media (max-width: 60rem) {
   .toolbar {
@@ -505,6 +519,21 @@
   }
 }
 
+/* an upright tablet has the height for two rows, so that no tool is out of sight */
+@media (min-width: 44.0625rem) and (max-width: 60rem) and (min-height: 600px) {
+  .toolbar {
+    flex-wrap: wrap;
+    overflow-x: visible;
+  }
+}
+
+/* a phone on its side: the measure and the panel need the room of the toolbar */
+@media (max-width: 60rem) and (max-height: 30rem) {
+  .editor.reviewing .toolbar {
+    position: static;
+  }
+}
+
 /* ---------- phones: one title row, the strip, the score, a dock ---------- */
 @media (max-width: 44rem) {
   .editor.view {
@@ -532,7 +561,7 @@
   .editor .editor-head input.title-input {
     width: 100%;
     min-width: 0;
-    min-height: 28px;
+    min-height: 44px;
     font-size: var(--text-lg);
     field-sizing: fixed;
   }
@@ -584,24 +613,20 @@
     padding-block: var(--space-2xs) var(--space-xs);
   }
 
+  /* beside the key when the whole 歌序 fits there, else on a row of its own, wrapped: nothing is cut off */
   .order-box {
-    flex: 1 1 0;
+    flex: 1 1 auto;
   }
 
-  .order-box .order-line {
-    display: flex;
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    scrollbar-width: none;
+  .order-box .order-line .tag {
+    min-width: 28px;
+    padding: 0;
   }
 
-  .order-box .order-line .tag,
-  .order-box .order-line .add-tag {
-    flex: none;
-  }
-
-  .order-box .order-line.long .tag {
-    touch-action: pan-x;
+  .order-box .swipe {
+    min-width: 24px;
+    padding-inline: 7px;
+    font-size: var(--text-xs);
   }
 
   .count {
@@ -657,5 +682,46 @@
 
   .dock .tool {
     width: auto;
+  }
+}
+
+/* the narrowest phones: the title gets the row, where we are goes under it beside undo and redo */
+@media (max-width: 22.5rem) {
+  .editor-head {
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr) auto auto;
+    grid-template-areas:
+      "back title title save"
+      "where where undo redo";
+  }
+
+  .editor-head .name,
+  .editor-head .acts {
+    display: contents;
+  }
+
+  .editor-head .back {
+    grid-area: back;
+  }
+
+  .editor .editor-head input.title-input {
+    grid-area: title;
+  }
+
+  .editor-head .where {
+    grid-area: where;
+    padding-inline: var(--space-2xs);
+  }
+
+  .editor-head .undo {
+    grid-area: undo;
+  }
+
+  .editor-head .redo {
+    grid-area: redo;
+  }
+
+  .editor-head .save {
+    grid-area: save;
   }
 }
