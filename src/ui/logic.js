@@ -20,6 +20,9 @@ export const sundayFor = iso => addDays(iso, (7 - fromIso(iso).getDay()) % 7);
 
 export const dateLabel = iso => { const d = fromIso(iso); return `${d.getMonth() + 1} 月 ${d.getDate()} 日`; };
 
+/** Where 編輯 is: the week the song was opened from with its number there, or the master. */
+export const whereLabel = (date, index) => date ? `${dateLabel(date)}歌單，第 ${index + 1} 首` : '總庫原版';
+
 /** The week to show first: this Sunday or the next one that exists, else the latest. */
 export function currentWeek(dates, today) {
   const sorted = [...dates].sort();
@@ -127,6 +130,12 @@ export function neighbour(score, { m, n }, dir) {
   const next = m + dir;
   if (next < 0 || next >= score.measures.length) return null;
   return { m: next, n: count(next) ? (dir > 0 ? 0 : count(next) - 1) : null };
+}
+
+/** The score with exactly these lines (arrays of measure indices) as its line breaks, for drawing on screen. */
+export function withLineBreaks(score, lines) {
+  const starts = new Set(lines.map(line => line[0]));
+  return { ...score, measures: score.measures.map((m, i) => !!m.newSystem === starts.has(i) ? m : { ...m, newSystem: starts.has(i) }) };
 }
 
 /* ---------- names ---------- */

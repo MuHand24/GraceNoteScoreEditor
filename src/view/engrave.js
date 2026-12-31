@@ -378,7 +378,7 @@ function drawLine(VF, ctx, { line, placed, h, spans, curves, x, y, k, opts }) {
   line.forEach(({ pm }, j) => {
     const x0 = placed.bars[j], x1 = placed.bars[j + 1];
     measureBoxes.push({ m: pm.i, ...box(x0, 0, x1 - x0, height) });
-    if (opts.issues?.has(pm.i)) el(group, 'rect', { x: x0 + 1, y: staffY - 14, width: x1 - x0 - 2, height: 68, fill: '#ffe48a', stroke: 'none' });
+    if (opts.issues?.has(pm.i)) el(group, 'rect', { x: x0 + 1, y: staffY - 14, width: x1 - x0 - 2, height: 68, fill: '#cfe9e7', stroke: 'none' });
   });
 
   // Section tags: only where a section starts.

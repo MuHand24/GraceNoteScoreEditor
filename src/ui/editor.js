@@ -1,22 +1,25 @@
 // 編輯: original image, editable score, song data and the proofreading list.
 import { h, replace, icon, noteIcon } from './dom.js';
-import { button, primary, segmented, field, select, openMenu, attachMenu, dialog, actions, orderEditor, empty, toast, whenCalm } from './widgets.js';
+import { button, primary, iconButton, segmented, field, select, openMenu, attachMenu, dialog, actions, orderEditor, empty, toast, whenCalm } from './widgets.js';
 import {
   orderOf, printedOrder, keyStep, pitchMapper, stepPitch, nearestPitch, onsetOf, neighbour, noteText, diffLabels,
-  reviewItems, dismissItem, adoptAI, transposeReview, dateLabel, inWeek, lastSong,
+  reviewItems, dismissItem, adoptAI, transposeReview, dateLabel, inWeek, lastSong, whereLabel, withLineBreaks,
 } from './logic.js';
 import { downloadMusicXML } from './songs.js';
 import { transposeScore, setNote, insertNote, deleteNote, insertMeasure, deleteMeasure, setMeasure, setChord, setLyric, newNote, keyAt } from '../core/score.js';
 import { transposeChord, KEY_CHOICES } from '../core/pitch.js';
 import { TAGS } from '../core/sections.js';
 import { renderScore } from '../view/staff-view.js';
+import { readingLayout } from '../view/reading.js';
 import { play } from '../view/playback.js';
 import { readOriginals, firstUseNote } from '../ocr/reread.js';
 import { applyText } from '../ocr/apply.js';
 
 const LAST = 'gnse.lastSong';
 const TIMES = ['2/4', '3/4', '4/4', '2/2', '3/8', '6/8', '9/8', '12/8'];
+const VALUES = [['w', '全音符', '1'], ['h', '二分', '2'], ['q', '四分', '3'], ['e', '八分', '4'], ['s', '十六分', '5']];
 let viewMode = '對照';
+const VIEWS = ['對照', '只看樂譜', '只看原圖'];
 
 const remember = (id, week) => { try { localStorage.setItem(LAST, JSON.stringify({ id, week })); } catch { /* private mode */ } };
 const last = () => { try { return lastSong(localStorage.getItem(LAST)); } catch { return null; } };
@@ -211,12 +214,15 @@ export async function show(el, ctx, { id, query }) {
     }
   }
 
-  function scoreMenu(x, y, from) {
-    const reread = originals.length && { label: '重新讀取文字', run: rereadText };
-    if (!selected) return reread ? openMenu(x, y, '整首歌', [reread], from) : toast('先點一個音符或小節');
+  const rereadItem = () => originals.length && { label: '重新讀取文字', run: rereadText };
+  const menuTitle = () => {
+    const { m, n } = selected;
+    return n === null ? `第 ${m + 1} 小節` : `第 ${m + 1} 小節・${noteText(view().measures[m].notes[n])}`;
+  };
+  function selectionItems(x, y) {
     const { m, n } = selected;
     const hasNote = n !== null;
-    openMenu(x, y, hasNote ? `第 ${m + 1} 小節・${noteText(view().measures[m].notes[n])}` : `第 ${m + 1} 小節`, [
+    return [
       { label: '在這裡設定段落…', run: () => sectionMenu(m, x, y) },
       { label: '加和弦', run: () => openInline('chord') },
       { label: '加歌詞', run: () => openInline('lyric') },
@@ -228,9 +234,68 @@ export async function show(el, ctx, { id, query }) {
       { label: '在前面插入小節', run: () => addMeasure(m) },
       { label: '在後面插入小節', run: () => addMeasure(m + 1) },
       { label: '刪除小節', danger: true, run: () => removeMeasure(m) },
-      reread && '-',
-      reread,
+    ];
+  }
+
+  function scoreMenu(x, y, from) {
+    const reread = rereadItem();
+    if (!selected) return reread ? openMenu(x, y, '整首歌', [reread], from) : toast('先點一個音符或小節');
+    openMenu(x, y, menuTitle(), [...selectionItems(x, y), reread && '-', reread], from);
+  }
+
+  function download() {
+    closeInline(true);
+    downloadMusicXML(view());
+  }
+
+  /** 更多: what the selection offers, then what concerns the whole song. A phone has no other place for the latter. */
+  function moreMenu(x, y, from) {
+    const phone = narrow.matches;
+    openMenu(x, y, selected ? menuTitle() : '更多', [
+      phone && { label: '復原', disabled: pos === 0, run: () => jump(-1) },
+      phone && { label: '重做', disabled: pos === history.length - 1, run: () => jump(1) },
+      phone && { label: player ? '停止播放' : '播放旋律', run: togglePlay },
+      phone && '-',
+      ...(selected ? selectionItems(x, y) : phone ? [
+        { label: '段落…', run: () => toast('先點一個小節') },
+        { label: '加小節', run: () => addMeasure() },
+      ] : []),
+      '-',
+      phone && { label: '排列歌序…', run: orderDialog },
+      phone && { label: '歌曲資料', run: showData },
+      phone && { label: '匯出 PDF', run: () => ctx.go(exportHash()) },
+      { label: '下載 MusicXML', run: download },
+      rereadItem(),
+      ...(phone && sourcePages.length ? ['-', ...VIEWS.map(v => ({ label: v, checked: v === mode(), run: () => setView(v) }))] : []),
     ], from);
+  }
+
+  /** 音符, in the phones' dock: everything about the selected note. */
+  function noteMenu(from) {
+    const n = note();
+    openMenu(0, 0, n ? menuTitle() : '音符', [
+      ...VALUES.map(([d, label]) => ({ label, checked: n?.d === d, run: () => setValue(d) })),
+      { label: '附點', checked: !!n?.dots, run: toggleDot },
+      { label: '休止符', run: toggleRest },
+      '-',
+      { label: '升', run: () => setAlter(1) },
+      { label: '降', run: () => setAlter(-1) },
+      { label: '還原', run: () => setAlter(0) },
+      { label: '連結線', checked: !!n?.tie, run: toggleTie },
+      '-',
+      { label: '加音符', run: addNote },
+      { label: '刪除', danger: true, run: remove },
+    ], from);
+  }
+
+  /** A menu opened from the dock stands right above it, at the side of its button. */
+  function fromDock(e, open) {
+    const button = e.currentTarget, at = button.getBoundingClientRect();
+    open(button);
+    const menu = document.querySelector('.menu');
+    if (!menu) return;
+    menu.style.left = `${Math.max(4, Math.min(at.left, innerWidth - menu.offsetWidth - 4))}px`;
+    menu.style.top = `${Math.max(4, dock.getBoundingClientRect().top - menu.offsetHeight - 4)}px`;
   }
 
   /* ---------- key and order ---------- */
@@ -255,6 +320,7 @@ export async function show(el, ctx, { id, query }) {
     player = null;
     mark(null);
     playButton.textContent = '▶ 播放旋律';
+    playButton.classList.remove('on');
   }
   function togglePlay() {
     if (player) return stopPlayback();
@@ -265,6 +331,7 @@ export async function show(el, ctx, { id, query }) {
         onMeasure: m => { if (m === null) stopPlayback(); else mark(m); },
       });
       playButton.textContent = '■ 停止';
+      playButton.classList.add('on');
     } catch (e) { ctx.fail(e, '無法播放'); }
   }
 
@@ -274,8 +341,8 @@ export async function show(el, ctx, { id, query }) {
   const playMark = h('div', { class: 'play-mark', hidden: true });
   const scoreArea = h('div', { class: 'score-area' }, scoreHost, playMark);
   const scoreScroll = h('div', { class: 'score-scroll', tabindex: '0', role: 'application', 'aria-label': '樂譜。左右鍵選音符，上下鍵改音高' }, scoreArea);
-  const where = h('p', { class: 'sr', role: 'status', 'aria-live': 'polite' });
-  let boxes = null, drawnWidth = 0;
+  const status = h('p', { class: 'sr', role: 'status', 'aria-live': 'polite' });
+  let boxes = null, drawnWidth = 0, shownAt = '';
 
   function place(element, box) {
     Object.assign(element.style, { left: `${box.x}px`, top: `${box.y}px`, width: `${box.w}px`, height: `${box.h}px` });
@@ -285,28 +352,46 @@ export async function show(el, ctx, { id, query }) {
     if (box.y < scroller.scrollTop || box.y + box.h > scroller.scrollTop + scroller.clientHeight) scroller.scrollTop = box.y - 24;
     if (box.x < scroller.scrollLeft || box.x + box.w > scroller.scrollLeft + scroller.clientWidth) scroller.scrollLeft = box.x - 24;
   }
+  /** The same for the page, where it scrolls: the box must not be under the bars at its top or bottom. */
+  function reveal(box) {
+    intoView(scoreScroll, box);
+    const top = scoreArea.getBoundingClientRect().top + box.y - scoreScroll.scrollTop;
+    const under = narrow.matches ? head.offsetHeight : toolbar.getBoundingClientRect().height + (document.querySelector('.top')?.offsetHeight ?? 0);
+    const over = innerHeight - (dock.offsetHeight || 0) - (reviewBar.offsetHeight || 0);
+    if (top < under || top + Math.min(box.h, over - under) > over) scrollBy(0, top - under - 8);
+  }
   function mark(m) {
     const box = m === null ? null : boxes?.measureBoxes.find(b => b.m === m);
     playMark.hidden = !box;
-    if (box) { place(playMark, box); intoView(scoreScroll, box); }
+    if (box) { place(playMark, box); reveal(box); }
   }
 
   function drawScore() {
     const shown = view();
     const room = scoreScroll.clientWidth || 700;
-    const width = Math.max(room, 340);
     drawnWidth = room;
     const marked = new Set(reviewItems(score()).map(i => i.m));
     const top = scoreScroll.scrollTop, left = scoreScroll.scrollLeft;
-    boxes = renderScore(scoreHost, shown, {
-      width, scale: width < 600 ? .62 : .8, selected, issues: marked,
+    let drawn = shown, width = Math.max(room, 340), scale = room < 600 ? .66 : .8;
+    // a phone takes the size and the lines of 看譜, so that notes can be read and tapped
+    if (narrow.matches) {
+      const layout = readingLayout(shown, { width: room - 2 });
+      drawn = withLineBreaks(shown, layout.systems.map(system => system.measures));
+      scale = layout.scale;
+      width = layout.wider ? Math.ceil((layout.width + 2) * scale) : room;
+    }
+    boxes = renderScore(scoreHost, drawn, {
+      width, scale, selected, issues: marked,
       onPick: pick => { closeInline(true); selected = pick; draw(); scoreScroll.focus({ preventScroll: true }); },
     });
     scoreScroll.scrollTop = top;
     scoreScroll.scrollLeft = left;
     const box = selected && (selected.n === null ? boxes.measureBoxes.find(b => b.m === selected.m) : boxes.noteBoxes.find(b => b.m === selected.m && b.n === selected.n));
-    if (box) intoView(scoreScroll, box);
-    where.textContent = !selected ? '' : `第 ${selected.m + 1} 小節${selected.n === null ? '' : `，第 ${selected.n + 1} 個音：${noteText(shown.measures[selected.m].notes[selected.n])}`}`;
+    const at = selected ? `${selected.m},${selected.n}` : '';
+    // the page follows only when the selection moved: a change of key must not scroll away from the stepper
+    if (box) (at === shownAt ? intoView(scoreScroll, box) : reveal(box));
+    shownAt = at;
+    status.textContent = !selected ? '' : `第 ${selected.m + 1} 小節${selected.n === null ? '' : `，第 ${selected.n + 1} 個音：${noteText(shown.measures[selected.m].notes[selected.n])}`}`;
   }
 
   /* ---------- chord and lyric typing on the score ---------- */
@@ -316,6 +401,7 @@ export async function show(el, ctx, { id, query }) {
     const was = inline;
     inline = null;
     was.box.remove();
+    el.classList.remove('typing');
     if (keep) was.apply();
   }
 
@@ -330,7 +416,7 @@ export async function show(el, ctx, { id, query }) {
       if (!next) return toast('這裡沒有可以填詞的音符');
       selected = next;
     }
-    if (viewMode === '只看原圖') setView('對照');
+    if (mode() === '只看原圖') setView(narrow.matches ? '只看樂譜' : '對照');
     drawScore();
     const { m, n } = selected;
     const measure = score().measures[m];
@@ -339,13 +425,14 @@ export async function show(el, ctx, { id, query }) {
       ? view().measures[m].chords.find(c => Math.abs(c.at - at) < 1e-4)?.text ?? ''
       : measure.notes[n].lyrics[verse] ?? '';
     const input = h('input', { type: 'text', value, maxlength: 40, autocomplete: 'off', spellcheck: 'false', 'aria-label': type === 'chord' ? `第 ${m + 1} 小節的和弦` : `第 ${verse + 1} 段歌詞` });
-    const hint = h('span', null, type === 'chord' ? '和弦・Tab 下一個' : `第 ${verse + 1} 段・Tab 下一個・↑↓ 換段`);
-    const box = h('div', { class: 'inline-input' }, input, hint);
+    const hint = h('span', { class: 'inline-hint' }, type === 'chord' ? '和弦' : `第 ${verse + 1} 段`,
+      h('span', { class: 'keys' }, type === 'chord' ? '・Tab 下一個' : '・Tab 下一個・↑↓ 換段'));
+    // without a Tab key these go on; the input must keep the focus, or the keyboard closes
+    const hop = (label, dir) => h('button', { type: 'button', class: 'btn hop', onpointerdown: e => e.preventDefault(), onclick: () => goOn(dir) }, label);
+    const box = h('div', { class: 'inline-input' }, h('div', { class: 'inline-row' }, hop('上一個', -1), input, hop('下一個', 1)), hint);
     const measureBox = boxes.measureBoxes.find(b => b.m === m);
     const noteBox = n === null ? null : boxes.noteBoxes.find(b => b.m === m && b.n === n);
-    const x = Math.max(0, Math.min(noteBox?.x ?? measureBox.x, scoreArea.clientWidth - 190));
     const y = type === 'chord' ? Math.max(0, measureBox.y - 8) : measureBox.y + measureBox.h - 30;
-    box.style.left = `${x}px`;
     box.style.top = `${y}px`;
     const apply = () => {
       let text = input.value.trim();
@@ -382,9 +469,16 @@ export async function show(el, ctx, { id, query }) {
     });
     input.addEventListener('blur', () => { if (inline === current) { closeInline(true); draw(); } });
     scoreArea.append(box);
+    const x = Math.max(0, Math.min(noteBox?.x ?? measureBox.x, scoreArea.clientWidth - box.offsetWidth - 4));
+    box.style.left = `${x}px`;
     input.focus({ preventScroll: true });
     input.select();
-    intoView(scoreScroll, { x, y, w: 180, h: 60 });
+    intoView(scoreScroll, { x, y, w: box.offsetWidth, h: box.offsetHeight });
+    if (!touch.matches) return;
+    // the on-screen keyboard covers the lower half: bring the input up near the top
+    el.classList.add('typing');
+    const top = box.getBoundingClientRect().top, clear = (narrow.matches ? head.offsetHeight : toolbar.getBoundingClientRect().bottom) + 48;
+    if (top < clear || top > innerHeight * .3) scrollBy(0, top - clear);
   }
 
   /* ---------- original pages ---------- */
@@ -497,6 +591,7 @@ export async function show(el, ctx, { id, query }) {
 
   /* ---------- layout ---------- */
 
+  // a button that leaves the focus where it was, so that typing on the score goes on
   const tool = (label, picture, run, props = {}) => h('button', { type: 'button', ...props, class: 'tool', onclick: run, onpointerdown: e => e.preventDefault() },
     h('span', { class: 'tool-icon' }, picture), label);
   const sep = () => h('span', { class: 'tool-sep', 'aria-hidden': 'true' });
@@ -504,10 +599,15 @@ export async function show(el, ctx, { id, query }) {
   const below = e => e.currentTarget.getBoundingClientRect();
   const undoButton = tool('復原', icon('undo'), () => jump(-1), { title: '復原 Ctrl+Z' });
   const redoButton = tool('重做', icon('redo'), () => jump(1), { title: '重做 Ctrl+Y' });
-  const playButton = button('▶ 播放旋律', togglePlay, { class: 'play' });
+  const quick = (name, label, step) => iconButton(name, label, () => jump(step), { class: 'plain phone', onpointerdown: e => e.preventDefault() });
+  const undoQuick = quick('undo', '復原', -1), redoQuick = quick('redo', '重做', 1);
+  const playButton = button('▶ 播放旋律', togglePlay, { class: 'plain play' });
+  const up = () => tool('升高', icon('arrowUp'), () => move(1), { title: '升高（↑，Shift+↑ 高八度）' });
+  const down = () => tool('降低', icon('arrowDown'), () => move(-1), { title: '降低（↓，Shift+↓ 低八度）' });
   const toolbar = h('div', { class: 'toolbar', role: 'toolbar', 'aria-label': '樂譜編輯工具' },
     undoButton, redoButton, sep(),
-    [['w', '全音符', '1'], ['h', '二分', '2'], ['q', '四分', '3'], ['e', '八分', '4'], ['s', '十六分', '5']].map(([d, label, key]) => tool(label, noteIcon(d), () => setValue(d), { title: `${label}（${key}）`, 'data-d': d })),
+    up(), down(), sep(),
+    VALUES.map(([d, label, key]) => tool(label, noteIcon(d), () => setValue(d), { title: `${label}（${key}）`, 'data-d': d })),
     tool('附點', noteIcon('q', true), toggleDot, { title: '附點（.）', 'data-dot': '' }),
     tool('休止符', icon('rest', 26), toggleRest, { title: '休止符（0）' }),
     sep(),
@@ -519,13 +619,18 @@ export async function show(el, ctx, { id, query }) {
     sep(),
     tool('加音符', icon('addNote'), addNote), tool('加小節', icon('addMeasure'), () => addMeasure()),
     tool('刪除', icon('trash'), remove, { title: '刪除（Delete）' }),
-    tool('更多', word('⋯'), e => scoreMenu(below(e).right - 220, below(e).bottom, e.currentTarget), { 'aria-haspopup': 'menu' }),
-    playButton);
+    tool('更多', word('⋯'), e => moreMenu(below(e).right - 220, below(e).bottom, e.currentTarget), { 'aria-haspopup': 'menu' }));
+  const dock = h('div', { class: 'phone-bar dock phone', role: 'toolbar', 'aria-label': '樂譜編輯工具' },
+    up(), down(),
+    tool('音符', noteIcon('q'), e => fromDock(e, noteMenu), { 'aria-haspopup': 'menu' }),
+    tool('和弦', word('C7'), () => openInline('chord')), tool('歌詞', word('詞'), () => openInline('lyric')),
+    tool('更多', word('⋯'), e => fromDock(e, from => moreMenu(0, 0, from)), { 'aria-haspopup': 'menu' }));
 
   const orderBox = h('div', { class: 'order-box' });
-  const saveButton = primary('儲存', 'check', save);
+  const saveButton = primary('儲存', 'check', save, { class: 'save' });
   const saveLabel = saveButton.querySelector('.primary-label');
   const titleInput = h('input', { class: 'title-input', 'aria-label': '歌名', maxlength: 200, placeholder: '歌名', onchange: e => edit({ ...score(), title: e.target.value.trim() }) });
+  const whereText = h('span', { class: 'where' });
   const bpm = h('input', { type: 'number', min: 20, max: 400, inputmode: 'numeric', onchange: e => {
     const v = Math.round(Number(e.target.value));
     edit({ ...score(), tempo: v >= 20 && v <= 400 ? v : null });
@@ -538,25 +643,42 @@ export async function show(el, ctx, { id, query }) {
   const keyOut = h('output', { 'aria-live': 'polite' });
   const originalKey = select(KEY_CHOICES, '', { 'aria-label': '原調（只改標示，不改音符）', onchange: e => edit({ ...score(), originalKey: e.target.value }) });
   const issues = h('div', { class: 'issues' });
+  const countButton = h('button', { type: 'button', class: 'btn count', onclick: () => showReview(0) });
+  const reviewBar = h('section', { class: 'review-bar', 'aria-label': '要確認的地方', hidden: true });
+  let review = null;
   const columns = h('div', { class: 'editor-columns' });
+  const exportHash = () => `#/export?song=${encodeURIComponent(id)}${week ? `&week=${week.date}` : ''}`;
 
   function drawSave() {
-    saveLabel.textContent = dirty() ? '儲存' : '已儲存';
+    const changed = dirty();
+    saveLabel.textContent = changed ? '儲存' : '已儲存';
+    saveButton.classList.toggle('clean', !changed);
   }
 
+  const orderNow = () => week ? now().order : orderOf(score());
   function drawOrder() {
     const focused = orderBox.contains(document.activeElement) ? [...orderBox.querySelectorAll('button')].indexOf(document.activeElement) : -1;
-    const order = week ? now().order : orderOf(score());
+    const order = orderNow();
     const printed = printedOrder(score());
-    replace(orderBox, h('div', { class: 'pane-label' }, week ? '本週歌序' : '歌序', h('span', null, '點字母移除，+ 加一段')),
+    replace(orderBox, h('div', { class: 'pane-label' }, week ? '本週歌序' : '歌序', h('span', { class: 'desk' }, '點字母移除，+ 加一段')),
       orderEditor(order, setOrder),
       !week && score().order && printed.length && JSON.stringify(order) !== JSON.stringify(printed)
         ? h('button', { type: 'button', class: 'link small', onclick: () => { const { order: _, ...rest } = score(); edit(rest); } }, '照譜面順序') : null);
+    const line = orderBox.querySelector('.order-line');
+    // a strip that has to scroll gives up dragging by finger; 更多 has a dialog for that
+    line.classList.toggle('long', line.scrollWidth > line.clientWidth + 1);
     if (focused >= 0) { const all = orderBox.querySelectorAll('button'); all[Math.min(focused, all.length - 1)]?.focus(); }
+  }
+  function orderDialog() {
+    dialog(week ? '本週歌序' : '歌序', close => h('div', null,
+      h('p', { class: 'muted small' }, '點字母移除，拖曳可換位置，+ 加一段'),
+      orderEditor(orderNow(), setOrder),
+      actions(button('完成', () => close(), { class: 'main' }))));
   }
 
   function drawData() {
     const s = score();
+    whereText.textContent = whereLabel(week?.date, weekIndex);
     keyOut.textContent = week ? now().key : s.key;
     const original = s.originalKey ?? s.key;
     if (![...originalKey.options].some(o => o.value === original)) originalKey.append(h('option', { value: original }, original));
@@ -572,65 +694,104 @@ export async function show(el, ctx, { id, query }) {
     closeInline(true);
     selected = { m, n: score().measures[m].notes.length ? 0 : null };
     draw();
+    const box = boxes?.measureBoxes.find(b => b.m === m);
+    if (box && !scorePane.hidden) reveal(box);
+  }
+
+  /** One thing to look at; `after` follows a choice. */
+  function issueCard(it, after = () => {}) {
+    const map = mapper();
+    const shown = (list, m) => list.map(n => n.p ? { ...n, p: map.to(n.p, m) } : n);
+    const choice = (top, bottom, run) => h('button', { type: 'button', class: 'choice', onclick: () => { run(); after(); } }, h('strong', null, top), h('span', null, bottom));
+    const head = h('button', { type: 'button', class: 'link measure-link', onclick: () => goTo(it.m) }, `第 ${it.m + 1} 小節`);
+    let choices;
+    if (it.kind === 'diff' && it.ai) {
+      const d = diffLabels(shown(it.program, it.m), shown(it.ai, it.m));
+      choices = h('div', { class: 'choices' },
+        choice(d.program, '採用程式', () => edit(dismissItem(score(), it))),
+        choice(d.ai, '採用 AI', () => { selected = { m: it.m, n: null }; edit(adoptAI(score(), it)); }));
+    } else choices = h('div', { class: 'choices single' }, button('看過了，沒問題', () => { edit(dismissItem(score(), it)); after(); }));
+    return h('div', { class: 'issue' }, head, h('div', { class: 'small muted' }, it.why), choices);
   }
 
   function drawIssues() {
     const items = reviewItems(score());
-    const map = mapper();
-    const shown = (list, m) => list.map(n => n.p ? { ...n, p: map.to(n.p, m) } : n);
-    const choice = (top, bottom, run) => h('button', { type: 'button', class: 'choice', onclick: run }, h('strong', null, top), h('span', null, bottom));
-    replace(issues,
-      h('h2', null, items.length ? `${items.length} 處要確認` : '校對完成'),
-      items.length ? items.map(it => {
-        const head = h('button', { type: 'button', class: 'link measure-link', onclick: () => goTo(it.m) }, `第 ${it.m + 1} 小節`);
-        let choices;
-        if (it.kind === 'diff' && it.ai) {
-          const d = diffLabels(shown(it.program, it.m), shown(it.ai, it.m));
-          choices = h('div', { class: 'choices' },
-            choice(d.program, '採用程式', () => edit(dismissItem(score(), it))),
-            choice(d.ai, '採用 AI', () => { selected = { m: it.m, n: null }; edit(adoptAI(score(), it)); }));
-        } else choices = h('div', { class: 'choices single' }, button('看過了，沒問題', () => edit(dismissItem(score(), it))));
-        return h('div', { class: 'issue' }, head, h('div', { class: 'small' }, it.why), choices);
-      }) : h('p', { class: 'muted small' }, '存檔前可以播放一次，用聽的核對。'));
+    const title = items.length ? `${items.length} 處要確認` : '校對完成';
+    countButton.textContent = title;
+    countButton.hidden = !items.length;
+    replace(issues, h('h2', null, title),
+      items.length ? items.map(it => issueCard(it)) : h('p', { class: 'muted small' }, '存檔前可以播放一次，用聽的核對。'));
+    drawReview(items);
   }
 
-  const scorePane = h('section', { class: 'score-pane', 'aria-label': '可編輯樂譜' }, h('div', { class: 'pane-label' }, '可編輯樂譜'), h('div', { class: 'paper' }, scoreScroll), where);
-  const makeSwitch = () => segmented('顯示方式', ['對照', '只看樂譜', '只看原圖'], viewMode, v => { viewMode = v; layout(); draw(); });
+  /* Where the list is not beside the score, one item at a time stands under it, the measure in sight above. */
+  function drawReview(items = reviewItems(score())) {
+    if (review !== null && !items.length) review = null;
+    reviewBar.hidden = review === null;
+    el.classList.toggle('reviewing', review !== null);
+    if (review === null) return replace(reviewBar);
+    review = Math.min(review, items.length - 1);
+    const turn = (name, label, dir) => iconButton(name, label, () => showReview((review + dir + items.length) % items.length), { class: 'plain' });
+    replace(reviewBar,
+      h('div', { class: 'review-head' },
+        h('strong', null, `要確認 ${review + 1}／${items.length}`),
+        turn('arrowUp', '上一處', -1), turn('arrowDown', '下一處', 1),
+        button('收起', () => { review = null; drawReview(); countButton.focus({ preventScroll: true }); }, { class: 'plain' })),
+      issueCard(items[review], () => showReview(review)));
+  }
+  function showReview(i) {
+    const items = reviewItems(score());
+    const focused = reviewBar.contains(document.activeElement);
+    review = items.length ? Math.min(i, items.length - 1) : null;
+    drawReview(items);
+    if (review === null) return toast('校對完成');
+    goTo(items[review].m);
+    if (focused) reviewBar.querySelector('button')?.focus({ preventScroll: true });
+  }
+
+  const scorePane = h('section', { class: 'score-pane', 'aria-label': '可編輯樂譜' }, h('div', { class: 'pane-label' }, '可編輯樂譜'), h('div', { class: 'paper' }, scoreScroll), status);
+  const narrow = matchMedia('(max-width: 44rem)');
+  const touch = matchMedia('(max-width: 44rem), (pointer: coarse)');
+  // a phone starts with the score alone, so that it is near the top of the screen
+  let phoneMode = '只看樂譜';
+  const mode = () => !sourcePages.length ? '只看樂譜' : narrow.matches ? phoneMode : viewMode;
+  const makeSwitch = () => segmented('顯示方式', VIEWS, viewMode, v => { viewMode = v; layout(); draw(); }, { class: 'small desk' });
   let viewSwitch = makeSwitch();
 
   function layout() {
-    const hasSource = sourcePages.length > 0;
-    const mode = hasSource ? viewMode : '只看樂譜';
-    sourceSection.hidden = mode === '只看樂譜';
-    scorePane.hidden = mode === '只看原圖';
-    viewSwitch.hidden = !hasSource;
-    columns.dataset.view = mode;
+    sourceSection.hidden = mode() === '只看樂譜';
+    scorePane.hidden = mode() === '只看原圖';
+    viewSwitch.hidden = !sourcePages.length;
+    columns.dataset.view = mode();
   }
   function setView(v) {
-    viewMode = v;
-    const next = makeSwitch();
-    viewSwitch.replaceWith(viewSwitch = next);
+    if (narrow.matches) phoneMode = v;
+    else {
+      viewMode = v;
+      const next = makeSwitch();
+      viewSwitch.replaceWith(viewSwitch = next);
+    }
     layout();
     draw();
   }
 
-  const data = h('aside', { class: 'data-pane', 'aria-label': '歌曲資料與校對' },
-    h('div', { class: 'pane-label' }, week ? '本週的調，和弦一起轉' : '調性，和弦一起轉'),
-    h('div', { class: 'step' },
-      h('button', { type: 'button', 'aria-label': '降半音', onclick: () => stepKey(-1) }, '−'), keyOut,
-      h('button', { type: 'button', 'aria-label': '升半音', onclick: () => stepKey(1) }, '＋')),
-    h('dl', null, h('div', null, h('dt', null, '原調'), h('dd', null, originalKey))),
-    h('div', { class: 'data-fields' }, field('拍號', timeSelect), field('拍速', bpm), field('英文歌名', texts.titleEn, { class: 'wide' }), field('副標題（經文等）', texts.subtitle, { class: 'wide' }),
+  const data = h('details', { class: 'data-pane' }, h('summary', null, '歌曲資料'),
+    h('div', { class: 'data-fields' }, field('原調（只改標示）', originalKey), field('拍號', timeSelect), field('拍速', bpm), field('英文歌名', texts.titleEn, { class: 'wide' }), field('副標題（經文等）', texts.subtitle, { class: 'wide' }),
       field('作詞', texts.lyricist), field('作曲', texts.composer), field('英文翻譯', texts.translator, { class: 'wide' }),
-      h('div', { class: 'wide' }, field('版權（英文）', texts.copyright), h('p', { class: 'muted small' }, '會印在每頁最下面'))),
-    issues);
-  columns.append(sourceSection, scorePane, data);
+      field('版權（英文，印在每頁最下面）', texts.copyright, { class: 'wide' })));
+  function showData() {
+    data.open = true;
+    data.scrollIntoView({ block: 'start' });
+    data.querySelector('summary').focus({ preventScroll: true });
+  }
+  columns.append(h('div', { class: 'panes' }, sourceSection, scorePane),
+    h('aside', { class: 'side', 'aria-label': '歌曲資料與校對' }, issues, data));
 
   function draw() {
     if (gone) return;
     clampSelection();
-    undoButton.disabled = pos === 0;
-    redoButton.disabled = pos === history.length - 1;
+    undoButton.disabled = undoQuick.disabled = pos === 0;
+    redoButton.disabled = redoQuick.disabled = pos === history.length - 1;
     const n = note();
     for (const b of toolbar.querySelectorAll('[data-d]')) b.setAttribute('aria-pressed', String(!!n && n.d === b.dataset.d));
     toolbar.querySelector('[data-dot]').setAttribute('aria-pressed', String(!!n?.dots));
@@ -642,22 +803,29 @@ export async function show(el, ctx, { id, query }) {
     drawSource();
   }
 
+  const head = h('div', { class: 'editor-head' },
+    h('a', { class: 'btn plain sq back', href: week ? `#/week?date=${week.date}` : '#/library', 'aria-label': week ? `回 ${dateLabel(week.date)}歌單` : '回總庫' }, icon('back')),
+    h('div', { class: 'name' }, titleInput, whereText),
+    h('div', { class: 'acts' },
+      undoQuick, redoQuick, playButton,
+      h('a', { class: 'btn desk', href: exportHash() }, '匯出 PDF'),
+      saveButton));
   replace(el,
-    h('div', { class: 'editor-head' },
-      // phones have no menu here
-      h('a', { class: 'btn plain sq phone', href: week ? `#/week?date=${week.date}` : '#/library', 'aria-label': week ? `回 ${dateLabel(week.date)}歌單` : '回總庫' }, icon('back')),
+    head,
+    h('div', { class: 'estrip' },
+      h('div', { class: 'key-box' },
+        h('span', { class: 'pane-label' }, week ? '本週的調' : '調性'),
+        h('div', { class: 'step', role: 'group', 'aria-label': week ? '本週的調，和弦一起轉' : '調性，和弦一起轉' },
+          h('button', { type: 'button', 'aria-label': '降半音', onclick: () => stepKey(-1) }, '−'), keyOut,
+          h('button', { type: 'button', 'aria-label': '升半音', onclick: () => stepKey(1) }, '＋'))),
       orderBox,
-      h('div', { class: 'acts' },
-        button([icon('down'), 'MusicXML'], () => { closeInline(true); downloadMusicXML(view()); }),
-        h('a', { class: 'btn', href: `#/export?song=${encodeURIComponent(id)}${week ? `&week=${week.date}` : ''}` }, icon('pdf'), '匯出 PDF'),
-        saveButton)),
-    h('div', { class: 'editor-body' },
-      h('div', { class: 'head' }, titleInput, viewSwitch),
-      h('p', { class: 'scope-note' }, week
-        ? `${dateLabel(week.date)}歌單：調和歌序只改這一週；音符、和弦、歌詞改的是總庫原版。`
-        : '這裡改的是總庫原版。'),
-      toolbar, columns));
+      h('p', { class: 'scope-note desk' }, week ? '調和歌序只改這一週；音符、和弦、歌詞改的是總庫原版。' : '這裡改的是總庫原版。'),
+      viewSwitch,
+      countButton),
+    toolbar, columns, reviewBar, dock);
   el.classList.add('editor');
+  const resized = () => { closeInline(true); review = null; layout(); draw(); };
+  narrow.addEventListener('change', resized);
 
   attachMenu(scoreArea, (x, y, target) => {
     const hit = target.closest?.('[data-m]');
@@ -752,6 +920,7 @@ export async function show(el, ctx, { id, query }) {
       stopPlayback();
       resize.disconnect();
       document.removeEventListener('keydown', keys);
+      narrow.removeEventListener('change', resized);
       for (const u of urls) URL.revokeObjectURL(u);
     },
   };

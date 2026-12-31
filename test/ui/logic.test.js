@@ -164,3 +164,16 @@ test('file names are safe', () => {
   assert.equal(L.safeName('a/b:c?'), 'a b c');
   assert.equal(L.safeName(''), '樂譜');
 });
+
+test('whereLabel: the week with the number of the song, or the master', () => {
+  assert.equal(L.whereLabel('2027-01-03', 0), '1 月 3 日歌單，第 1 首');
+  assert.equal(L.whereLabel(undefined, -1), '總庫原版');
+});
+
+test('withLineBreaks: breaks at the given lines only, other measures untouched', () => {
+  const score = { title: 't', measures: [{ id: 'a', newSystem: false }, { id: 'b', newSystem: true }, { id: 'c', newSystem: false }] };
+  const out = L.withLineBreaks(score, [[0, 1], [2]]);
+  assert.deepEqual(out.measures.map(m => m.newSystem), [true, false, true]);
+  assert.equal(score.measures[1].newSystem, true);
+  assert.equal(out.title, 't');
+});
