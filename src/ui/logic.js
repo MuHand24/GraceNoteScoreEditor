@@ -20,6 +20,12 @@ export const sundayFor = iso => addDays(iso, (7 - fromIso(iso).getDay()) % 7);
 
 export const dateLabel = iso => { const d = fromIso(iso); return `${d.getMonth() + 1} 月 ${d.getDate()} 日`; };
 
+/** An earlier date short, seen from another one: with the year only when it is about a year back or more. */
+export function shortDate(iso, from) {
+  const d = fromIso(iso), text = `${d.getMonth() + 1}/${d.getDate()}`;
+  return iso > addDays(from, -335) ? text : `${d.getFullYear()}/${text}`;
+}
+
 /** Where 編輯 is: the week the song was opened from with its number there, or the master. */
 export const whereLabel = (date, index) => date ? `${dateLabel(date)}歌單，第 ${index + 1} 首` : '總庫原版';
 
@@ -67,6 +73,44 @@ export function sortSongs(songs, by, dir = 1) {
     const d = typeof x === 'number' || typeof y === 'number' ? (x || 0) - (y || 0) : String(x ?? '').localeCompare(String(y ?? ''), 'zh-Hant');
     return d * dir;
   });
+}
+
+/** The latest week before `beforeDate` that lists the song: {date, key, order}, or null. What it lacks is '' or []. */
+export function lastUse(weeks, songId, beforeDate) {
+  let date = null, item = null;
+  for (const week of weeks) {
+    if (week.date >= beforeDate || (date && week.date < date)) continue;
+    const found = week.items.find(i => i.songId === songId);
+    if (found) [date, item] = [week.date, found];
+  }
+  return item && { date, key: item.key || '', order: Array.isArray(item.order) ? [...item.order] : [] };
+}
+
+/** What 沿用上次 would change in a week's item, {key?, order?}; null when there is nothing to take over. */
+export function reuse(item, last) {
+  if (!last) return null;
+  const values = {};
+  if (last.key && last.key !== item.key) values.key = last.key;
+  if (last.order.length && JSON.stringify(last.order) !== JSON.stringify(item.order)) values.order = [...last.order];
+  return Object.keys(values).length ? values : null;
+}
+
+/**
+ * The songs to pick from for the week of `date`, each with the last week before it: [{song, last: date|null}].
+ * `by` is 'title', or 'stale': never used first, then the longest ago.
+ */
+export function pickerSongs(songs, weeks, date, by = 'title') {
+  return songs.map(song => ({ song, last: lastUse(weeks, song.id, date)?.date ?? null }))
+    .sort((a, b) => (by === 'stale' ? (a.last ?? '').localeCompare(b.last ?? '') : 0) || a.song.title.localeCompare(b.song.title, 'zh-Hant'));
+}
+
+/** A week as plain text, to paste into a chat. */
+export function weekText(week, songs) {
+  const line = (item, i) => {
+    const title = songs.find(s => s.id === item.songId)?.title || item.title || '未命名';
+    return [`${i + 1}. ${title}`, item.key, item.order?.join(' ')].filter(Boolean).join('\u3000');
+  };
+  return [`${dateLabel(week.date)}主日`, ...week.items.map(line)].join('\n');
 }
 
 export const safeName = text => (String(text ?? '').replace(/[\\/:*?"<>|\x00-\x1f]/g, ' ').trim().slice(0, 80) || '樂譜');

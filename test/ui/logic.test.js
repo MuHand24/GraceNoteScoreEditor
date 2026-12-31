@@ -202,3 +202,49 @@ test('history entries keep their number, a new one follows the last', () => {
   assert.equal(L.entryNumber(undefined, 2), 3);
   assert.equal(L.entryNumber(0, 4), 0);
 });
+
+const entry = (songId, more) => ({ songId, title: songId, key: 'C', order: ['V1'], ...more });
+const past = [
+  { date: '2026-12-27', items: [entry('a', { key: 'F', order: ['V1', 'C'] })] },
+  { date: '2026-12-13', items: [entry('a', { key: 'G' }), entry('b', { key: '', order: undefined })] },
+  { date: '2027-01-03', items: [entry('a'), entry('c')] },
+];
+
+test('the last use is the latest week before the date, with a copy of its 歌序', () => {
+  const use = L.lastUse(past, 'a', '2027-01-03');
+  assert.deepEqual(use, { date: '2026-12-27', key: 'F', order: ['V1', 'C'] });
+  assert.notEqual(use.order, past[0].items[0].order);
+  assert.equal(L.lastUse(past, 'a', '2026-12-27').date, '2026-12-13');
+  assert.equal(L.lastUse(past, 'c', '2027-01-03'), null);
+  assert.deepEqual(L.lastUse(past, 'b', '2027-01-03'), { date: '2026-12-13', key: '', order: [] });
+});
+
+test('沿用上次 takes over only what differs and is there', () => {
+  const last = { date: '2026-12-27', key: 'F', order: ['V1', 'C'] };
+  assert.deepEqual(L.reuse(entry('a'), last), { key: 'F', order: ['V1', 'C'] });
+  assert.deepEqual(L.reuse(entry('a', { key: 'F' }), last), { order: ['V1', 'C'] });
+  assert.deepEqual(L.reuse(entry('a', { order: ['V1', 'C'] }), last), { key: 'F' });
+  assert.equal(L.reuse(entry('a', { key: 'F', order: ['V1', 'C'] }), last), null);
+  assert.equal(L.reuse(entry('a'), { date: '2026-12-27', key: '', order: [] }), null);
+  assert.equal(L.reuse(entry('a'), null), null);
+});
+
+test('a short date has a year only when it is about a year back', () => {
+  assert.equal(L.shortDate('2027-01-03', '2027-02-07'), '1/3');
+  assert.equal(L.shortDate('2026-12-27', '2027-01-03'), '12/27');
+  assert.equal(L.shortDate('2026-01-04', '2027-01-03'), '2026/1/4');
+});
+
+test('the picker sorts by name, or never used first and then the longest ago', () => {
+  const songs = ['a', 'b', 'c', 'd'].map(id => ({ id, title: id }));
+  assert.deepEqual(L.pickerSongs(songs, past, '2027-01-03').map(x => [x.song.id, x.last]), [['a', '2026-12-27'], ['b', '2026-12-13'], ['c', null], ['d', null]]);
+  assert.deepEqual(L.pickerSongs([...songs].reverse(), past, '2027-01-03', 'stale').map(x => x.song.id), ['c', 'd', 'b', 'a']);
+});
+
+test('a week as text for a chat', () => {
+  const week = { date: '2027-01-03', items: [
+    { songId: 'a', title: '舊名', key: 'Eb', order: ['V1', 'V2', 'C', 'B'] },
+    { songId: 'gone', title: '刪掉的歌', key: 'D', order: [] },
+  ] };
+  assert.equal(L.weekText(week, [{ id: 'a', title: '星光小路' }]), '1 月 3 日主日\n1. 星光小路\u3000Eb\u3000V1 V2 C B\n2. 刪掉的歌\u3000D');
+});

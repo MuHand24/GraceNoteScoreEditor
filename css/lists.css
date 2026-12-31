@@ -152,6 +152,47 @@ a.set-title:hover {
   gap: var(--space-3xs);
 }
 
+/* 沿用上次: a second row of the set list, from the name on */
+.set-last {
+  grid-column: 2 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--space-sm);
+  min-width: 0;
+}
+
+.set-last .swipe {
+  min-width: 24px;
+  padding-inline: 7px;
+  font-size: var(--text-xs);
+}
+
+.set-last .link {
+  min-width: 44px;
+  font-size: var(--text-sm);
+}
+
+.week-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-lg);
+  margin-left: auto;
+}
+
+.picker-sort {
+  margin-top: var(--space-sm);
+}
+
+.picker-last {
+  display: block;
+}
+
+.copy-text {
+  padding-block: var(--space-xs);
+  resize: vertical;
+}
+
 .week-foot {
   display: flex;
   flex-wrap: wrap;
@@ -449,6 +490,10 @@ td.c-key {
     min-width: 24px;
     padding-inline: 7px;
     font-size: var(--text-xs);
+  }
+
+  .set-last {
+    margin-top: var(--space-2xs);
   }
 
   .set-row .key-select {

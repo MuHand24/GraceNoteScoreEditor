@@ -1,7 +1,7 @@
 // 歌單: one tab per Sunday; key and 歌序 here belong to that week only.
 import { h, replace } from './dom.js';
-import { button, primary, iconButton, moreButton, openMenu, attachMenu, dialog, confirmDialog, promptDialog, actions, field, select, orderLine, orderEditor, empty, toast, busy, whenCalm, keepPlace } from './widgets.js';
-import { dateLabel, isoDate, sundayFor, currentWeek, freeSunday, moveItem, filterSongs } from './logic.js';
+import { button, primary, iconButton, moreButton, openMenu, attachMenu, dialog, confirmDialog, promptDialog, actions, field, select, orderLine, orderEditor, empty, toast, busy, whenCalm, keepPlace, segmented } from './widgets.js';
+import { dateLabel, isoDate, sundayFor, currentWeek, freeSunday, moveItem, filterSongs, shortDate, lastUse, reuse, pickerSongs, weekText } from './logic.js';
 import { downloadSong, renameSong, deleteSong, changeWeek, inTurn, addSongsToWeek, isAddingTo, onAdding, gone } from './songs.js';
 import { KEY_CHOICES } from '../core/pitch.js';
 
@@ -93,6 +93,12 @@ export async function show(el, ctx, { query }) {
   }
 
   const patch = (date, id, values) => change(date, items => items.map(x => x.songId === id ? { ...x, ...values } : x));
+  /** 沿用上次: the button goes with the difference, so the focus moves on to the row's 歌序. */
+  function takeOver(date, id, values) {
+    patch(date, id, values);
+    el.querySelector(`.set-row[data-id="${CSS.escape(id)}"] .order-button`)?.focus({ preventScroll: true });
+  }
+
   const remove = (date, id) => change(date, items => items.filter(x => x.songId !== id));
 
   async function newWeek() {
@@ -121,6 +127,26 @@ export async function show(el, ctx, { query }) {
     });
   }
 
+  async function copyWeek() {
+    const text = weekText(week(), songs);
+    try {
+      await navigator.clipboard.writeText(text);
+      toast('已複製，可以貼到群組');
+    } catch {
+      copyByHand(text);
+    }
+  }
+
+  function copyByHand(text) {
+    const area = h('textarea', { class: 'copy-text', readonly: true, rows: text.split('\n').length + 1, 'aria-label': '歌單文字', value: text });
+    dialog('複製歌單', close => h('div', null,
+      h('p', null, '沒辦法自動複製，請自己複製下面的文字。'),
+      area,
+      actions(button('關閉', () => close(), { class: 'main' }))));
+    area.focus();
+    area.select();
+  }
+
   /** Redraw around the button that adds, which keeps the focus while it says it is busy. */
   function showAdding() {
     const had = document.activeElement?.classList.contains('add-songs');
@@ -136,17 +162,29 @@ export async function show(el, ctx, { query }) {
     const ids = await dialog('從總庫加歌', close => {
       const list = h('div', { class: 'picker' });
       const search = h('input', { type: 'search', placeholder: '找歌名' });
+      const add = button('加入', () => close([...picked]), { class: 'main' });
+      const count = () => {
+        add.textContent = picked.size ? `加入 ${picked.size} 首` : '加入';
+        add.disabled = !picked.size;
+      };
+      let by = 'title';
       const draw = () => {
-        const rows = filterSongs(songs, { q: search.value }).sort((a, b) => a.title.localeCompare(b.title, 'zh-Hant'));
-        replace(list, rows.length ? rows.map(s => h('label', { class: 'check' },
-          h('input', { type: 'checkbox', checked: have.has(s.id) || picked.has(s.id), disabled: have.has(s.id), onchange: e => e.target.checked ? picked.add(s.id) : picked.delete(s.id) }),
-          h('span', null, h('strong', null, s.title || '未命名'), h('b', { class: 'key' }, s.key), have.has(s.id) ? h('span', { class: 'muted small' }, ' 已在歌單') : null)))
+        const rows = pickerSongs(filterSongs(songs, { q: search.value }), weeks, date, by);
+        replace(list, rows.length ? rows.map(({ song: s, last }) => h('label', { class: 'check' },
+          h('input', { type: 'checkbox', checked: have.has(s.id) || picked.has(s.id), disabled: have.has(s.id), onchange: e => {
+            if (e.target.checked) picked.add(s.id); else picked.delete(s.id);
+            count();
+          } }),
+          h('span', null, h('strong', null, s.title || '未命名'), h('b', { class: 'key' }, s.key), have.has(s.id) ? h('span', { class: 'muted small' }, ' 已在歌單') : null,
+            h('span', { class: 'quiet picker-last' }, last ? `上次 ${shortDate(last, date)}` : '尚未使用'))))
           : h('p', { class: 'muted' }, songs.length ? '沒有符合的歌。' : '總庫還沒有歌，請先匯入。'));
       };
+      const sort = segmented('歌曲排序', [['title', '歌名'], ['stale', '久未唱']], by, value => { by = value; draw(); list.scrollTop = 0; }, { class: 'picker-sort' });
       search.addEventListener('input', draw);
+      count();
       draw();
-      return h('div', null, field('歌名', search), list,
-        actions(button('取消', () => close()), button('加入', () => close([...picked]), { class: 'main' })));
+      return h('div', null, field('歌名', search), sort, list,
+        actions(button('取消', () => close()), add));
     });
     if (!ids?.length) return;
     try {
@@ -210,6 +248,8 @@ export async function show(el, ctx, { query }) {
     const down = iconButton('arrowDown', `${title} 往後移`, () => move(date, i, i + 1, 'down'), { class: 'plain set-move', disabled: i === week().items.length - 1, 'data-act': 'down' });
     const more = moreButton(`${title} 的選單`, menu);
     more.dataset.act = 'more';
+    const last = master && lastUse(weeks, item.songId, date);
+    const again = reuse(item, last);
     const li = h('li', { class: 'set-row', 'data-id': item.songId },
       h('span', { class: 'set-no' }, String(i + 1)),
       h('div', { class: 'set-main' },
@@ -224,7 +264,11 @@ export async function show(el, ctx, { query }) {
       fact('拍號', master?.time),
       h('div', { class: 'row-actions' }, up, down,
         master && h('a', { class: 'btn set-edit', href: editUrl(item, date), 'aria-label': `編輯 ${title}` }, '編輯'),
-        more));
+        more),
+      again && h('div', { class: 'set-last' },
+        h('span', { class: 'quiet' }, `上次 ${shortDate(last.date, date)}${last.key ? `：${last.key}` : ''}`),
+        last.order.length ? orderLine(last.order) : null,
+        h('button', { type: 'button', class: 'link', 'aria-label': `沿用上次：${title}`, onclick: () => takeOver(date, item.songId, again) }, '沿用上次')));
     attachMenu(li, menu);
     return li;
   }
@@ -254,7 +298,9 @@ export async function show(el, ctx, { query }) {
           ] : empty('這週還沒有歌。按「從總庫加歌」挑第一首。'),
           h('div', { class: 'week-foot' },
             h('p', { class: 'quiet' }, '這裡改的調和歌序只用在這一週，總庫的原版不變。'),
-            h('button', { type: 'button', class: 'link danger', onclick: removeWeek }, '刪除這一週')),
+            h('div', { class: 'week-acts' },
+              w.items.length ? h('button', { type: 'button', class: 'link', onclick: copyWeek }, '複製歌單') : null,
+              h('button', { type: 'button', class: 'link danger', onclick: removeWeek }, '刪除這一週'))),
         ]);
     el.querySelector('.week-tabs [aria-pressed="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
