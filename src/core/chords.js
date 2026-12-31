@@ -20,18 +20,30 @@ function kindOfSuffix(suffix) {
   return best[1];
 }
 
+function isWrapped(s) {
+  if (!s.startsWith('(') || !s.endsWith(')')) return false;
+  let depth = 0;
+  for (let i = 0; i < s.length - 1; i++) {
+    if (s[i] === '(') depth++;
+    else if (s[i] === ')' && --depth === 0) return false;
+  }
+  return depth === 1;
+}
+
 /** "F#m7/A" -> structured parts; null when there is no root or bass to speak of. */
-function split(text) {
-  const m = /^\(?(?:([A-G])([#♯b♭]?))?([^/]*?)(?:\/([A-G])([#♯b♭]?))?\)?$/.exec(text.trim());
+export function splitChord(text) {
+  const raw = text.trim(), paren = isWrapped(raw);
+  const body = paren ? raw.slice(1, -1).trim() : raw;
+  const m = /^(?:([A-G])([#♯b♭]?))?([^/]*?)(?:\/([A-G])([#♯b♭]?))?$/.exec(body);
   if (!m || (!m[1] && !m[4]) || (!m[1] && m[3])) return null;
-  return { step: m[1], alter: ALTER[m[2]] ?? 0, suffix: m[3].replace(/\)$/, ''), bass: m[4], bassAlter: ALTER[m[5]] ?? 0 };
+  return { step: m[1], alter: ALTER[m[2]] ?? 0, suffix: m[3], bass: m[4], bassAlter: ALTER[m[5]] ?? 0, paren };
 }
 
 const pitchXml = (tag, step, alter, hide) =>
   `<${tag}><${tag}-step${hide ? ' text=""' : ''}>${step}</${tag}-step>${alter ? `<${tag}-alter>${alter}</${tag}-alter>` : ''}</${tag}>`;
 
 export function harmonyXml(text, offset) {
-  const c = split(text);
+  const c = splitChord(text);
   let body;
   if (!c) body = `${pitchXml('root', 'C', 0, true)}<kind text="${escapeXml(text)}">none</kind>`;
   else {

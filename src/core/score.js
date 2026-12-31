@@ -12,6 +12,21 @@ const same = (a, b) => Math.abs(a - b) < 1e-4;
 export const noteBeats = n => DURATIONS[n.d] * [1, 1.5, 1.75][n.dots || 0] * (n.tuplet === 3 ? 2 / 3 : 1);
 export const measureBeats = m => tidy(m.notes.reduce((s, n) => s + noteBeats(n), 0));
 
+/** Triplet spans [{ first, last, written }]: a group ends when its written values make three equal parts. */
+export function tupletSpans(notes) {
+  const spans = [];
+  let first = -1, written = 0;
+  const close = last => { spans.push({ first, last, written }); first = -1; written = 0; };
+  notes.forEach((n, i) => {
+    if (n.tuplet !== 3) { if (first >= 0) close(i - 1); return; }
+    if (first < 0) first = i;
+    written += noteBeats({ ...n, tuplet: null });
+    if (Number.isInteger(Math.log2(written / 3))) close(i);
+  });
+  if (first >= 0) close(notes.length - 1);
+  return spans;
+}
+
 export const newNote = (fields = {}) => ({
   p: null, d: 'q', dots: 0, tuplet: null, tie: false, slurStart: false, slurEnd: false, slash: false, lyrics: [],
   ...fields, id: fields.id ?? newId(),
