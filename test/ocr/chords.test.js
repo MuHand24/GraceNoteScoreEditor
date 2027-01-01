@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chordOf, chordTokens, withSigns, mainChords, placeChords, inKey, lostSign } from '../../src/ocr/chords.js';
+import { chordOf, chordTokens, withSigns, withRaised, mainChords, placeChords, inKey, lostSign } from '../../src/ocr/chords.js';
 import { applyText } from '../../src/ocr/apply.js';
 import { transposeChord } from '../../src/core/pitch.js';
 
@@ -75,4 +75,22 @@ test('chords fill only measures without any; doubtful and unreadable ones are li
   });
   assert.deepEqual(out.measures.map(m => m.chords), [[{ at: 2, text: 'G' }], [{ at: 0, text: 'E' }], []]);
   assert.deepEqual(out.measures.map(m => m.warnings ?? []), [['和弦「G」不太確定'], [], ['第 2 拍的和弦讀不出來']]);
+});
+
+test('"Maj7" is the major seventh', () => {
+  assert.equal(chordOf('AMaj7'), 'Amaj7');
+  assert.equal(chordOf('(EbMaj9)'), '(Ebmaj9)');
+});
+
+test('raised figures read on their own go back where the line dropped them', () => {
+  const read = (text, raised) => chordTokens(withRaised(line(text), raised.map(([c, x]) => ({ c, x, conf: .99 })), 16)).map(t => t.text);
+  assert.deepEqual(read("D'sus", [['7', 10], ['4', 52]]), ['D7sus4']); // a tick made of the 7
+  assert.deepEqual(read('Em/B', [['7', 17]]), ['Em7/B']);
+  assert.deepEqual(read('Am7', [['7', 22]]), ['Am7']); // already there: not doubled
+});
+
+test('a chord over the note after a triplet lands on the third beat', () => {
+  const measures = [{ index: 0, box: { x0: 0, x1: 500 }, notes: '3/q*3 2/q*3 1/q*3 5/q 5/q', xs: [40, 110, 180, 260, 380] }];
+  const at = placeChords([{ x0: 35, x1: 60, text: 'C' }, { x0: 255, x1: 280, text: 'F' }], measures, 20);
+  assert.deepEqual(at.map(c => [c.text, c.at]), [['C', 0], ['F', 2]]);
 });

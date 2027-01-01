@@ -4,7 +4,7 @@ import { loadEngine } from './engine.js';
 import { systemsOf, textComponents, rowsOf, phrasesOf, charactersOf, mayBeChinese, wordsOf, cropLine, rowsFromText } from './layout.js';
 import { combine, pairUp, needsSecondLook, sungNotes, alignRow } from './lyrics.js';
 import { readHeader, sectionTag } from './header.js';
-import { chordTokens, withSigns, mainChords, placeChords, inKey, lostSign, oddSpelling } from './chords.js';
+import { chordTokens, withSigns, withRaised, mainChords, placeChords, inKey, lostSign, oddSpelling } from './chords.js';
 import { isHan, isLetter, usual, isTraditional, toTraditional } from './chars.js';
 
 const median = a => { const s = [...a].sort((p, q) => p - q); return s.length ? s[s.length >> 1] : 0; };
@@ -185,6 +185,20 @@ function grown(phrase, components) {
   return box;
 }
 
+/** The figures standing raised in a phrase, each read by itself: [{ c, x, conf }], left to right. */
+async function raisedDigits(engine, image, phrase, box, components) {
+  const h = Math.max(...phrase.parts.map(c => c.y1 - c.y0));
+  const base = Math.max(...phrase.parts.filter(c => c.y1 - c.y0 >= h * .7).map(c => c.y1));
+  const out = [];
+  for (const c of components) { // left to right
+    const w = c.x1 - c.x0, tall = c.y1 - c.y0;
+    if (c.x0 < box.x0 || c.x1 > box.x1 || c.y0 < box.y0 || c.y1 > base - h * .25 || tall < h * .45 || tall > h * .8 || w < tall * .4 || w > tall) continue;
+    const read = await readPhrase(engine, image, c);
+    if (read.length === 1 && /^[1-9]$/.test(read[0].c) && read[0].conf > .85) out.push({ c: read[0].c, x: (c.x0 + c.x1) / 2, conf: read[0].conf });
+  }
+  return { list: out, h };
+}
+
 // a reading with a sharp or flat more is the better one: small signs are lost far more often than made up
 const score = tokens => tokens.filter(t => t.text).length * 10 - tokens.filter(t => !t.text).length * 5
   + 2 * tokens.reduce((n, t) => n + (t.text?.match(/[#b]/g)?.length ?? 0), 0) + Math.min(1, ...tokens.map(t => t.conf));
@@ -193,7 +207,9 @@ const score = tokens => tokens.filter(t => t.text).length * 10 - tokens.filter(t
 async function chordsOfPhrase(engine, image, phrase, components) {
   if (/\p{Script=Han}/u.test((phrase.chars ?? []).map(o => o.c).join(''))) return [];
   let chars = phrase.chars ?? await readPhrase(engine, image, phrase);
-  const read = (list, box) => chordTokens(withSigns(image, phrase.parts, box, list));
+  const chordLike = /^[(（]?\s*[A-G\/]/.test(chars.map(o => o.c).join('').trim());
+  const raised = chordLike ? await raisedDigits(engine, image, phrase, grown(phrase, components), components) : { list: [] };
+  const read = (list, box) => chordTokens(withRaised(withSigns(image, phrase.parts, box, list), raised.list, raised.h));
   let tokens = read(chars, phrase);
   // worth a second look: it begins like a chord and is not surely read, or ink hangs on to it
   const printed = chars.map(o => o.c).join('').trim();
@@ -307,7 +323,8 @@ function lyricRows(systems, rows) {
     let bottom = systems[i].floor;
     for (const row of list) {
       if (out.length >= most || out.length && row.y0 - out.at(-1).y1 > row.h * space && sung(row, systems[i])) break;
-      if (out.length && row.y0 - bottom > row.h * 1.9) break;
+      // measured by the size of the lyrics too: a speck between two verses has no size to judge a gap by
+      if (out.length && row.y0 - bottom > Math.max(row.h, out.at(-1).h) * 1.9) break;
       if (sung(row, systems[i])) {
         if (!out.length && row.y0 - systems[i].floor > (firsts.length > 1 ? usualOffset + row.h * 1.5 : row.h * 4)) break;
         out.push(row);

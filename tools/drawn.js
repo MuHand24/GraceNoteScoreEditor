@@ -81,9 +81,10 @@ function glyph(img, packed, x, y, h, slant = 0) {
 
 /**
  * Four rows of five measures. With `key`, "1=" and that letter at the top right and a 4/4 sign before the
- * first note, as this app prints them. -> { image, measures: ['1/q ...', ...] }
+ * first note, as this app prints them. `slant` leans the figures below the first row: a typeface the reader knows less well.
+ * -> { image, measures: ['1/q ...', ...] }
  */
-export function jianpuPage({ width = 2339, height = 1100, key } = {}) {
+export function jianpuPage({ width = 2339, height = 1100, key, slant = 0 } = {}) {
   const img = white(width, height), h = 34, measures = [];
   if (key) {
     glyph(img, DIGITS[1][0], width - 200, 50, 28);
@@ -101,7 +102,7 @@ export function jianpuPage({ width = 2339, height = 1100, key } = {}) {
       rect(img, x + each, y - 14, x + each + 3, y + h + 14);
       for (let n = 0; n < 4; n++) {
         const label = String(1 + (s * 2 + m * 3 + n) % 7);
-        glyph(img, DIGITS[label][0], Math.round(x + 60 + n * (each - 60) / 4), y, h);
+        glyph(img, DIGITS[label][0], Math.round(x + 60 + n * (each - 60) / 4), y, h, s ? slant : 0);
         notes.push(`${label}/q`);
       }
       measures.push(notes.join(' '));
@@ -150,3 +151,40 @@ export function jianpuMarksPage({ width = 2339, height = 620 } = {}) {
   }
   return { image: img, measures: ['5/q*3 3/q*3 5/q*3~ 5/q 3/q', '1/q~', '1/h 4/q', '1/q( 2/q) 3/q 4/q'] };
 }
+
+/**
+ * Two triplets whose 3 is too slanted to be sure of: in the first measure the sum is right only with the
+ * triplet, in the second it is already right without. -> { image, measures }
+ */
+export function jianpuDoubtPage({ width = 2339, height = 400, slant = .45 } = {}) {
+  const img = white(width, height), h = 34, y = 180, x = i => 190 + i * 132;
+  rect(img, 120, y - 14, 123, y + h + 14);
+  ['5', '3', '5', '4', '2', '|', '5', '3', '5', '4', '|', '1', '2', '3', '4', '|'].forEach((what, i) => {
+    if (what === '|') rect(img, x(i), y - 14, x(i) + 3, y + h + 14);
+    else glyph(img, DIGITS[what][0], x(i), y, h);
+  });
+  for (const i of [0, 6]) {
+    curve(img, x(i) + 12, x(i + 2) + 12, y - 6, 14, 14);
+    glyph(img, DIGITS[3][0], x(i + 1) + 3, y - 29, 17, slant);
+  }
+  return { image: img, measures: ['5/q*3 3/q*3 5/q*3 4/q 2/q', '5/q 3/q 5/q 4/q'] };
+}
+
+/** A page of one row under a header "Key: X", the word drawn as plain strokes. `more`: letters run on after X. */
+export function jianpuKeyPage(letter, { more = false } = {}) {
+  const { image, measures } = jianpuPage();
+  const top = 50, base = top + 24, x = 120;
+  rect(image, x, top, x + 4, base); // K
+  for (let i = 0; i < 12; i++) { rect(image, x + 4 + i, top + 11 - i, x + 8 + i, top + 13 - i); rect(image, x + 4 + i, top + 11 + i, x + 8 + i, top + 13 + i); }
+  for (const dy of [8, 14, 21]) rect(image, x + 22, top + dy, x + 36, top + dy + 3); // e
+  rect(image, x + 22, top + 8, x + 25, top + 24);
+  rect(image, x + 33, top + 8, x + 36, top + 17);
+  rect(image, x + 40, top + 8, x + 43, base); // y
+  rect(image, x + 50, top + 8, x + 53, base + 8);
+  rect(image, x + 40, base - 3, x + 53, base);
+  for (const dy of [9, 19]) rect(image, x + 58, top + dy, x + 63, top + dy + 5);
+  glyph(image, APP_LETTERS[letter][0], x + 74, top, 24);
+  if (more) rect(image, x + 100, top + 8, x + 112, base);
+  return { image, measures };
+}
+

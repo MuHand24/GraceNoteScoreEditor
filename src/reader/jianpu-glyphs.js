@@ -25,7 +25,8 @@ export function glyphGrid(c, W) {
 
 export const packGrid = g => Array.from(g, v => Math.max(0, Math.min(15, Math.round(v * 15))).toString(16)).join('');
 
-function unit(a) {
+/** A grid as a direction (mean taken out, length 1), so that the dot product of two is their likeness. */
+export function unit(a) {
   const v = Float64Array.from(a); let m = 0; for (const x of v) m += x; m /= v.length;
   let n = 0; for (let i = 0; i < v.length; i++) { v[i] -= m; n += v[i] * v[i]; }
   n = Math.sqrt(n) || 1; for (let i = 0; i < v.length; i++) v[i] /= n;

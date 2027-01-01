@@ -1,7 +1,7 @@
 // Chord symbols: which printed phrases are chords, how they are spelled, and on which beat they stand. Pure.
 import { KEYS, STEPS } from '../core/pitch.js';
 
-const CHORD = /^([A-G][#b]?)?((?:maj|min|m|M|dim|aug|°|ø|\+|-)?(?:M7|maj7|13|11|2|4|5|6|7|9)?(?:sus[24]?)?(?:\(?add(?:2|4|9|11|13)\)?)?(?:\(?[#b](?:5|9|11|13)\)?)*)(\/[A-G][#b]?)?$/;
+const CHORD = /^([A-G][#b]?)?((?:maj|Maj|MAJ|min|m|M|dim|aug|°|ø|\+|-)?(?:M7|maj7|Maj7|13|11|2|4|5|6|7|9)?(?:sus[24]?)?(?:\(?add(?:2|4|9|11|13)\)?)?(?:\(?[#b](?:5|9|11|13)\)?)*)(\/[A-G][#b]?)?$/;
 
 /** The symbol in the app's spelling if it is a chord, else null. A bare bass ("/D") counts. */
 export function chordOf(text) {
@@ -9,7 +9,8 @@ export function chordOf(text) {
   const body = bracket ? text.slice(1, -1) : text;
   const m = CHORD.exec(body);
   if (!m || !m[1] && (!m[3] || m[2])) return null;
-  return bracket ? `(${body})` : body;
+  const spelt = body.replace(/Maj|MAJ/g, 'maj');
+  return bracket ? `(${spelt})` : spelt;
 }
 
 /** The shapes the recogniser confuses in chord symbols. One character stays one character. */
@@ -108,6 +109,23 @@ export function withSigns(image, parts, box, chars) {
     // whatever was made of the sign instead goes
     const junk = next && /^[°º'’"“”*‘^]$/.test(next.c) ? 1 : 0;
     out.splice(i + 1, junk, { c: sign.count === 2 ? '#' : 'b', x: (sign.x0 + sign.x1) / 2, conf: Math.min(letter.conf, .95) });
+  }
+  return out;
+}
+
+/**
+ * The small raised figures of a symbol (the 7 of D⁷sus⁴) are often dropped, or taken for a tick, in the
+ * reading of a whole line. raised: [{ c, x, conf }] as each was read alone; h: height of a full-size letter.
+ */
+export function withRaised(chars, raised, h) {
+  const out = [...chars];
+  for (const digit of raised) {
+    const near = o => Math.abs(o.x - digit.x);
+    if (out.some(o => o.c === digit.c && near(o) < h * .8)) continue;
+    // what was made of it in the line is replaced; else it goes after everything to its left
+    const junk = out.findIndex(o => /^['’‘"“”`^?*°º{}!]$/.test(o.c) && near(o) < h * .7);
+    if (junk >= 0) out.splice(junk, 1, digit);
+    else out.splice(out.reduce((after, o, i) => o.x < digit.x ? i + 1 : after, 0), 0, digit);
   }
   return out;
 }

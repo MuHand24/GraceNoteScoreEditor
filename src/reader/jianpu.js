@@ -5,7 +5,7 @@
 // surrounds each digit (underlines, dots, dashes, accidentals, arcs). All sizes are relative to dh,
 // the height of a note digit on the page.
 import { resizeToWidth, binarize, components, readSharper } from './image.js';
-import { glyphGrid, matcher } from './jianpu-glyphs.js';
+import { glyphGrid, matcher, unit } from './jianpu-glyphs.js';
 import { DIGITS, LETTERS } from './jianpu-templates.js';
 import { APP_LETTERS } from './jianpu-app-letters.js';
 
@@ -28,6 +28,27 @@ function classifyAll(comps, W) {
     // poorly, and is still read (as doubtful, below .8)
     c.score = r.label === '6' && r.score > .6 && enclosesHole(c, W, .5) ? Math.max(r.score, .73) : r.score;
   }
+}
+
+/**
+ * Which digits the user should look at (n.doubt). The shapes the reader knows come from other typefaces, so
+ * the page is its own judge too: a digit that matches them only fairly is sure when it looks like the other
+ * digits of the page read as the same number, and unlike those read as anything else.
+ */
+function markDoubts(notes, W) {
+  const grids = notes.map(n => glyphGrid(n.c, W)), sums = new Map();
+  notes.forEach((n, i) => {
+    const s = sums.get(n.digit) ?? sums.set(n.digit, { grid: new Float64Array(grids[i].length), count: 0 }).get(n.digit);
+    grids[i].forEach((v, k) => { s.grid[k] += v; });
+    s.count++;
+  });
+  const like = (a, b) => { const p = unit(a), q = unit(b); return p.reduce((sum, v, k) => sum + v * q[k], 0); };
+  notes.forEach((n, i) => {
+    const own = sums.get(n.digit), fellows = own.count > 3; // fewer are no measure of the page
+    const likeness = fellows ? like(grids[i], own.grid.map((v, k) => v - grids[i][k])) : 0;
+    const other = Math.max(0, ...[...sums].filter(([d]) => d !== n.digit).map(([, s]) => like(grids[i], s.grid)));
+    n.doubt = n.score < .7 || fellows && likeness < .6 || n.score < .8 && !(fellows && likeness >= .85 && likeness - other >= .03);
+  });
 }
 
 /** Is there background inside the component that cannot be reached from outside its box (below `from`)? */
@@ -671,6 +692,7 @@ function readPage(img) {
   if (!dh) return empty;
   const rows = findRows(mask, comps, dh).map(row => readRow(mask, faint, comps, row, dh, scale > 1.4));
   if (!rows.length) return empty;
+  markDoubts(rows.flatMap(r => r.notes), W);
   const measures = [];
   let nextKey; // a key change waiting for the measure that follows it
   let running = null; // ending number of a bracket still open at the end of the previous row
@@ -759,7 +781,7 @@ function readPage(img) {
   for (const m of measures) {
     m.notes = m.list.map(token).join(' ');
     m.xs = m.list.flatMap(n => token(n).split(' ').map(() => Math.round(n.cx / scale)));
-    if (m.list.some(n => n.score < .8)) m.warnings.push('low digit confidence');
+    if (m.list.some(n => n.doubt)) m.warnings.push('low digit confidence');
     if (m.list.some(n => n.second)) m.warnings.push('second voice ignored');
     for (const n of m.list) for (const w of n.warnings) if (!m.warnings.includes(w)) m.warnings.push(w);
     delete m.list;
