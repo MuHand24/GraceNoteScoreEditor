@@ -18,12 +18,13 @@ export function renderScore(host, score, { width = host.clientWidth || 900, scal
   svg.style.display = 'block';
   el(svg, 'rect', { x: 0, y: 0, width: full, height, fill: '#fff', stroke: 'none' });
 
-  const measureBoxes = [], noteBoxes = [];
+  const measureBoxes = [], noteBoxes = [], tagBoxes = [];
   let y = gap;
   for (const system of systems) {
     const boxes = system.draw(ctx, margin, y, { issues });
     measureBoxes.push(...boxes.measureBoxes);
     noteBoxes.push(...boxes.noteBoxes);
+    tagBoxes.push(...boxes.tagBoxes);
     y += system.height + gap;
   }
 
@@ -38,7 +39,7 @@ export function renderScore(host, score, { width = host.clientWidth || 900, scal
 
   if (onPick) {
     const hit = (b, target) => {
-      const r = el(svg, 'rect', { x: b.x, y: b.y, width: b.w, height: b.h, fill: 'transparent', stroke: 'none', 'data-m': target.m, 'data-n': target.n ?? '' });
+      const r = el(svg, 'rect', { x: b.x, y: b.y, width: b.w, height: b.h, fill: 'transparent', stroke: 'none', 'data-m': target.m, 'data-n': target.n ?? '', ...(target.tag && { 'data-tag': '1' }) });
       r.style.cursor = 'pointer';
       // in a stack, the head nearest to the click: `h` counts from the top one
       r.pick = ({ clientX, clientY }) => {
@@ -51,8 +52,9 @@ export function renderScore(host, score, { width = host.clientWidth || 900, scal
     };
     for (const b of measureBoxes) hit(b, { m: b.m, n: null });
     for (const b of noteBoxes) hit(b, { m: b.m, n: b.n });
+    for (const b of tagBoxes) hit(b, { m: b.m, n: null, tag: true });
   }
 
   const px = b => ({ ...b, x: b.x * scale, y: b.y * scale, w: b.w * scale, h: b.h * scale, ...(b.heads && { heads: b.heads.map(px) }) });
-  return { measureBoxes: measureBoxes.map(px), noteBoxes: noteBoxes.map(px) };
+  return { measureBoxes: measureBoxes.map(px), noteBoxes: noteBoxes.map(px), tagBoxes: tagBoxes.map(px) };
 }

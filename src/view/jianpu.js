@@ -1,14 +1,13 @@
 // 簡譜 (numbered notation) engraving: the same systems interface as engrave(), drawn with plain SVG.
 // Printed the way src/reader/jianpu.js reads it and src/core/convert.js turns it into a Score, so
 // this is their inverse. Units are those of engrave.js; y = 0 is the baseline of the digits.
-import { noteBeats, keyAt, expectedBeats } from '../core/score.js';
+import { noteBeats, keyAt, expectedBeats, barNumbers } from '../core/score.js';
 import { STEPS, keyAlter } from '../core/pitch.js';
 import { pitchesOf } from '../core/stack.js';
 import { tonicMidi, staffShift } from '../core/convert.js';
-import { colorOf } from '../core/sections.js';
 import { endingSpans } from './playback.js';
-import { el, addText, swipe, textWidth, beatUnit, tupletGroups, measureInfo, place, breakLines, justify, findCurves,
-  drawEndings, loosen, TEXT_FONT, LATIN_FONT, CHORD_STYLE, TAG_STYLE } from './engrave.js';
+import { el, addText, drawTag, drawBarNumber, tagRowCollides, textWidth, beatUnit, tupletGroups, measureInfo, place, breakLines, justify, findCurves,
+  drawEndings, loosen, TEXT_FONT, LATIN_FONT, CHORD_STYLE, BAR_NUM_STYLE, TAG_H } from './engrave.js';
 
 const EPS = 1e-6;
 const DIGIT = { size: 31, weight: 400, font: LATIN_FONT };
@@ -125,8 +124,9 @@ function stackSigns(item) {
 // With `firstKey` the first bar says what `1` is, like a later change of key.
 function prepare(score, firstKey) {
   const written = jianpuNotes(score);
+  const nums = barNumbers(score);
   return score.measures.map((measure, i) => {
-    const info = measureInfo(score, i);
+    const info = measureInfo(score, i, nums[i]);
     const want = expectedBeats(score, i) || 4;
     let at = 0;
     const notes = measure.notes.map((note, n) => {
@@ -188,16 +188,26 @@ function prepare(score, firstKey) {
     });
 
     const keyMark = info.keyChange || (firstKey && i === 0) ? `1=${info.key}` : null;
-    const keyW = keyMark ? textWidth(keyMark, KEY) + 10 : 0;
-    // place() keeps chords clear of `tagW`, which here covers the key mark as well
-    const lead = measure.start === 'repeat' ? 14 : 2; // where the tag starts
-    return { ...info, keyMark, notes, tuplets, columns, lead, swipeW: info.tagW, tagW: info.tagW || keyW ? lead + info.tagW + keyW : 0 };
+    const keyW = keyMark ? textWidth(keyMark, KEY) : 0;
+    // place() keeps chords clear of `tagW`, which here covers `1=X` (and at line start, the bar number)
+    const lead = measure.start === 'repeat' ? 14 : 2;
+    return { ...info, keyMark, keyW, notes, tuplets, columns, lead, tagW: keyMark ? lead + keyW + 10 : 0 };
   });
 }
 
 // Room before the first digit: repeat sign and time signature.
 const headOf = pm => 7 + (pm.measure.start === 'repeat' ? 16 : 0) + (pm.timeChange ? 28 : 0);
-const toLine = pms => pms.map(pm => ({ pm, head: headOf(pm) }));
+const barNumW = pm => pm.number > 0 ? textWidth(String(pm.number), BAR_NUM_STYLE) : 0;
+const keyMarkX = (pm, first) => {
+  const nw = first ? barNumW(pm) : 0;
+  return nw ? Math.max(pm.lead, nw + 6) : pm.lead;
+};
+function lineTagW(pm, first) {
+  const nw = first ? barNumW(pm) : 0;
+  if (pm.keyMark) return keyMarkX(pm, first) + pm.keyW + 10 + (pm.gap || 0);
+  return nw ? nw + 5 : 0;
+}
+const toLine = pms => pms.map((pm, k) => ({ pm, head: headOf(pm), tagW: lineTagW(pm, k === 0) }));
 
 // The highest point of a note's own signs, without curves.
 function topOf(it) {
@@ -239,7 +249,7 @@ function arcsOf(line, curves, order) {
   return { arcs, triplets, tops };
 }
 
-function measureHeights(line, spans, extra, verses, gap) {
+function measureHeights(line, placed, spans, extra, verses, gap) {
   let top = -H - 4, bottom = 8;
   for (const { pm } of line) {
     for (const it of pm.notes) {
@@ -250,20 +260,27 @@ function measureHeights(line, spans, extra, verses, gap) {
   }
   for (const a of extra.arcs) top = Math.min(top, a.y - 11);
   const has = f => line.some(({ pm }) => f(pm));
-  const row = has(pm => pm.tagW || pm.columns.some(c => c.chord));
+  const barNum = line[0].pm.number > 0 ? line[0].pm.number : null;
+  const chordRow = has(pm => pm.keyMark || pm.columns.some(c => c.chord));
   const chordY = top - 6;
-  let above = row ? chordY - 17 : top - 2;
+  let above = chordRow ? chordY - 17 : barNum ? chordY - 11 : top - 2;
   const markRow = has(pm => pm.measure.marks?.length || spans.some(s => s.from <= pm.i && s.to >= pm.i));
-  const markY = above - (row ? 2 : 4) - gap;
+  const tagRow = has(pm => pm.tag);
+  const markY = above - 4 - gap;
+  let tagY = markY - TAG_H;
   if (markRow) above = markY - 21;
+  if (tagRow) {
+    if (markRow && tagRowCollides(line, placed, spans)) tagY = markY - 25 - TAG_H;
+    above = Math.min(above, tagY - 1);
+  }
   const lyricY = bottom + 23;
   const below = verses ? lyricY + (verses - 1) * VERSE + 8 : bottom + 4;
-  return { top: -above + 2, below, chordY, markY, lyricY };
+  return { top: -above + 2, below, chordY, markY, tagY, barNum, lyricY };
 }
 
 /**
  * Lay a score out in 簡譜 in lines of `width` units: the same systems as engrave(), each
- * {measures, width, height, draw(ctx, x, y)} with draw() returning {measureBoxes, noteBoxes}.
+ * {measures, width, height, draw(ctx, x, y)} with draw() returning {measureBoxes, noteBoxes, tagBoxes}.
  * `fit` works as in engrave().
  */
 export function engraveJianpu(score, { width, measuresPerLine, fit } = {}) {
@@ -280,7 +297,7 @@ export function engraveJianpu(score, { width, measuresPerLine, fit } = {}) {
     const shrink = Math.max(fit?.floor ?? 0, Math.min(1, width / placed.width));
     const verses = Math.max(0, ...line.flatMap(({ pm }) => pm.notes.map(it => (it.note.lyrics || []).reduce((n, t, v) => t ? v + 1 : n, 0))));
     const extra = arcsOf(line, curves, order);
-    const h = measureHeights(line, spans, extra, verses, fit?.gap ?? 0);
+    const h = measureHeights(line, placed, spans, extra, verses, fit?.gap ?? 0);
     return {
       measures: line.map(({ pm }) => pm.i),
       width: placed.width * shrink,
@@ -366,21 +383,22 @@ function drawLine(ctx, { line, placed, h, spans, extra, x, y, k }) {
   group.setAttribute('transform', `translate(${x} ${y}) scale(${k})`);
   const base = h.top, height = h.top + h.below;
   const box = (bx, by, w, hh) => ({ x: x + bx * k, y: y + by * k, w: w * k, h: hh * k });
-  const measureBoxes = [], noteBoxes = [];
+  const measureBoxes = [], noteBoxes = [], tagBoxes = [];
   const drawn = new Map(); // note -> x
+
+  drawBarNumber(group, 0, base + h.chordY, h.barNum);
 
   line.forEach(({ pm }, j) => {
     const x0 = placed.bars[j], x1 = placed.bars[j + 1], xs = placed.xs[j];
     measureBoxes.push({ m: pm.i, ...box(x0, 0, x1 - x0, height) });
 
-    let mx = x0 + pm.lead;
     const ty = base + h.chordY;
     if (pm.tag) {
-      swipe(group, mx, ty - 16, pm.swipeW, 19, colorOf(pm.tag));
-      addText(group, mx + 6, ty, pm.tag, TAG_STYLE);
-      mx += pm.swipeW + 4;
+      const bx = x0, by = base + h.tagY, bw = pm.tagBoxW;
+      drawTag(group, bx, by, pm.tag, pm.tagLabel, bw);
+      tagBoxes.push({ m: pm.i, ...box(bx, by, bw, TAG_H) });
     }
-    if (pm.keyMark) addText(group, mx, ty, pm.keyMark, KEY);
+    if (pm.keyMark) addText(group, x0 + keyMarkX(pm, j === 0), ty, pm.keyMark, KEY);
 
     if (pm.timeChange) {
       const [num, den] = String(pm.time).split('/');
@@ -431,5 +449,5 @@ function drawLine(ctx, { line, placed, h, spans, extra, x, y, k }) {
 
   drawEndings(group, line, placed, spans, base + h.markY);
   ctx.closeGroup();
-  return { measureBoxes, noteBoxes };
+  return { measureBoxes, noteBoxes, tagBoxes };
 }
