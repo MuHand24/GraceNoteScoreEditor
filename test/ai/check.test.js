@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fromReader } from '../../src/core/convert.js';
 import { parseJson, parseAnswer, cleanTokens, alignMeasures, convertAnswer, sameMusic, cropRect, runCheck, BATCH, MAX_CROP_REQUESTS } from '../../src/ai/check.js';
+import { PAGE_PROMPT, cropPrompt } from '../../src/ai/prompt.js';
 
 // a made-up exercise, not a song
 const TUNE = ['1/q 2/q 3/q 4/q', '5/h 3/h', '6/e 7/e 1\'/q 5/h', '4/q 3/q 2/q 1/q', '2/w'];
@@ -210,4 +211,38 @@ test('a timeout of the page question keeps the program\'s reading; an abort reje
     };
     await assert.rejects(runCheck(boxed(), pages, ask, { images, signal: stop.signal }), { name: 'AbortError' });
   }
+});
+
+test('second pass computes its own jianpu octave shift when crop answers change staffShift', async () => {
+  // Program is all C4 (staffShift = 0).
+  // Pass 1 AI uses the lower octave convention (1, = C3) on m0..m2 and misreads m3 as 5'' (G6),
+  // which prevents fromReader's staffShift from firing on pass 1 (so shift = +12).
+  // Pass 2 fixes m3 to 1,; now all four measures are C3 so fromReader's staffShift shifts pass 2 up
+  // by +12 to C4, meaning shift2 must be 0, not pass 1's +12.
+  const score = read(['1/w', '1/w', '1/w', '1/w']);
+  const pass1 = answer(['1,/w', '1,/w', '1,/w', "5''/w"]);
+  const pass2 = JSON.stringify({ measures: [{ n: 1, notes: '1,/w' }] });
+  const { ask, calls } = asker(pass1, pass2);
+  const out = await check(score, ask);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(out.issues, []);
+});
+
+test('triplets: prompt documents *3, comparing distinguishes tuplet, and AI issues keep tuplet', async () => {
+  assert.match(PAGE_PROMPT, /\*3/);
+  assert.match(cropPrompt('staff', [{ label: 1, key: 'C', time: '4/4' }]), /\*3/);
+  assert.deepEqual(cleanTokens('1/e*3 0/e*3 3/e*3~', 'jianpu'), { notes: '1/e*3 0/e*3 3/e*3~', bad: false });
+  assert.deepEqual(cleanTokens('E4/q*3 0/q*3 G4/q*3', 'staff'), { notes: 'E4/q*3 0/q*3 G4/q*3', bad: false });
+
+  // Dotted triplet (1/e.*3 = 0.5 beat) has the same duration as plain 1/e, but differs in tuplet
+  assert.ok(!sameMusic(read(['1/e.*3 2/e*3 3/h.']).measures[0], read(['1/e 2/e*3 3/h.']).measures[0]));
+  assert.ok(sameMusic(read(['1/e*3 2/e*3 3/e*3 4/h.']).measures[0], read(['1/e*3 2/e*3 3/e*3 4/h.']).measures[0]));
+
+  // When program misses a triplet and AI reads it, the reported AI notes preserve tuplet: 3
+  const prog = read(['1/e 2/e 3/e 4/h.']);
+  const aiNotes = '1/e*3 2/e*3 3/e*3 4/h.';
+  const { ask } = asker(answer([aiNotes]), JSON.stringify({ measures: [{ n: 1, notes: aiNotes }] }));
+  const out = await check(prog, ask);
+  assert.equal(out.issues.length, 1);
+  assert.deepEqual(out.issues[0].ai.map(n => n.tuplet), [3, 3, 3, null]);
 });

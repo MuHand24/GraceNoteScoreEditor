@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { blankScore, setMeasure, setNote, newNote, transposeScore, keyAt } from '../../src/core/score.js';
 import { KEY_CHOICES, keyAlter, midi, transposeChord } from '../../src/core/pitch.js';
 import * as L from '../../src/ui/logic.js';
@@ -260,4 +262,115 @@ test('a reading with no note in it holds no music', () => {
 test('triplet reader warnings map to Traditional Chinese', () => {
   assert.equal(L.warningText('triplet here is uncertain, check it'), '三連音請確認');
   assert.equal(L.warningText('this measure may contain a triplet, check it'), '這小節可能有三連音，請確認');
+});
+
+test('noteText and diffLabels distinguish triplets, double dots, ties and slurs, and never show both missing when notes exist', () => {
+  assert.equal(L.noteText(note('E', 4)), 'E4 四分');
+  assert.equal(L.noteText(note('E', 4, { dots: 1 })), 'E4 附點四分');
+  assert.equal(L.noteText(note('E', 4, { dots: 2 })), 'E4 雙附點四分');
+  assert.equal(L.noteText(note('E', 4, { d: 'e', tuplet: 3 })), 'E4 八分三連音');
+  assert.equal(L.noteText(note('E', 4, { tie: true })), 'E4 四分（連到下一音）');
+  assert.equal(L.noteText(note('E', 4, { slurStart: true })), 'E4 四分（圓滑線起）');
+  assert.equal(L.noteText(note('F', 4, { slurEnd: true })), 'F4 四分（圓滑線止）');
+
+  // Readings that differ only in tuplet, double dot, tie or slur are told apart
+  for (const [a, b] of [
+    [[note('C', 4, { d: 'e', tuplet: 3 })], [note('C', 4, { d: 'e' })]],
+    [[note('C', 4, { dots: 2 })], [note('C', 4, { dots: 1 })]],
+    [[note('C', 4, { tie: true }), note('C', 4)], [note('C', 4), note('C', 4)]],
+    [[note('C', 4, { slurStart: true }), note('D', 4, { slurEnd: true })], [note('C', 4), note('D', 4)]],
+  ]) {
+    const d = L.diffLabels(a, b);
+    assert.notEqual(d.program, d.ai);
+    assert.notEqual(d.program, '（沒有這個音）');
+    assert.notEqual(d.ai, '（沒有這個音）');
+  }
+
+  // Identical non-empty readings never produce both （沒有這個音）
+  const same = [note('C', 4), note('D', 4)];
+  const d = L.diffLabels(same, same);
+  assert.ok(!(d.program === '（沒有這個音）' && d.ai === '（沒有這個音）'));
+  assert.equal(d.program, 'C4 四分、D4 四分');
+  assert.equal(d.ai, 'C4 四分、D4 四分');
+});
+
+test('every reader and OCR warning maps to a specific Chinese message', () => {
+  const GENERIC = '這一小節讀得不確定，請對照原圖';
+  assert.equal(L.warningText('chord: lower notes ignored, check that the kept note is the top one'), '這裡有兩個以上的音疊在一起，請確認留下的是主旋律');
+  assert.equal(L.warningText('a curve here is in no tie or slur, check it'), '連結線或圓滑線請確認');
+  assert.equal(L.warningText('slur over several notes could not be read'), '連結線或圓滑線請確認');
+  assert.equal(L.warningText('a triplet may be marked here'), '這裡可能是三連音，請確認');
+  assert.equal(L.warningText('second voice ignored'), '這裡有第二聲部，只讀了上面的旋律');
+  assert.equal(L.warningText('low digit confidence'), '有數字看不清楚，請對照原圖');
+
+  // Extract warning strings directly from src/reader/*.js and src/ocr/*.js
+  const found = new Set();
+  const clean = raw => raw.replace(/\$\{[^}]+\}/g, 'X');
+  for (const dir of ['src/reader', 'src/ocr']) {
+    for (const file of readdirSync(dir).filter(f => f.endsWith('.js'))) {
+      const src = readFileSync(join(dir, file), 'utf8');
+      const consts = new Map();
+      for (const m of src.matchAll(/\bconst\s+([A-Za-z_]\w*)\s*=\s*(['"`])((?:\\.|(?!\2)[^\\])+)\2/g)) {
+        consts.set(m[1], clean(m[3]));
+      }
+      const add = val => { if (val && val.length > 2) found.add(val); };
+      // Direct string literals in warnings.push/unshift, warnings: [...], complain(..., '...'), warn(..., '...'), doubts.push({ ..., text: '...' })
+      for (const re of [
+        /(?:warnings|chordWarnings)\.(?:push|unshift)\(\s*(['"`])((?:\\.|(?!\1)[^\\])+)\1/g,
+        /warnings:\s*\[\s*(['"`])((?:\\.|(?!\1)[^\\])+)\1/g,
+        /\b(?:complain|warn)\([^,]+,\s*(['"`])((?:\\.|(?!\1)[^\\])+)\1/g,
+        /\btext:\s*(['"`])((?:\\.|(?!\1)[^\\])+)\1/g,
+      ]) {
+        for (const m of src.matchAll(re)) add(clean(m[2]));
+      }
+      // Indirect constants passed to warnings.push(ident), complain(..., ident), doubts.push({ ..., text: ident })
+      for (const re of [
+        /(?:warnings|chordWarnings)\.(?:push|unshift)\(\s*([A-Za-z_]\w*)\s*\)/g,
+        /\bcomplain\([^,]+,\s*([A-Za-z_]\w*)\s*\)/g,
+        /\bdoubts\.push\(\{[^}]*\btext:\s*([A-Za-z_]\w*)\s*\}/g,
+      ]) {
+        for (const m of src.matchAll(re)) if (consts.has(m[1])) add(consts.get(m[1]));
+      }
+      // Ternary strings in warn(..., cond ? `...` : `...`)
+      for (const m of src.matchAll(/\bwarn\([^,]+,\s*[^?]+\?\s*`([^`]+)`\s*:\s*`([^`]+)`/g)) {
+        add(clean(m[1]));
+        add(clean(m[2]));
+      }
+    }
+  }
+  assert.ok(found.size >= 15, `expected to extract >= 15 warning strings, got ${found.size}`);
+  for (const w of found) {
+    assert.notEqual(L.warningText(w), GENERIC, `warning fell back to generic text: ${JSON.stringify(w)}`);
+  }
+});
+
+test('adoptAI carries lyrics by sung notes (skipping rests and tie continuations) and keeps tuplet', () => {
+  const rest = (d = 'q') => newNote({ p: null, d });
+  let score = blankScore({ key: 'C', measures: 2 });
+  // Measure 0 ends tied on C4
+  score = setMeasure(score, 0, { notes: [note('C', 4, { d: 'h' }), note('C', 4, { d: 'h', tie: true, lyrics: ['主'] })] });
+  // Measure 1: tie continuation C4, rest, D4 ('恩'), D4 (tie continuation), E4 ('典')
+  score = setMeasure(score, 1, {
+    notes: [
+      note('C', 4, { d: 'q' }),
+      rest('q'),
+      note('D', 4, { d: 'e', tie: true, lyrics: ['恩', '光'] }),
+      note('D', 4, { d: 'e' }),
+      note('E', 4, { d: 'q', lyrics: ['典', '照'] }),
+    ],
+  });
+  // AI reads: tie continuation C4, D4 (quarter, no rest, no tie), triplet E4-F4-G4
+  const aiNotes = [
+    note('C', 4, { d: 'q' }),
+    note('D', 4, { d: 'q' }),
+    note('E', 4, { d: 'e', tuplet: 3 }),
+    note('F', 4, { d: 'e', tuplet: 3 }),
+    note('G', 4, { d: 'e', tuplet: 3 }),
+  ];
+  score = L.attachReview(score, [{ m: 1, why: '和 AI 讀到的不同', program: score.measures[1].notes, ai: aiNotes }]);
+  const adopted = L.adoptAI(score, L.reviewItems(score)[0]);
+  const out = adopted.measures[1].notes;
+  // Note 0 is tie continuation from m0 -> no lyrics; Note 1 (first sung) gets ['恩','光']; Note 2 (second sung) gets ['典','照']
+  assert.deepEqual(out.map(n => n.lyrics), [[], ['恩', '光'], ['典', '照'], [], []]);
+  assert.deepEqual(out.map(n => n.tuplet), [null, null, 3, 3, 3]);
 });
