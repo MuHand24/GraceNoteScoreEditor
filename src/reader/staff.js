@@ -2,6 +2,7 @@
 import { components, readSharper, clearlyBetter } from './image.js';
 import { SP, MID, HEIGHT, findStaves, solidPage, joined, extractStrip, measureLines, removeLines } from './staff-lines.js';
 import { findHeads, findBeams, beamsAt, dotsAt, accidental, blockRests, voiceRests, joinPieces, isSlash, restType, digit, verticals } from './staff-symbols.js';
+import { traceCurves } from './staff-curves.js';
 import { findTriplets } from './staff-tuplets.js';
 
 const TOP = MID - 2 * SP, BOTTOM = MID + 2 * SP;
@@ -203,37 +204,9 @@ function shortTie(st, a, b) {
   return st.strokes.some(c => c.x0 > a.x + SP * .4 && c.x1 < b.x + SP * .4 && (c.up ? c.y1 < a.y && a.y - c.y1 < SP : c.y0 > a.y && c.y0 - a.y < SP));
 }
 
-/**
- * Long curves cross barlines and stems, which makes one piece of ink of them all. With every upright stroke
- * taken out, the parts of a curve are joined again where one goes on from the next. -> like curvedStrokes
- */
-function longStrokes(st) {
-  const { w } = st, mask = Uint8Array.from(st.arcs);
-  for (let x = 0; x < w; x++) for (let y = 0; y < HEIGHT; y++) {
-    let end = y;
-    while (end < HEIGHT && mask[end * w + x]) end++;
-    if (end - y > SP * .7) for (let v = y; v < end; v++) mask[v * w + x] = 0;
-    y = end;
-  }
-  const meanY = (pixels, xa, xb) => { let n = 0, sum = 0; for (const p of pixels) { const x = p % w; if (x >= xa && x < xb) { sum += (p - x) / w; n++; } } return n ? sum / n : null; };
-  const joined = [];
-  const pieces = components({ width: w, height: HEIGHT, data: mask }).filter(c => c.x0 >= st.from && c.area < (c.x1 - c.x0) * SP * .4 && c.area > 4);
-  for (const c of pieces.sort((a, b) => a.x0 - b.x0)) {
-    const left = meanY(c.pixels, c.x0, c.x0 + 3), right = meanY(c.pixels, c.x1 - 3, c.x1);
-    const before = joined.find(a => c.x0 - a.x1 >= -2 && c.x0 - a.x1 < SP * .6 && Math.abs(a.right - left) < SP * .4);
-    if (before) Object.assign(before, { x1: c.x1, right, y0: Math.min(before.y0, c.y0), y1: Math.max(before.y1, c.y1), pixels: [...before.pixels, ...c.pixels] });
-    else joined.push({ x0: c.x0, x1: c.x1, y0: c.y0, y1: c.y1, left, right, pixels: [...c.pixels] });
-  }
-  return joined.filter(c => {
-    const bw = c.x1 - c.x0, m = meanY(c.pixels, c.x0 + bw * .4, c.x0 + bw * .6);
-    c.up = m < c.left;
-    return bw >= SP * 1.5 && c.y1 - c.y0 < SP * 5 && m !== null && (m - c.left) * (m - c.right) > 0 && Math.abs(m - (c.left + c.right) / 2) >= SP * .25;
-  });
-}
-
-/** Thin curved strokes that no tie or slur accounts for. */
+/** Thin curved strokes that no tie or slur accounts for: also those that could not be placed. */
 function looseArcs(st) {
-  return curvedStrokes(st, SP * 1.5).filter(b => {
+  return [...curvedStrokes(st, SP * 1.5), ...st.unplaced].filter(b => {
     const covered = Math.max(0, ...st.explained.map(([xa, xb]) => Math.min(xb, b.x1) - Math.max(xa, b.x0)));
     return covered < (b.x1 - b.x0) * .5;
   });
@@ -264,22 +237,13 @@ function onePitch(flat, a, b) {
  * that passes two neighbours of one pitch would tie them as well. A separate tie is another stroke and stays.
  */
 function eraseStroke(st, c) {
-  const { w } = st, rows = new Map();
-  for (const p of c.pixels) {
-    const x = p % w, y = (p - x) / w, r = rows.get(x);
-    if (r) { r[0] = Math.min(r[0], y); r[1] = Math.max(r[1], y); } else rows.set(x, [y, y]);
-  }
-  // columns where a stem or a staff line broke the stroke are filled in from the columns either side
-  const xs = [...rows.keys()].sort((p, q) => p - q);
+  const { w } = st;
   st.curveInk ??= Uint8Array.from(st.ink);
-  xs.forEach((x, i) => {
-    const next = xs[i + 1] ?? x, [top, bottom] = rows.get(x), [top2, bottom2] = rows.get(next);
-    for (let u = x; u <= Math.max(x, next - 1); u++) {
-      const share = next > x ? (u - x) / (next - x) : 0;
-      const ya = Math.round(top + (top2 - top) * share) - 2, yb = Math.round(bottom + (bottom2 - bottom) * share) + 2;
-      for (let y = Math.max(0, ya); y <= Math.min(HEIGHT - 1, yb); y++) { st.arcs[y * w + u] = 0; st.curveInk[y * w + u] = 0; }
-    }
-  });
+  for (let x = c.x0; x <= c.x1; x++) {
+    // steep parts are taller
+    const y = c.at(x), reach = SP * .17 + Math.min(SP * .2, Math.abs(c.at(x + 1) - y) * 3);
+    for (let v = Math.max(0, Math.round(y - reach)); v <= Math.min(HEIGHT - 1, y + reach); v++) { st.arcs[v * w + x] = 0; st.curveInk[v * w + x] = 0; }
+  }
 }
 
 /**
@@ -290,7 +254,7 @@ function eraseStroke(st, c) {
  */
 function longSlurs(st, flat, line, fewest) {
   // widest first: what a long curve covers is not read again from its parts
-  for (const c of longStrokes(st).sort((a, b) => b.x1 - b.x0 - a.x1 + a.x0)) {
+  for (const c of traceCurves(st)) {
     if (st.explained.some(([xa, xb]) => Math.min(xb, c.x1) - Math.max(xa, c.x0) > (c.x1 - c.x0) * .5)) continue;
     // the note at one end: level with it, on the side the curve bulges away from, not far from its head
     // (anything further off is lettering)
@@ -303,7 +267,16 @@ function longSlurs(st, flat, line, fewest) {
       });
       return best;
     };
-    const a = noteAt(c.x0, c.left), b = noteAt(c.x1, c.right);
+    let a = noteAt(c.x0, c.at(c.x0)), b = noteAt(c.x1, c.at(c.x1));
+    if (a < 0 && c.near0 > c.x0 && (a = noteAt(c.near0, c.at(c.near0))) >= 0) c.x0 = c.near0;
+    if (b < 0 && c.near1 < c.x1 && (b = noteAt(c.near1, c.at(c.near1))) >= 0) c.x1 = c.near1;
+    if (a < 0 !== b < 0) {
+      // one end at no note: where the curve goes on past the next note it is reported, and no part of it read
+      // (one that stops before that may be half of a tie over the line break)
+      const past = st.events.some(e => a < 0 ? e.x > c.x0 + SP * .3 && e.x < flat[b].e.x - SP : e.x > flat[a].e.x + SP && e.x < c.x1 - SP * .3);
+      if (past) { st.unplaced.push(c); eraseStroke(st, c); }
+      continue;
+    }
     if (a < 0 || b - a < fewest) continue;
     // a curve over one pitch only is a tie or a chain of them, which the pairs settle
     if (onePitch(flat, a, b)) continue;
@@ -551,7 +524,7 @@ function readStaffLine(img, staff, first, hinted) {
   const onLine = new Uint8Array(HEIGHT);
   for (const r of lines.rows) for (let y = Math.floor(r - lines.thick / 2 - 1); y <= Math.ceil(r + lines.thick / 2 + 1); y++) onLine[y] = 1;
 
-  return { explained: [], spans: [], tupletBrackets: [], tupletArcs: [], onLine, arcs, strip, staff, w, ink, clean, blobs, lines, beams, voiceRests: voiceRests(clean, w, blobs, from), start: strip.start, end: strip.end, from, clef, key: key.list, time: time ?? common, events, bars, stems, doubts };
+  return { explained: [], unplaced: [], spans: [], tupletBrackets: [], tupletArcs: [], onLine, arcs, strip, staff, w, ink, clean, blobs, lines, beams, voiceRests: voiceRests(clean, w, blobs, from), start: strip.start, end: strip.end, from, clef, key: key.list, time: time ?? common, events, bars, stems, doubts };
 }
 
 /** Is there a pair of repeat dots at column x? */

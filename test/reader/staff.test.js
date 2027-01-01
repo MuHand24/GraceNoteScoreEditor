@@ -73,3 +73,29 @@ test('dotted rests of two voices keep their dot', () => {
   });
   assert.equal(m.notes, 'G4/q A4/q B4/e 0/q.');
 });
+
+test('a sloped slur is read, though its middle is not beyond both its ends', () => {
+  const m = firstBar({ items: [note(1, 0, { curveTo: 2, curveAbove: false }), note(3, .35), note(7, .7), note(5, .95)] });
+  assert.equal(m.notes, 'D4/q( F4/q C5/q) A4/q');
+});
+
+test('a slur running through the heads of the notes under it keeps both its ends', () => {
+  const m = firstBar({ items: [note(3, 0, { curveTo: 3, curveAbove: false }), note(1, .3), note(1, .62), note(2, .95)] });
+  assert.equal(m.notes, 'F4/q( D4/q D4/q E4/q)');
+});
+
+test('a slur hidden in a staff line for part of its way is read whole', () => {
+  const m = firstBar({ items: [note(6, 0, { curveTo: 3, curveAbove: true }), note(4, .3), note(3, .62), note(6, .95)] });
+  assert.equal(m.notes, 'B4/q( G4/q F4/q B4/q)');
+});
+
+test('part of a slur does not tie the two notes of one pitch it begins with', () => {
+  const m = firstBar({ items: [note(7, 0, { curveTo: 2, curveAbove: true }), note(7, .3), note(5, .65), note(4, .95)] });
+  assert.equal(m.notes, 'C5/q( C5/q A4/q) G4/q');
+});
+
+test('a curve with a note at one end only is left out and warned about', () => {
+  const m = firstBar({ items: [note(1, 0, { curveTo: 2, curveAbove: false }), note(3, .35), { kind: 'rest', dur: 'q', at: .7 }, note(5, .95)] });
+  assert.equal(m.notes, 'D4/q F4/q 0/q A4/q');
+  assert.ok(m.warnings.includes('a curve here is in no tie or slur, check it'));
+});
