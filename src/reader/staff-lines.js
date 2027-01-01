@@ -93,6 +93,9 @@ export function findStaves(img) {
     s.x1 = walk(Math.round(s.pts[s.pts.length - 1].x), 1);
     refine(img, s);
   }
+  // one staff can be found twice, in two stretches: each is then walked out to the whole of it
+  const twice = (a, b) => Math.min(a.x1, b.x1) > Math.max(a.x0, b.x0) && Math.abs(a.centre((a.x0 + a.x1) / 2) - b.centre((a.x0 + a.x1) / 2)) < sp * 2;
+  staves = staves.filter((s, i) => !staves.some((o, j) => j !== i && twice(s, o) && (o.pts.length > s.pts.length || o.pts.length === s.pts.length && j < i)));
   staves.skipped = skipped;
   return staves;
 }

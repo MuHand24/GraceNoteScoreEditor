@@ -2,6 +2,7 @@
 import { SP, MID, HEIGHT } from './staff-lines.js';
 import { findBeams } from './staff-symbols.js';
 import { components } from './image.js';
+import { findThrees } from './staff-three.js';
 
 const TOP = MID - 2 * SP, BOTTOM = MID + 2 * SP;
 const BEATS = { w: 4, h: 2, q: 1, e: .5, s: .25, t: .125 };
@@ -14,265 +15,6 @@ const isTripletLength = len => {
   const r = Math.log2(len / 3);
   return Number.isFinite(r) && Math.abs(r - Math.round(r)) < EPS;
 };
-
-/* ---------- shape test for "3" ---------- */
-
-const SHEARS = [0, -.12, -.22, -.32, -.42, -.52, .05];
-
-/** Extract pixel coordinates relative to b's top-left corner, plus mean y and covariance shear. */
-function extractPixels(clean, w, b) {
-  const bw = b.x1 - b.x0, bh = b.y1 - b.y0;
-  if (bh < 10 || bh > 40 || bw < 5 || bw > bh * 1.25) return null;
-  const xs = [], ys = [];
-  if (b.pixels && b.pixels.length) {
-    for (let i = 0; i < b.pixels.length; i++) {
-      const p = b.pixels[i], x = p % w, y = (p - x) / w;
-      xs.push(x - b.x0);
-      ys.push(y - b.y0);
-    }
-  } else {
-    for (let y = b.y0; y < b.y1; y++) for (let x = b.x0; x < b.x1; x++) {
-      if (clean[y * w + x]) { xs.push(x - b.x0); ys.push(y - b.y0); }
-    }
-  }
-  const n = xs.length;
-  if (n < 16) return null;
-  let mx = 0, my = 0;
-  for (let i = 0; i < n; i++) { mx += xs[i]; my += ys[i]; }
-  mx /= n; my /= n;
-  let cov = 0, vary = 0;
-  for (let i = 0; i < n; i++) { const dy = ys[i] - my; cov += (xs[i] - mx) * dy; vary += dy * dy; }
-  const rawCovShear = vary > 0 ? cov / vary : 0;
-  const covShear = Math.max(-.55, Math.min(.05, rawCovShear));
-  return { xs, ys, n, my, covShear, rawCovShear };
-}
-
-/** De-slant pixels uniformly row-by-row by `shear` so horizontal runs and topology stay intact. */
-function shearGrid({ xs, ys, n, my }, shear) {
-  let ux0 = Infinity, ux1 = -Infinity, uy0 = Infinity, uy1 = -Infinity;
-  const uxs = new Int32Array(n), uys = new Int32Array(n);
-  for (let i = 0; i < n; i++) {
-    const ux = Math.round(xs[i] - shear * (ys[i] - my)), uy = ys[i];
-    uxs[i] = ux; uys[i] = uy;
-    if (ux < ux0) ux0 = ux; if (ux > ux1) ux1 = ux;
-    if (uy < uy0) uy0 = uy; if (uy > uy1) uy1 = uy;
-  }
-  const W = ux1 - ux0 + 1, H = uy1 - uy0 + 1;
-  const grid = new Uint8Array(W * H);
-  let inkCount = 0;
-  for (let i = 0; i < n; i++) {
-    const k = (uys[i] - uy0) * W + (uxs[i] - ux0);
-    if (!grid[k]) { grid[k] = 1; inkCount++; }
-  }
-  return { grid, W, H, fill: inkCount / (W * H) };
-}
-
-/** Measure topological and geometric features of a de-slanted W x H binary grid. */
-function analyzeGrid(grid, W, H) {
-  const PW = W + 2, PH = H + 2;
-  const vis = new Uint8Array(PW * PH);
-  const stack = new Int32Array(PW * PH);
-  const isInk = (x, y) => x >= 1 && x <= W && y >= 1 && y <= H && grid[(y - 1) * W + (x - 1)];
-  let top = 0;
-  vis[0] = 1; stack[top++] = 0;
-  while (top) {
-    const p = stack[--top], x = p % PW, y = (p - x) / PW;
-    if (x > 0 && !vis[p - 1] && !isInk(x - 1, y)) { vis[p - 1] = 1; stack[top++] = p - 1; }
-    if (x + 1 < PW && !vis[p + 1] && !isInk(x + 1, y)) { vis[p + 1] = 1; stack[top++] = p + 1; }
-    if (y > 0 && !vis[p - PW] && !isInk(x, y - 1)) { vis[p - PW] = 1; stack[top++] = p - PW; }
-    if (y + 1 < PH && !vis[p + PW] && !isInk(x, y + 1)) { vis[p + PW] = 1; stack[top++] = p + PW; }
-  }
-  const holes = [];
-  for (let y = 1; y <= H; y++) for (let x = 1; x <= W; x++) {
-    const p0 = y * PW + x;
-    if (vis[p0] || isInk(x, y)) continue;
-    let cnt = 0, hx0 = x, hx1 = x, hy0 = y, hy1 = y;
-    top = 0; vis[p0] = 1; stack[top++] = p0;
-    while (top) {
-      const p = stack[--top], px = p % PW, py = (p - px) / PW;
-      cnt++;
-      if (px < hx0) hx0 = px; if (px > hx1) hx1 = px;
-      if (py < hy0) hy0 = py; if (py > hy1) hy1 = py;
-      if (px > 1 && !vis[p - 1] && !isInk(px - 1, py)) { vis[p - 1] = 1; stack[top++] = p - 1; }
-      if (px < W && !vis[p + 1] && !isInk(px + 1, py)) { vis[p + 1] = 1; stack[top++] = p + 1; }
-      if (py > 1 && !vis[p - PW] && !isInk(px, py - 1)) { vis[p - PW] = 1; stack[top++] = p - PW; }
-      if (py < H && !vis[p + PW] && !isInk(px, py + 1)) { vis[p + PW] = 1; stack[top++] = p + PW; }
-    }
-    if (cnt >= 4 && hx1 - hx0 >= 1 && hy1 - hy0 >= 1) holes.push(cnt);
-  }
-
-  const leftX = new Int32Array(H).fill(W), rightX = new Int32Array(H).fill(-1);
-  const topY = new Int32Array(W).fill(H), botY = new Int32Array(W).fill(-1);
-  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-    if (!grid[y * W + x]) continue;
-    if (x < leftX[y]) leftX[y] = x;
-    if (x > rightX[y]) rightX[y] = x;
-    if (y < topY[x]) topY[x] = y;
-    if (y > botY[x]) botY[x] = y;
-  }
-
-  const bandExtents = (ya, yb) => {
-    let minL = W, maxR = -1, maxSpan = 0;
-    for (let y = ya; y <= yb; y++) {
-      if (rightX[y] < 0) continue;
-      if (leftX[y] < minL) minL = leftX[y];
-      if (rightX[y] > maxR) maxR = rightX[y];
-      const sp = rightX[y] - leftX[y] + 1;
-      if (sp > maxSpan) maxSpan = sp;
-    }
-    return { minL, maxR, maxSpan };
-  };
-  const topB = bandExtents(0, Math.max(1, Math.floor(H * .26)));
-  const midB = bandExtents(Math.floor(H * .34), Math.min(H - 1, Math.ceil(H * .66)));
-  const botB = bandExtents(Math.min(H - 2, Math.floor(H * .74)), H - 1);
-
-  const floodFrom = startX => {
-    const out = new Uint8Array(W * H);
-    top = 0;
-    for (let y = 0; y < H; y++) {
-      const k = y * W + startX;
-      if (!grid[k]) { out[k] = 1; stack[top++] = k; }
-    }
-    while (top) {
-      const p = stack[--top], x = p % W, y = (p - x) / W;
-      if (x > 0 && !out[p - 1] && !grid[p - 1]) { out[p - 1] = 1; stack[top++] = p - 1; }
-      if (x + 1 < W && !out[p + 1] && !grid[p + 1]) { out[p + 1] = 1; stack[top++] = p + 1; }
-      if (y > 0 && !out[p - W] && !grid[p - W]) { out[p - W] = 1; stack[top++] = p - W; }
-      if (y + 1 < H && !out[p + W] && !grid[p + W]) { out[p + W] = 1; stack[top++] = p + W; }
-    }
-    return out;
-  };
-  const leftOpen = floodFrom(0), rightOpen = floodFrom(W - 1);
-
-  const yA = Math.floor(H * .14), yB = Math.ceil(H * .86) - 1;
-  let rightMiss = 0;
-  for (let y = yA; y <= yB; y++) if (rightX[y] < W * .48) rightMiss++;
-
-  const hasAbove = (x, y) => topY[x] < y || (x > 0 && topY[x - 1] < y) || (x + 1 < W && topY[x + 1] < y);
-  const hasBelow = (x, y) => botY[x] > y || (x > 0 && botY[x - 1] > y) || (x + 1 < W && botY[x + 1] > y);
-
-  const lobeRight = (ya, yb) => {
-    const deepCut = Math.max(2, Math.floor(W * .28));
-    let maxR = -1, ok = 0, total = 0, penMid = false, penDeep = false, bayRows = 0;
-    for (let y = ya; y <= yb; y++) {
-      total++;
-      if (rightX[y] > maxR) maxR = rightX[y];
-      if (rightX[y] >= W * .55) ok++;
-      for (let x = 0; x < Math.floor(W * .48); x++) if (rightOpen[y * W + x]) penMid = true;
-      for (let x = 0; x < Math.floor(W * .35); x++) if (rightOpen[y * W + x]) penDeep = true;
-      // Right-facing bay depth on this row (e.g. lower half of 2, upper half of 5/S, C, E).
-      let rowBay = 0;
-      for (let x = W - 1; x >= 0; x--) {
-        const k = y * W + x;
-        if (rightOpen[k] && !leftOpen[k] && leftX[y] < x && hasAbove(x, y) && hasBelow(x, y)) {
-          const depth = W - x;
-          if (depth > rowBay) rowBay = depth;
-        }
-      }
-      if (rowBay > deepCut) bayRows++;
-    }
-    return { maxR, ratio: total ? ok / total : 0, penMid, penDeep, bayRatio: total ? bayRows / total : 0 };
-  };
-  const upRight = lobeRight(Math.floor(H * .15), Math.floor(H * .38));
-  const loRight = lobeRight(Math.ceil(H * .60), Math.min(H - 1, Math.floor(H * .82)));
-
-  const scanBay = (ya, yb) => {
-    let bestX = -1, bestY = -1, rows = 0, directOpen = 0;
-    for (let y = ya; y <= yb; y++) {
-      let rowDeep = -1;
-      for (let x = 0; x < W; x++) {
-        const k = y * W + x;
-        if (leftOpen[k] && !rightOpen[k] && rightX[y] > x && hasAbove(x, y) && hasBelow(x, y)) {
-          if (x > rowDeep) rowDeep = x;
-        }
-      }
-      if (rowDeep >= W * .28) rows++;
-      if (rowDeep > bestX) { bestX = rowDeep; bestY = y; }
-      if (leftX[y] >= W * .34) directOpen++;
-    }
-    return { bestX, bestY, rows, directOpen };
-  };
-  const upBay = scanBay(Math.max(1, Math.floor(H * .12)), Math.floor(H * .48));
-  const loBay = scanBay(Math.ceil(H * .52), Math.min(H - 2, Math.ceil(H * .88)));
-
-  // Middle waist: leftmost ink of the solid run connected to the right spine (ignores disconnected left hooks like J).
-  let minMidLeft = W;
-  if (upBay.bestY >= 0 && loBay.bestY > upBay.bestY + 1) {
-    for (let y = upBay.bestY + 1; y < loBay.bestY; y++) {
-      let x = rightX[y];
-      if (x < 0) continue;
-      while (x > 0 && grid[y * W + x - 1]) x--;
-      if (x < minMidLeft) minMidLeft = x;
-    }
-  }
-  return { holes, topB, midB, botB, rightMiss, upRight, loRight, upBay, loBay, minMidLeft };
-}
-
-function strictThreeGrid({ grid, W, H, fill }) {
-  if (W < 5 || H < 10 || W > H * .95 || W < H * .32) return false;
-  if (fill < .18 || fill > .78) return false;
-  const f = analyzeGrid(grid, W, H);
-  // 1. No enclosed hole.
-  if (f.holes.length) return false;
-  // 2. Ink at top, middle and bottom.
-  if (f.topB.minL > W * .45 || f.topB.maxR < W * .58 || f.topB.maxSpan < W * .32) return false;
-  if (f.botB.minL > W * .45 || f.botB.maxR < W * .58 || f.botB.maxSpan < W * .30) return false;
-  if (f.midB.minL > W * .58 || f.midB.maxR < W * .58) return false;
-  // 3. Closed right side (no sustained right-facing bay in either lobe).
-  if (f.rightMiss > Math.max(1, Math.floor(H * .09))) return false;
-  if (f.upRight.penMid || f.upRight.maxR < W * .70 || f.upRight.ratio < .75 || f.upRight.bayRatio >= .5) return false;
-  if (f.loRight.penMid || f.loRight.maxR < W * .70 || f.loRight.ratio < .75 || f.loRight.bayRatio >= .5) return false;
-  // 4. Two bays open to the left, indenting from top and bottom and separated by a middle waist.
-  const minRows = H <= 14 ? 1 : 2;
-  if (f.upBay.bestX < W * .30 || f.upBay.rows < minRows || f.upBay.directOpen < 1) return false;
-  if (f.loBay.bestX < W * .30 || f.loBay.rows < minRows || f.loBay.directOpen < 1) return false;
-  const minIndent = W <= 8 ? 1 : 2;
-  if (f.upBay.bestX + 1 - f.topB.minL < minIndent) return false;
-  if (f.loBay.bestX + 1 - f.botB.minL < minIndent) return false;
-  const bayWall = Math.min(f.upBay.bestX, f.loBay.bestX) + 1;
-  if (f.minMidLeft > W * .58 || bayWall - f.minMidLeft < Math.max(2, Math.round(W * .14))) return false;
-  return true;
-}
-
-/** Relaxed shape check for a figure that narrowly misses `isThree` inside a hooked triplet bracket. */
-function nearThreeGrid({ grid, W, H, fill }) {
-  if (W < 4 || H < 10 || W > H * 1.05 || W < H * .28) return false;
-  if (fill < .15 || fill > .85) return false;
-  const f = analyzeGrid(grid, W, H);
-  // Allow at most one small enclosed hole (e.g. a pinched lobe on a heavy blurred 3), never two holes or a giant loop.
-  if (f.holes.length > 1 || (f.holes.length === 1 && f.holes[0] > Math.max(10, W * H * .08))) return false;
-  // Ink present at top, middle and bottom.
-  if (f.topB.maxSpan < W * .25 || f.botB.maxSpan < W * .25 || f.midB.maxR < W * .50) return false;
-  // Predominantly closed right side (not C, E, 2, 5, 7, S).
-  if (f.rightMiss > Math.max(2, Math.floor(H * .18))) return false;
-  if (f.upRight.penDeep || f.loRight.penDeep) return false;
-  if (f.upRight.maxR < W * .65 || f.loRight.maxR < W * .65) return false;
-  // At least one genuine left-open bay (or clear left indentation).
-  return f.upBay.bestX >= W * .25 || f.loBay.bestX >= W * .25;
-}
-
-function testShears(clean, w, b, check) {
-  const px = extractPixels(clean, w, b);
-  if (!px || px.rawCovShear > .12) return false;
-  for (const s of SHEARS) if (check(shearGrid(px, s))) return true;
-  if (!SHEARS.some(s => Math.abs(s - px.covShear) < .04)) {
-    if (check(shearGrid(px, px.covShear))) return true;
-  }
-  return false;
-}
-
-/**
- * True if component `b` has the shape of a printed "3": two bays open to the left, closed right side,
- * no enclosed hole, ink at top, middle and bottom; tolerant of italic slant and 1-2 px of noise.
- */
-export function isThree(clean, w, b) {
-  return testShears(clean, w, b, strictThreeGrid);
-}
-
-/** True if component `b` narrowly misses `isThree` while still resembling a 3-like figure. */
-export function isNearThree(clean, w, b) {
-  return testShears(clean, w, b, nearThreeGrid);
-}
 
 /* ---------- bracket, beam and arc helpers ---------- */
 
@@ -448,26 +190,24 @@ function isEndingNumber(st, b) {
   return false;
 }
 
-/** True if `b` is part of printed text (chord symbol, tempo, verse number, lyrics). */
-function isTextLookalike(st, b, above, hasBracket, underBeam) {
+/** True if the figure `b` is part of printed text (chord symbol, fingering, verse number "3."). */
+function isTextLookalike(st, b, above, hasBracket) {
+  if (hasBracket) return false;
   const bh = b.y1 - b.y0;
   const sideOk = o => above ? o.y1 <= TOP + SP * .45 : o.y0 >= BOTTOM - SP * .45;
-  let rowText = 0;
   for (const o of st.blobs) {
-    if (o === b || !sideOk(o)) continue;
     const obw = o.x1 - o.x0, obh = o.y1 - o.y0;
+    // a piece that is, or holds, the figure itself
+    if (o.x0 < b.x1 - 2 && o.x1 > b.x0 + 2 && o.y0 < b.y1 && o.y1 > b.y0) continue;
+    if (!sideOk(o)) continue;
     // A period immediately after "3" at its baseline ("3." in endings or verse numbers).
     if (o.x0 >= b.x1 - 1 && o.x0 - b.x1 < SP * .6 && obw < SP * .45 && obh < SP * .45 &&
       o.y0 >= b.y0 + bh * .45 && o.y1 <= b.y1 + SP * .3) return true;
-    // Ignore blobs that extend deep into the staff (stems/notes) or very thin horizontal rules/arcs.
-    if (obh > SP * 2.4 || obh < SP * .42 || obw > SP * 2.4) continue;
-    if (Math.abs(cy(o) - cy(b)) > Math.max(bh, obh, SP) * .65) continue;
-    const gap = Math.max(o.x0 - b.x1, b.x0 - o.x1);
-    if (!hasBracket && gap < SP * 1.1) return true;
-    if (gap < SP * 5) rowText++;
+    // a letter or digit close beside it, on the same line of print
+    if (obh < bh * .6 || obh > bh * 1.6 || obw < SP * .3 || obw > SP * 2.4) continue;
+    if (Math.abs(cy(o) - cy(b)) > bh * .35) continue;
+    if (Math.max(o.x0 - b.x1, b.x0 - o.x1) < SP * .8) return true;
   }
-  // Below the staff, a row of lyric/verse characters at the same vertical band (when not bracketed or under a beam).
-  if (!above && !hasBracket && !underBeam && rowText >= 2) return true;
   return false;
 }
 
@@ -610,15 +350,15 @@ function collapseChords(events) {
 function resolveOverlaps(cands, rawBeats, beats) {
   if (cands.length <= 1) return cands;
   const overlaps = (a, b) => a.events.some(e => b.events.includes(e));
-  const weight = c => (c.bracket ? 4 : c.beamed ? 2 : 1);
+  const weight = c => (c.bracket ? 4 : c.beamed ? 2 : 1) + c.score;
   // Small number of candidates per measure (typically 1-4): enumerate non-overlapping subsets.
-  const list = cands.slice(0, 8);
+  const list = [...cands].sort((a, b) => b.score - a.score).slice(0, 10);
   let best = [], bestExact = false, bestScore = -1;
   const pick = (i, cur, reduction) => {
     if (i === list.length) {
       if (!cur.length) return;
       const exact = beats > 0 && Math.abs(rawBeats - reduction - beats) < EPS;
-      const sc = cur.reduce((s, c) => s + weight(c), 0) * 10 + cur.length;
+      const sc = cur.reduce((s, c) => s + weight(c), 0);
       if ((exact && !bestExact) || (exact === bestExact && sc > bestScore)) {
         bestExact = exact; bestScore = sc; best = cur.slice();
       }
@@ -635,6 +375,28 @@ function resolveOverlaps(cands, rawBeats, beats) {
   return best;
 }
 
+/** Where a figure 3 could stand: over the middle of any run of events that can make a triplet. Merged [from, to]. */
+function searchWindows(events, from, to) {
+  const spans = [];
+  for (let i = 0; i < events.length; i++) for (let size = 2; size <= 4 && i + size <= events.length; size++) {
+    const g = events.slice(i, i + size);
+    if (!isTripletLength(g.reduce((s, e) => s + writtenBeats(e), 0))) continue;
+    const x0 = g[0].x, x1 = g[size - 1].x, mid = (x0 + x1) / 2, tol = Math.max(SP * 1.3, (x1 - x0) * .36);
+    spans.push([Math.max(from, mid - tol), Math.min(to, mid + tol)]);
+  }
+  const out = [];
+  for (const [a, b] of spans.sort((p, q) => p[0] - q[0])) {
+    const last = out[out.length - 1];
+    if (last && a <= last[1]) last[1] = Math.max(last[1], b); else if (b > a) out.push([a, b]);
+  }
+  return out;
+}
+
+// How much a figure looks like a 3 (1 = exactly). SURE counts where it stands. PROBABLE needs a second witness:
+// its bracket or beam, or else that it makes the measure right (and is then marked as doubtful).
+const SURE = .78, PROBABLE = .68, CLEAR = .82;
+const DOUBT = 'triplet here is uncertain, check it', MAYBE = 'this measure may contain a triplet, check it';
+
 /**
  * Find triplets in one measure segment `(from, to)` expecting `beats` beats.
  * Returns an Array of `{ events, x, bracket, arc, blob, above, doubt }` with `.doubts = [{ x, text }]`.
@@ -647,86 +409,52 @@ export function findTriplets(st, { from, to, beats, events: given } = {}) {
 
   const groups = beamGroups(st, events);
   const firstEventX = events[0].x, lastEventX = events[events.length - 1].x;
-  const cands = [], nearCands = [];
+  const sure = [], probable = [];
 
-  for (const b of st.blobs ?? []) {
-    const bw = b.x1 - b.x0, bh = b.y1 - b.y0;
-    const bx = cx(b), by = cy(b);
-    if (bx < from || bx > to) continue;
-    // Fitting size: about 0.7 to 1.5 SP high (with tolerance for blur/tilt) and narrower than high.
-    if (bh < SP * .6 || bh > SP * 1.65 || bw < SP * .28 || bw > bh * 1.15) continue;
-    // Outside the staff: above or below.
-    const above = b.y1 <= TOP + SP * .4;
-    const below = b.y0 >= BOTTOM - SP * .4;
-    if (!above && !below) continue;
+  const figures = searchWindows(events, from, to).flatMap(([a, b]) => findThrees(st, a, b));
+  for (const b of figures) {
+    const bx = cx(b), above = cy(b) < MID;
+    if (b.score < PROBABLE || bx < from || bx > to) continue;
     // Measure numbers sit at the left end of a line, before the first event.
     if (bx < firstEventX - SP * .15 || bx > lastEventX + SP * .15) continue;
     // Not inside an ending bracket.
     if (isEndingNumber(st, b)) continue;
 
-    const strict = isThree(st.clean, st.w, b);
     const bracket = findBracket(st, b, above);
-    // A candidate that fails isThree narrowly is only considered with a hooked bracket around it.
-    if (!strict && (!bracket || !isNearThree(st.clean, st.w, b))) continue;
+    if (isTextLookalike(st, b, above, !!bracket)) continue;
     const beamEvt = !bracket ? matchBeamGroup(groups, b, above) : null;
-    if (isTextLookalike(st, b, above, !!bracket, !!beamEvt)) continue;
-
-    let group = null;
-    if (bracket) {
-      group = events.filter(e => e.x >= bracket.xL - SP * .5 && e.x <= bracket.xR + SP * .5);
-    } else if (beamEvt) {
-      group = beamEvt;
-    } else {
-      group = matchEventRun(events, b);
-    }
+    const group = bracket ? events.filter(e => e.x >= bracket.xL - SP * .5 && e.x <= bracket.xR + SP * .5)
+      : beamEvt ?? matchEventRun(events, b);
     if (!group || group.length < 2) continue;
 
     const written = group.reduce((s, e) => s + writtenBeats(e), 0);
     if (!isTripletLength(written)) continue;
 
     const arc = !bracket ? findTupletArc(st, b, group, above) : null;
-    const cand = { events: group, x: bx, written, bracket, arc, beamed: !!beamEvt, blob: b, above };
-    if (strict) cands.push(cand); else nearCands.push(cand);
+    (b.score >= SURE || bracket || beamEvt ? sure : probable).push({ events: group, x: bx, written, bracket, arc, beamed: !!beamEvt, blob: b, above, score: b.score });
   }
 
   const rawBeats = events.reduce((s, e) => s + writtenBeats(e), 0);
-  const chosen = resolveOverlaps(cands, rawBeats, beats);
-  const totalReduction = chosen.reduce((s, c) => s + c.written / 3, 0);
+  const exactly = list => beats > 0 && list.length > 0 && Math.abs(rawBeats - list.reduce((s, c) => s + c.written / 3, 0) - beats) < EPS;
   const alreadyRight = beats > 0 && Math.abs(rawBeats - beats) < EPS;
-  const exactWith = chosen.length > 0 && beats > 0 && Math.abs(rawBeats - totalReduction - beats) < EPS;
-
-  // Fallback: if the measure is still too long by exactly what one bracketed near-3 group would save, accept it with doubt.
-  if (!exactWith && beats > 0 && nearCands.length) {
-    const remBeats = rawBeats - totalReduction;
-    if (remBeats > beats + EPS) {
-      const overlapsChosen = c => chosen.some(o => o.events.some(e => c.events.includes(e)));
-      const hit = nearCands.find(c => !overlapsChosen(c) && Math.abs(remBeats - c.written / 3 - beats) < EPS);
-      if (hit) {
-        for (const c of chosen) out.push({ events: c.events, x: c.x, bracket: c.bracket, arc: c.arc, blob: c.blob, above: c.above, doubt: null });
-        const doubt = 'triplet here is uncertain, check it';
-        out.push({ events: hit.events, x: hit.x, bracket: hit.bracket, arc: hit.arc, blob: hit.blob, above: hit.above, doubt });
-        out.doubts.push({ x: hit.x, text: doubt });
-        return out;
-      }
-    }
+  let chosen = resolveOverlaps(sure, rawBeats, beats), unsure = false;
+  if (!alreadyRight && !exactly(chosen) && probable.length) {
+    const more = resolveOverlaps([...sure, ...probable], rawBeats, beats);
+    if (exactly(more)) { chosen = more; unsure = true; }
   }
 
   if (chosen.length) {
-    if (exactWith) {
-      for (const c of chosen) out.push({ events: c.events, x: c.x, bracket: c.bracket, arc: c.arc, blob: c.blob, above: c.above, doubt: null });
-    } else if (alreadyRight) {
-      for (const c of chosen) {
-        if (!c.bracket) continue;
-        const doubt = 'triplet here is uncertain, check it';
-        out.push({ events: c.events, x: c.x, bracket: c.bracket, arc: c.arc, blob: c.blob, above: c.above, doubt });
-        out.doubts.push({ x: c.x, text: doubt });
+    const exact = exactly(chosen);
+    for (const c of chosen) {
+      // in a measure already right only a bracket can still speak for a triplet
+      if (!exact && alreadyRight && !c.bracket) {
+        // a clear figure that the arithmetic speaks against is not passed over in silence
+        if (c.score >= CLEAR) out.doubts.push({ x: c.x, text: MAYBE });
+        continue;
       }
-    } else {
-      for (const c of chosen) {
-        const doubt = 'triplet here is uncertain, check it';
-        out.push({ events: c.events, x: c.x, bracket: c.bracket, arc: c.arc, blob: c.blob, above: c.above, doubt });
-        out.doubts.push({ x: c.x, text: doubt });
-      }
+      const doubt = !exact || (unsure && probable.includes(c)) ? DOUBT : null;
+      out.push({ events: c.events, x: c.x, bracket: c.bracket, arc: c.arc, blob: c.blob, above: c.above, doubt });
+      if (doubt) out.doubts.push({ x: c.x, text: doubt });
     }
     return out;
   }
@@ -740,7 +468,7 @@ export function findTriplets(st, { from, to, beats, events: given } = {}) {
       if (a.dur !== b.dur || b.dur !== c.dur || a.dots || b.dots || c.dots) continue;
       const d = writtenBeats(a);
       if (isTripletLength(3 * d) && Math.abs(d - excess) < EPS) {
-        out.doubts.push({ x: b.x, text: 'this measure may contain a triplet, check it' });
+        out.doubts.push({ x: b.x, text: MAYBE });
         break;
       }
     }

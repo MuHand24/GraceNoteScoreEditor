@@ -63,6 +63,11 @@ test('a held note takes no accidental with it into the next bar', () => {
   assert.deepEqual(notesOf(image).slice(0, 2), ['1/q 2/q 3/q #4/q~', '4/h 4/q 4/q']);
 });
 
+test('a tie drawn only up to its later note still holds a sharp over the barline', () => {
+  const image = jianpuSheet([['1', '2', '3', '#4', '|', '4', '4', '4', '4', '|', ...plain]], [[0, 3.42, 5]]);
+  assert.equal(notesOf(image)[0], '1/q 2/q 3/q #4/q~');
+});
+
 test('4 and #4 under one curve are a slur, not a chain of ties', () => {
   const image = jianpuSheet([['4', '#4', '4', '5', '|', ...plain, ...plain]], [[0, 0, 2]]);
   assert.equal(notesOf(image)[0], '4/q( #4/q 4/q) 5/q');

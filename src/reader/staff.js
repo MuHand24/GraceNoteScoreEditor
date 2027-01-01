@@ -142,7 +142,7 @@ function curve(clean, w, xa, xb, lo, hi, ya, yb, onLine) {
  * nothing either way, so curves lying on or crossing the lines are still found.
  */
 function arcFit(st, a, b, left = .65, right = .65, skipSide = 0) {
-  const { w, ink, lines } = st;
+  const { w, lines } = st, ink = st.curveInk ?? st.ink;
   const xa = Math.round(a.x + SP * (left + (a.dur === 'w' ? .35 : 0))), xb = Math.round(b.x - SP * (right + (b.dur === 'w' ? .35 : 0))), len = xb - xa;
   if (len < SP * .6) return false;
   const onLine = st.onLine;
@@ -240,6 +240,49 @@ function looseArcs(st) {
 }
 
 /**
+ * Do the events a..b all sound the same pitch? Printed signs count (F, F#, F natural are three pitches);
+ * a note without one keeps the sign in force in its measure, or held over the barline, or the key's.
+ */
+function onePitch(flat, a, b) {
+  const step = i => stepOf(flat[i].e.y);
+  const alter = i => {
+    for (let k = i; k >= 0 && flat[k].m === flat[i].m; k--) {
+      if (flat[k].e.kind === 'note' && flat[k].e.acc && step(k) === step(i)) return ACC_VAL[flat[k].e.acc];
+    }
+    return sigAlter(flat[i].m.keyInForce, pitchName(step(i))[0]);
+  };
+  for (let i = a; i <= b; i++) {
+    if (flat[i].e.kind !== 'note' || step(i) !== step(a)) return false;
+    const held = !flat[i].e.acc && flat[i].m !== flat[a].m;
+    if (!held && alter(i) !== alter(a)) return false;
+  }
+  return true;
+}
+
+/**
+ * Take a curve that has been read out of the pictures the pairs of notes are searched in, or the part of it
+ * that passes two neighbours of one pitch would tie them as well. A separate tie is another stroke and stays.
+ */
+function eraseStroke(st, c) {
+  const { w } = st, rows = new Map();
+  for (const p of c.pixels) {
+    const x = p % w, y = (p - x) / w, r = rows.get(x);
+    if (r) { r[0] = Math.min(r[0], y); r[1] = Math.max(r[1], y); } else rows.set(x, [y, y]);
+  }
+  // columns where a stem or a staff line broke the stroke are filled in from the columns either side
+  const xs = [...rows.keys()].sort((p, q) => p - q);
+  st.curveInk ??= Uint8Array.from(st.ink);
+  xs.forEach((x, i) => {
+    const next = xs[i + 1] ?? x, [top, bottom] = rows.get(x), [top2, bottom2] = rows.get(next);
+    for (let u = x; u <= Math.max(x, next - 1); u++) {
+      const share = next > x ? (u - x) / (next - x) : 0;
+      const ya = Math.round(top + (top2 - top) * share) - 2, yb = Math.round(bottom + (bottom2 - bottom) * share) + 2;
+      for (let y = Math.max(0, ya); y <= Math.min(HEIGHT - 1, yb); y++) { st.arcs[y * w + u] = 0; st.curveInk[y * w + u] = 0; }
+    }
+  });
+}
+
+/**
  * A curve over several notes, or one too deep to be found between two: its two ends name the first and the
  * last note. Taken only where both ends are at a note and it crosses no slur already read.
  * flat: every event of the page, in order; line: the number of this staff; fewest: how many notes on from
@@ -263,7 +306,7 @@ function longSlurs(st, flat, line, fewest) {
     const a = noteAt(c.x0, c.left), b = noteAt(c.x1, c.right);
     if (a < 0 || b - a < fewest) continue;
     // a curve over one pitch only is a tie or a chain of them, which the pairs settle
-    if (flat.slice(a, b + 1).every(f => f.e.kind === 'note' && stepOf(f.e.y) === stepOf(flat[a].e.y))) continue;
+    if (onePitch(flat, a, b)) continue;
     let from = -1, crosses = false;
     for (let i = 0; i <= b; i++) {
       const { e } = flat[i];
@@ -276,6 +319,7 @@ function longSlurs(st, flat, line, fewest) {
     flat[b].e.close = true;
     for (let i = a; i <= b; i++) flat[i].e.slurred = flat[a].e;
     st.explained.push([c.x0, c.x1]);
+    eraseStroke(st, c);
   }
 }
 
@@ -353,6 +397,18 @@ function dropRules(clean, w, limit) {
       start = x + 1;
     }
   }
+}
+
+/** The head kept of two heads of a chord: the top one, with the value the chord is printed with. */
+export function chordTop(a, b) {
+  const kept = b.y < a.y ? b : a;
+  // the value is told at the end of the stem, not by a head met along it
+  const ending = [a, b].find(o => o.dir);
+  // (the end's direction is kept too, for a third head). A dot on the kept head alone counts where the stem
+  // carries no flag or beam: beside a flagged one, what looks like a dot there is the tip of the flag
+  const plain = ending && (ending.dur === 'q' || ending.dur === 'h');
+  if (ending && !kept.dir) Object.assign(kept, { dur: ending.dur, dir: ending.dir, dots: Math.max(plain ? kept.dots : 0, ending.dots) });
+  return kept;
 }
 
 /** Read every symbol on one staff. */
@@ -542,14 +598,37 @@ function segments(st) {
   return segs;
 }
 
+/** When no time signature is read: 3/4 if far more measures last three beats than four, else 4/4. */
+function commonLength(read) {
+  const count = { 3: 0, 4: 0 };
+  for (const st of read) for (const seg of segments(st)) {
+    let sum = 0, last = null;
+    for (const e of st.events) {
+      if (e.x <= seg.xa || e.x >= seg.xb) continue;
+      if (!e.stem || e.stem !== last) sum += BEATS[e.dur] * [1, 1.5, 1.75][e.dots];
+      last = e.stem ?? null;
+    }
+    if (sum in count) count[sum]++;
+  }
+  return count[3] >= 4 && count[3] > count[4] * 2 ? '3/4' : '4/4';
+}
+
+/** Which of two readings of a page to keep. A staff that one of them lost altogether outweighs measures that do not add up. */
+function better(second, first) {
+  const size = r => ({ staves: new Set(r.measures.map(m => m.system)).size, notes: r.measures.reduce((n, m) => n + m.notes.split(' ').length, 0) });
+  const a = size(second), b = size(first);
+  if (a.staves !== b.staves && (a.staves - b.staves) * (a.notes - b.notes) > 0) return a.staves > b.staves;
+  return clearlyBetter(second, first);
+}
+
 /** `hints` ({ time, key }) apply when the page prints none, e.g. the second page of a song. */
 export function readStaff(img, hints = {}) {
-  const read = page => readSharper(page, p => readPage(p, hints));
+  const read = page => readSharper(page, p => readPage(p, hints), better);
   const first = read(img), solid = solidPage(img).image;
   if (solid === img) return first;
   // faint lines: the darkened page too, and whichever reading has more that adds up
   const second = read(solid);
-  return clearlyBetter(second, first) ? second : first;
+  return better(second, first) ? second : first;
 }
 
 function readPage(img, hints) {
@@ -564,12 +643,13 @@ function readPage(img, hints) {
 
   const read = staves.map((s, i) => readStaffLine(img, s, i === 0, !!hints.time));
   const printed = read[0].time?.time, time = printed ?? hints.time;
-  if (!time) warnings.push('time signature not read, assuming 4/4');
+  const guess = time ?? commonLength(read);
+  if (!time) warnings.push(`time signature not read, assuming ${guess}`);
   // key: from the first staff, confirmed by the next ones
   const key = read[0].key.length || !hints.key ? keyName(read[0].key) : hints.key;
 
   const measures = [], flat = [];
-  let endings = 0, pendingKey = null, currentKey = key, currentTime = time ?? '4/4';
+  let endings = 0, pendingKey = null, currentKey = key, currentTime = guess;
   read.forEach((st, si) => {
     const lineKey = keyName(st.key);
     // a new signature is only engraved after a double bar; a different count elsewhere is a misreading
@@ -608,10 +688,7 @@ function readPage(img, hints) {
         if (prev && prev.kind === 'note' && e.kind === 'note' && (e.stem && e.stem === prev.stem || Math.abs(e.x - prev.x) < SP * .7)) {
           const text = 'chord: lower notes ignored, check that the kept note is the top one';
           if (!chordWarnings.includes(text)) chordWarnings.push(text);
-          if (e.y < prev.y) out[out.length - 1] = e;
-          // the value is told at the end of the stem, not by a head met along it
-          const ending = [prev, e].find(o => o.dir), kept = out[out.length - 1];
-          if (ending && !kept.dir) Object.assign(kept, { dur: ending.dur, dots: ending.dots });
+          out[out.length - 1] = chordTop(prev, e);
           continue;
         }
         out.push(e);
@@ -743,5 +820,5 @@ function readPage(img, hints) {
     delete m.time;
     delete m.keyInForce;
   }
-  return { notation: 'staff', key, time: time ?? '4/4', measures, warnings };
+  return { notation: 'staff', key, time: guess, measures, warnings };
 }

@@ -45,11 +45,11 @@ export const clearlyBetter = (second, first) => score(second) >= score(first) + 
  * do not add up, the page is read once more sharpened, and that reading is taken only if it is clearly
  * better (by at least two on "measures that add up, less measures that do not"), so sound pages keep theirs.
  */
-export function readSharper(img, read) {
+export function readSharper(img, read, better = clearlyBetter) {
   const first = read(img), bad = first.measures.filter(offBeat).length;
   if (first.measures.length && bad < 2) return first;
   const second = read(sharpen(img, 1.5));
-  return clearlyBetter(second, first) ? second : first;
+  return better(second, first) ? second : first;
 }
 
 export function binarize(img, threshold = 128) {

@@ -272,6 +272,12 @@ function natural(img, x, y, sp) {
   for (const dy of [-.5, .5]) for (let i = 0; i <= sp * .5; i++) rect(img, x + i, y + dy * sp - i * .25 + 1, x + i + 1.4, y + dy * sp - i * .25 + sp * .28 + 1);
 }
 
+function sharp(img, x, y, sp) {
+  rect(img, x + sp * .12, y - sp * 1.2, x + sp * .12 + 1.6, y + sp * 1.3);
+  rect(img, x + sp * .62, y - sp * 1.35, x + sp * .62 + 1.6, y + sp * 1.15);
+  for (const dy of [-.55, .4]) for (let i = 0; i <= sp * .9; i++) rect(img, x + i, y + dy * sp - i * .2 + 2, x + i + 1.4, y + dy * sp - i * .2 + sp * .28 + 2);
+}
+
 /**
  * Four staves of five measures; with `naturals`, a natural before every half note. -> { image, measures }
  * Optional staff extensions: `staves`, `perLine`, `time` ('C'|'closedC'|'3/4'), `repeatStart`, `custom`
@@ -367,8 +373,9 @@ export function staffPage({ width = 1654, height = 2339, level = 153, thick = 1.
           rect(img, sx, Math.min(p.y, tip), sx + 1.6, Math.max(p.y, tip));
           if (!b && p.dur === 'e') drawFlag(img, sx + 1.6, tip, p.up, sp);
         }
-        const mark = p.mark ?? '';
-        notes.push(`${NAMES[p.step]}/${p.dur}${p.triplet ? '*3' : ''}${mark}`);
+        if (p.acc) (p.acc === '#' ? sharp : natural)(img, p.at - sp * 1.6, p.y, sp);
+        const mark = p.mark ?? '', name = NAMES[p.step];
+        notes.push(`${name[0]}${p.acc ?? ''}${name.slice(1)}/${p.dur}${p.triplet ? '*3' : ''}${mark}`);
       }
 
       for (const { up, tipY, grp } of beamInfo.values()) {
@@ -418,6 +425,8 @@ export function staffPage({ width = 1654, height = 2339, level = 153, thick = 1.
           const at = x + ex.at * each;
           drawQuarterRest(img, at, top - sp * 3.4, sp);
           drawQuarterRest(img, at, top + sp * 3.4, sp);
+          // dotted: a dot in the space over each rest's middle
+          if (ex.dotted) for (const dy of [-3.4, 3.4]) oval(img, at + sp, top + sp * (1.5 + dy), sp * .2, sp * .2);
         } else if (ex.kind === 'head') { // one more head, e.g. a chord note along a stem
           const p = placed[ex.note];
           oval(img, p.at, bottom + sp + thick / 2 - ex.step * sp / 2, sp * .66, sp * .46);

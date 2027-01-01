@@ -595,7 +595,7 @@ function applyArcs(rows, dh) {
     for (const arc of r.arcs) {
       let a = at(arc.x0), b = at(arc.x1);
       // one end found and none at the other: a tie to the neighbour of the same pitch, if that one fits
-      const beside = (n, step, x) => { const o = r.notes[r.notes.indexOf(n) + step]; return o && samePitch(n, o) && Math.abs(o.cx - x) < 2 * dh ? o : null; };
+      const beside = (n, step, x) => { const o = r.notes[r.notes.indexOf(n) + step]; return o && (step < 0 ? samePitch(o, n) : samePitch(n, o)) && Math.abs(o.cx - x) < 2 * dh ? o : null; };
       // leaning on a repeat sign: the curve belongs to the music on the other side of the repeat
       // (the same after a heavy double bar, where a jump lands)
       const from = r.signs.find(s => (s.repeatEnd || s.kind) && Math.abs(arc.x0 - s.x1) < .6 * dh);

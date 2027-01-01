@@ -527,7 +527,7 @@ export function voiceRests(clean, w, blobs, from) {
       const rows = (ya, yb) => count(clean, w, b.x0, b.x1, ya, yb);
       dur = rows(b.y1 - 2, b.y1) > rows(b.y0, b.y0 + 2) ? 'h' : 'w';
     }
-    return dur ? [{ kind: 'rest', x: (b.x0 + b.x1) / 2, y, dur, dots: 0, above: y < MID }] : [];
+    return dur ? [{ kind: 'rest', x: (b.x0 + b.x1) / 2, y, dur, dots: dotsAt(blobs, b.x1 - SP * .5, y - SP * .3), above: y < MID }] : [];
   });
 }
 
