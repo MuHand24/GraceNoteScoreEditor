@@ -13,7 +13,7 @@ import { tidyCurves, slurAt, toggleSlur, stretchSlur, toggleTie, toggleTriplet }
 import { midi, transposeChord, KEY_CHOICES } from '../core/pitch.js';
 import { mapPitches, pitchesOf, withPitches } from '../core/stack.js';
 import { nameOf } from '../core/sections.js';
-import { guessSections, withSections } from '../core/structure.js';
+import { guessSections, withSections, missingSections, addSections, sectionsOf } from '../core/structure.js';
 import { renderScore } from '../view/staff-view.js';
 import { readingLayout } from '../view/reading.js';
 import { play } from '../view/playback.js';
@@ -287,14 +287,27 @@ export async function show(el, ctx, { id, query }) {
   }
 
   async function findSections() {
-    const found = guessSections(score());
-    if (!found.length) return toast('看不出段落，請自己標');
-    const old = score().measures.flatMap((m, i) => m.section ? [`${i} ${m.section}`] : []);
-    if (old.join() === found.map(s => `${s.m} ${s.tag}`).join()) return toast('判斷的結果和現在的段落一樣');
-    if (old.length && !await confirmDialog('換掉現在的段落？', `譜上已經標了 ${old.length} 個段落，會換成自動判斷的結果。可以按「復原」取消。`, { ok: '換掉' })) return;
-    if (gone) return;
-    edit(withSections(score(), found));
-    toast(`已標出 ${found.map(s => nameOf(s.tag)).join('、')}，請確認`);
+    const old = sectionsOf(score()), all = guessSections(score()), missing = missingSections(score());
+    const names = list => list.map(s => nameOf(s.tag)).join('、'), same = list => list.map(s => `${s.m} ${s.tag}`).join();
+    if (!all.length && !missing.length) return toast(old.length ? '沒有可以補上的段落' : '看不出段落，請自己標');
+    let how = 'add';
+    if (old.length) {
+      const other = all.length && same(all) !== same(old);
+      if (!missing.length && !other) return toast('沒有可以補上的段落，判斷的結果和現在一樣');
+      how = await dialog('自動判斷段落', close => [
+        h('p', null, missing.length ? `可以補上 ${names(missing)}，已經標好的不會動。` : '沒有可以補上的段落。'),
+        other && h('p', null, `全部換掉的話，現在的 ${old.length} 個標記會換成 ${names(all)}。`),
+        actions(
+          button('取消', () => close()),
+          other && button('全部換掉', () => close('replace')),
+          missing.length > 0 && button('只補上缺的', () => close('add'), { class: 'main', autofocus: true }),
+        ),
+      ]);
+      if (!how || gone) return;
+    }
+    const added = how === 'replace' ? all : missing;
+    edit(how === 'replace' ? withSections(score(), all) : addSections(score(), missing));
+    toast(`已標出 ${names(added)}，請確認`);
   }
 
   /** Read the originals again; only empty fields, lyrics and chords are filled, as one step that 復原 takes back. */
