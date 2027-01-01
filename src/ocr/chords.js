@@ -15,7 +15,7 @@ export function chordOf(text) {
 
 /** The shapes the recogniser confuses in chord symbols. One character stays one character. */
 function normal(chars) {
-  const out = chars.map(o => ({ ...o, c: o.c.normalize('NFKC').replace(/[♯‡＃井]/g, '#').replace('♭', 'b') }));
+  const out = chars.map(o => ({ ...o, c: o.c.replace(/º/g, '°').normalize('NFKC').replace(/[♯‡＃井]/g, '#').replace('♭', 'b') }));
   for (let i = 1; i < out.length; i++) {
     const before = out[i - 1].c, next = out[i + 1]?.c ?? '';
     // a slash leaning against its neighbours is read as a letter or a one

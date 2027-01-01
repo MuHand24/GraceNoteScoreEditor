@@ -379,3 +379,145 @@ test('the time signature warning names the time that was assumed', () => {
   assert.equal(L.warningText('time signature not read, assuming 3/4'), '沒有讀到拍號，暫以 3/4 計算，請確認');
   assert.equal(L.warningText('time signature not read, assuming 4/4'), '沒有讀到拍號，暫以 4/4 計算，請確認');
 });
+
+test('adoptAI never drops syllables when program and AI disagree on a tie', () => {
+  const adopt = (prevNotes, oldNotes, aiNotes) => {
+    let score = blankScore({ key: 'C', measures: 2 });
+    score = setMeasure(score, 0, { notes: prevNotes });
+    score = setMeasure(score, 1, { notes: oldNotes });
+    score = L.attachReview(score, [{ m: 1, why: '和 AI 讀到的不同', program: oldNotes, ai: aiNotes }]);
+    return L.adoptAI(score, L.reviewItems(score)[0]).measures[1].notes.map(n => n.lyrics);
+  };
+
+  // Failing case 1a: program has no tie (2 sung notes), AI ties them (1 sung note) -> surplus joined onto last sung note
+  assert.deepEqual(
+    adopt([note('G', 4, { d: 'w' })], [note('C', 4, { lyrics: ['主'] }), note('C', 4, { lyrics: ['啊'] })], [note('C', 4, { tie: true }), note('C', 4)]),
+    [['主啊'], []],
+  );
+
+  // Failing case 1b: empty sung entry is dropped before joining when AI has fewer sung notes
+  assert.deepEqual(
+    adopt([note('G', 4, { d: 'w' })], [note('C', 4), note('D', 4, { lyrics: ['主'] }), note('E', 4, { lyrics: ['啊'] })], [note('C', 4, { tie: true }), note('C', 4), note('D', 4)]),
+    [['主'], [], ['啊']],
+  );
+
+  // Failing case 2: program has a tie continuation carrying a syllable; AI drops or keeps the tie
+  const tiedWithLyric = [note('C', 4, { tie: true, lyrics: ['主'] }), note('C', 4, { lyrics: ['恩'] }), note('D', 4, { lyrics: ['典'] })];
+  assert.deepEqual(
+    adopt([note('G', 4, { d: 'w' })], tiedWithLyric, [note('C', 4), note('C', 4), note('D', 4)]),
+    [['主'], ['恩'], ['典']],
+  );
+  assert.deepEqual(
+    adopt([note('G', 4, { d: 'w' })], tiedWithLyric, [note('C', 4, { tie: true }), note('C', 4), note('D', 4)]),
+    [['主'], [], ['恩典']],
+  );
+
+  // Cross-barline tie continuation with a lyric in old
+  const tiedPrev = [note('C', 4, { d: 'w', tie: true })];
+  const crossOld = [note('C', 4, { lyrics: ['續'] }), note('D', 4, { lyrics: ['主'] })];
+  assert.deepEqual(adopt(tiedPrev, crossOld, [note('D', 4), note('E', 4)]), [['續'], ['主']]);
+  assert.deepEqual(adopt(tiedPrev, crossOld, [note('C', 4), note('D', 4)]), [[], ['續主']]);
+
+  // Fewer syllables than AI sung notes leaves the rest empty
+  assert.deepEqual(
+    adopt([note('G', 4, { d: 'w' })], [note('C', 4, { lyrics: ['主'] })], [note('C', 4), note('D', 4), note('E', 4)]),
+    [['主'], [], []],
+  );
+});
+
+test('adoptAI moves all verses together when dropping empties or joining surplus', () => {
+  const adopt = (oldNotes, aiNotes) => {
+    let score = setMeasure(blankScore({ key: 'C', measures: 1 }), 0, { notes: oldNotes });
+    score = L.attachReview(score, [{ m: 0, why: '和 AI 讀到的不同', program: oldNotes, ai: aiNotes }]);
+    return L.adoptAI(score, L.reviewItems(score)[0]).measures[0].notes.map(n => n.lyrics);
+  };
+
+  // Empty entry dropped first, then remaining 3 entries across 2 verses join surplus onto the 2nd sung note
+  const old = [
+    note('C', 4),
+    note('D', 4, { lyrics: ['主', '歌'] }),
+    note('E', 4, { lyrics: ['', '頌'] }),
+    note('F', 4, { lyrics: ['恩', '讚'] }),
+  ];
+  assert.deepEqual(
+    adopt(old, [note('C', 4, { tie: true }), note('C', 4), note('D', 4)]),
+    [['主', '歌'], [], ['恩', '頌讚']],
+  );
+
+  // Tie continuation with two verses stays aligned when AI removes the tie
+  assert.deepEqual(
+    adopt(
+      [note('C', 4, { tie: true, lyrics: ['主', '光'] }), note('C', 4, { lyrics: ['恩', '照'] }), note('D', 4, { lyrics: ['典', '耀'] })],
+      [note('C', 4), note('C', 4), note('D', 4), note('E', 4)],
+    ),
+    [['主', '光'], ['恩', '照'], ['典', '耀'], []],
+  );
+});
+
+test('adoptAI never loses a syllable across random ties and verses (fixed seed)', () => {
+  let state = 0x5eed1234;
+  const rand = () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const pick = list => list[Math.floor(rand() * list.length)];
+  const steps = ['C', 'D', 'E'];
+  const mkNote = (withLyrics, trial, idx) => {
+    const kind = rand();
+    const n = kind < 0.18 ? newNote({ p: null, d: 'q' })
+      : kind < 0.28 ? newNote({ p: null, d: 'q', slash: true })
+        : note(pick(steps), 4, { tie: rand() < 0.45 });
+    if (withLyrics && rand() < 0.7) {
+      const verses = 1 + Math.floor(rand() * 3);
+      const ls = Array.from({ length: verses }, (_, v) => rand() < 0.65 ? `t${trial}n${idx}v${v}|` : '');
+      while (ls.length && !ls.at(-1)) ls.pop();
+      n.lyrics = ls;
+    }
+    return n;
+  };
+  const sungOf = (list, prev) => {
+    const set = new Set();
+    let tiedMidi = prev?.p && prev.tie ? midi(prev.p) : null;
+    list.forEach((n, i) => {
+      const pitch = n.p ? midi(n.p) : null;
+      const continued = pitch !== null && pitch === tiedMidi;
+      tiedMidi = pitch !== null && n.tie ? pitch : null;
+      if (pitch !== null && !continued) set.add(i);
+    });
+    return set;
+  };
+
+  let withSung = 0, withoutSung = 0;
+  for (let trial = 0; trial < 300; trial++) {
+    const prev = rand() < 0.25 ? newNote({ p: null, d: 'w' }) : note(pick(steps), 4, { d: 'w', tie: rand() < 0.5 });
+    const oldNotes = Array.from({ length: 1 + Math.floor(rand() * 7) }, (_, i) => mkNote(true, trial, i));
+    const aiNotes = Array.from({ length: 1 + Math.floor(rand() * 7) }, (_, i) => mkNote(false, trial, i));
+    let score = blankScore({ key: 'C', measures: 2 });
+    score = setMeasure(score, 0, { notes: [prev] });
+    score = setMeasure(score, 1, { notes: oldNotes });
+    score = L.attachReview(score, [{ m: 1, why: '和 AI 讀到的不同', program: oldNotes, ai: aiNotes }]);
+
+    const out = L.adoptAI(score, L.reviewItems(score)[0]).measures[1].notes;
+    const aiSung = sungOf(aiNotes, prev);
+    if (aiSung.size) {
+      withSung++;
+      const maxVerses = Math.max(0, ...oldNotes.map(n => n.lyrics.length), ...out.map(n => n.lyrics.length));
+      for (let v = 0; v < maxVerses; v++) {
+        assert.equal(
+          out.map(n => n.lyrics[v] ?? '').join(''),
+          oldNotes.map(n => n.lyrics[v] ?? '').join(''),
+          `trial ${trial} verse ${v}`,
+        );
+      }
+      out.forEach((n, i) => {
+        if (!aiSung.has(i)) assert.deepEqual(n.lyrics, [], `trial ${trial} unsung note ${i}`);
+      });
+    } else {
+      withoutSung++;
+      assert.deepEqual(out.map(n => n.lyrics), aiNotes.map(() => []));
+    }
+  }
+  assert.ok(withSung > 200 && withoutSung > 0);
+});

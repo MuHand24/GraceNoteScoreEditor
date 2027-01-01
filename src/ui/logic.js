@@ -328,8 +328,27 @@ export function adoptAI(score, item) {
       });
       return idx;
     };
-    const oldLyrics = sung(old).map(i => old[i].lyrics ?? []);
-    const target = new Map(sung(item.ai).map((ni, k) => [ni, oldLyrics[k] ?? []]));
+    const hasLyric = ls => ls.some(Boolean);
+    const oldSung = new Set(sung(old));
+    const entries = old.flatMap((n, i) => {
+      const ls = n.lyrics ?? [];
+      return oldSung.has(i) || hasLyric(ls) ? [[...ls]] : [];
+    });
+    const targets = sung(item.ai);
+    while (entries.length > targets.length) {
+      let drop = entries.length - 1;
+      while (drop >= 0 && hasLyric(entries[drop])) drop--;
+      if (drop < 0) break;
+      entries.splice(drop, 1);
+    }
+    if (targets.length && entries.length > targets.length) {
+      const tail = entries.splice(targets.length - 1);
+      const verses = Math.max(0, ...tail.map(ls => ls.length));
+      const joined = Array.from({ length: verses }, (_, v) => tail.map(ls => ls[v] || '').join(''));
+      while (joined.length && !joined.at(-1)) joined.pop();
+      entries.push(joined);
+    }
+    const target = new Map(targets.map((ni, k) => [ni, entries[k] ?? []]));
     notes = item.ai.map((n, i) => newNote({ ...n, id: undefined, lyrics: target.get(i) ?? [] }));
   }
   let out = score, m = item.m;
