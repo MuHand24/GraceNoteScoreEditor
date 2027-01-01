@@ -316,6 +316,7 @@ export function fromMusicXML(text) {
             const last = previous.notes.length - 1, top = previous.notes[0].p;
             previous.notes = previous.notes.map(n => withPitches(n, [...pitchesOf(n), { ...p }]));
             // the tie of a stack is that of its top note
+            previous.tied ||= tie;
             if (!top || midi(p) > midi(top)) previous.notes[last].tie = tie;
             break;
           }
@@ -338,7 +339,7 @@ export function fromMusicXML(text) {
           notes[0].slurStart = marked('slur', 'start');
           notes.at(-1).slurEnd = marked('slur', 'stop');
           notes[0].lyrics = Array.from(lyrics, t => t ?? '');
-          previous = { at, notes };
+          previous = { at, notes, tied: tie };
           events.push(previous);
           break;
         }
@@ -347,6 +348,7 @@ export function fromMusicXML(text) {
     // gaps left by <forward> or another voice become rests
     let filled = 0;
     for (const e of events) {
+      if (e.tied && !e.notes.at(-1).tie) warn('a tie that only a lower note has was left out');
       if (e.at - filled > 1 / 16) m.notes.push(...fillRests(e.at - filled));
       m.notes.push(...e.notes);
       filled = e.at + e.notes.reduce((s, n) => s + noteBeats(n), 0);

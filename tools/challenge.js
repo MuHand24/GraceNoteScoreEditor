@@ -1,5 +1,5 @@
 // Random musical page challenge for the staff and jianpu readers.
-// Usage: node tools/challenge.js staff|jianpu [--seed n] [--pages n] [--worst n] [--save dir] [--json file] [--against file] [--no-distractors]
+// Usage: node tools/challenge.js staff|jianpu [--seed n] [--pages n] [--worst n] [--save dir] [--json file] [--against file] [--no-distractors] [--stacks]
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -407,10 +407,44 @@ export function generatePage(kind, rngOrSeed, pageIndex = 0, { distractors = tru
   };
 }
 
-export function generatePages(kind, { seed = Date.now() >>> 0, pages = DEFAULT_PAGES, distractors = true } = {}) {
-  const rng = createRng(seed);
+/** Notes stacked under about a third of the notes of a staff page: one to three, seconds and signs among them. */
+export function addStacks(page, rng) {
+  let before = null;
+  for (const m of page.measures) {
+    const inForce = new Map();
+    m.notes.forEach((n, i) => {
+      const sign = (p, acc) => { if (acc) inForce.set(p.step + p.oct, p.alter); };
+      if (n.p) sign(n.p, n.printedAcc);
+      if (before?.tie) { // held: the same notes, without signs
+        if (before.lower) n.lower = before.lower.map(h => ({ p: h.p, printedAcc: '' }));
+      } else if (n.p && rng() < .35) {
+        let at = n.p.oct * 7 + STEPS.indexOf(n.p.step);
+        const lower = [];
+        for (let k = pick(rng, [1, 1, 1, 2, 2, 3]); k > 0; k--) {
+          at -= pick(rng, [1, 2, 2, 3, 4, 5]);
+          if (at < 26) break; // A3
+          const step = STEPS[at % 7], oct = Math.floor(at / 7), now = inForce.get(step + oct) ?? keyAlter(page.key, step);
+          const alter = rng() < .1 ? pick(rng, [-1, 0, 1].filter(a => a !== now)) : now;
+          const h = { p: { step, oct, alter }, printedAcc: alter === now ? '' : alter === 1 ? '#' : alter === -1 ? 'b' : 'n' };
+          sign(h.p, h.printedAcc);
+          lower.push(h);
+        }
+        if (lower.length) n.lower = lower;
+      }
+      before = n;
+    });
+    if (m.notes.some(n => n.lower)) m.lower = m.notes.map(n => n.lower?.map(h => h.p.step + h.printedAcc + h.p.oct) ?? null);
+  }
+  return page;
+}
+
+export function generatePages(kind, { seed = Date.now() >>> 0, pages = DEFAULT_PAGES, distractors = true, stacks = false } = {}) {
+  const rng = createRng(seed), own = createRng((seed ^ 0x51ac5) >>> 0); // the pages themselves stay what the seed makes them
   const list = [];
-  for (let i = 0; i < pages; i++) list.push(generatePage(kind, rng, i, { distractors }));
+  for (let i = 0; i < pages; i++) {
+    const page = generatePage(kind, rng, i, { distractors });
+    list.push(stacks && kind === 'staff' ? addStacks(page, own) : page);
+  }
   return { seed: seed >>> 0, pages: list };
 }
 
@@ -489,6 +523,7 @@ function emptyStats() {
     slurs: { found: 0, wanted: 0, falsePos: 0 },
     triplets: { found: 0, wanted: 0, falsePos: 0 },
     accidentals: { found: 0, wanted: 0, falsePos: 0 },
+    lower: { found: 0, wanted: 0, falsePos: 0 },
     measures: 0, rightMeasures: 0, wrongMeasures: 0,
     warnRight: 0, silentWrong: 0,
   };
@@ -498,7 +533,7 @@ function mergeStats(dst, src) {
   for (const k of ['pages', 'keyOk', 'timeOk', 'notes', 'pitch', 'duration', 'both', 'extra', 'measures', 'rightMeasures', 'wrongMeasures', 'warnRight', 'silentWrong']) {
     dst[k] += src[k];
   }
-  for (const k of ['ties', 'slurs', 'triplets', 'accidentals']) {
+  for (const k of ['ties', 'slurs', 'triplets', 'accidentals', 'lower']) {
     dst[k].found += src[k].found;
     dst[k].wanted += src[k].wanted;
     dst[k].falsePos += src[k].falsePos;
@@ -550,6 +585,12 @@ function scoreReading(page, reading, mode) {
       if (y.triplet) tripFalse++;
       if (y.acc) accFalse++;
     }
+
+    // notes stacked under the others, each by its written pitch
+    const wLow = entry.wi >= 0 ? page.measures[entry.wi].lower ?? [] : [], gLow = entry.gi >= 0 ? reading.measures[entry.gi].lower ?? [] : [];
+    const pairOf = new Map(pairs.map(([wi, gi]) => [gi, wi]));
+    st.lower.wanted += wLow.reduce((s, l) => s + (l?.length ?? 0), 0);
+    gLow.forEach((l, gi) => { for (const p of l ?? []) if (wLow[pairOf.get(gi)]?.includes(p)) st.lower.found++; else st.lower.falsePos++; });
 
     st.ties.wanted += entry.wToks.filter(x => x.tie).length;
     st.ties.found += tieFound;
@@ -625,11 +666,11 @@ export function evaluatePage(kind, page, { saveDir = null, spoilRng } = {}) {
 }
 
 /** Run the full challenge for `kind` ('staff'|'jianpu') and return structured metrics + worst measures. */
-export function runChallenge(kind, { seed = Date.now() >>> 0, pages = DEFAULT_PAGES, worst = 10, saveDir = null, distractors = true } = {}) {
+export function runChallenge(kind, { seed = Date.now() >>> 0, pages = DEFAULT_PAGES, worst = 10, saveDir = null, distractors = true, stacks = false } = {}) {
   if (kind !== 'staff' && kind !== 'jianpu') throw new Error(`unknown kind: ${kind}`);
   if (saveDir) mkdirSync(saveDir, { recursive: true });
   const t0 = performance.now();
-  const { seed: actualSeed, pages: specList } = generatePages(kind, { seed, pages, distractors });
+  const { seed: actualSeed, pages: specList } = generatePages(kind, { seed, pages, distractors, stacks });
   const spoilRng = createRng((actualSeed ^ 0x9e3779b9) >>> 0);
 
   const plain = emptyStats(), spoilt = emptyStats();
@@ -685,6 +726,7 @@ function formatBlock(label, s, base = null) {
     `    slurs        ${fwf(s.slurs)}${markDelta(s.slurs, base?.slurs)}`,
     `    triplets     ${fwf(s.triplets)}${markDelta(s.triplets, base?.triplets)}`,
     `    accidentals  ${fwf(s.accidentals)}${markDelta(s.accidentals, base?.accidentals)}`,
+    ...(s.lower?.wanted || s.lower?.falsePos ? [`    lower notes  ${fwf(s.lower)}${base?.lower ? markDelta(s.lower, base.lower) : ''}`] : []),
     `    right w/warn ${pct(s.warnRight, s.rightMeasures)}   wrong w/o warn ${pct(s.silentWrong, s.wrongMeasures)}   (measures right ${pct(s.rightMeasures, s.measures)})${tailDelta}`,
   ].join('\n');
 }
@@ -712,7 +754,7 @@ export function formatReport(res, { against = null } = {}) {
 export function parseArgs(argv) {
   const kind = argv[0];
   let seed = Date.now() >>> 0, pages = DEFAULT_PAGES, worst = 10, saveDir = null;
-  let jsonFile = null, againstFile = null, distractors = true;
+  let jsonFile = null, againstFile = null, distractors = true, stacks = false;
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--seed') seed = Number(argv[++i]) >>> 0;
@@ -722,16 +764,17 @@ export function parseArgs(argv) {
     else if (a === '--json') jsonFile = argv[++i];
     else if (a === '--against') againstFile = argv[++i];
     else if (a === '--no-distractors') distractors = false;
+    else if (a === '--stacks') stacks = true;
     else throw new Error(`unknown option: ${a}`);
   }
-  return { kind, seed, pages, worst, saveDir, jsonFile, againstFile, distractors };
+  return { kind, seed, pages, worst, saveDir, jsonFile, againstFile, distractors, ...(stacks && { stacks }) };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const opts = parseArgs(process.argv.slice(2));
     if (opts.kind !== 'staff' && opts.kind !== 'jianpu') {
-      console.error('usage: node tools/challenge.js staff|jianpu [--seed n] [--pages n] [--worst n] [--save dir] [--json file] [--against file] [--no-distractors]');
+      console.error('usage: node tools/challenge.js staff|jianpu [--seed n] [--pages n] [--worst n] [--save dir] [--json file] [--against file] [--no-distractors] [--stacks]');
       process.exit(1);
     }
     const against = opts.againstFile ? JSON.parse(readFileSync(opts.againstFile, 'utf8')) : null;

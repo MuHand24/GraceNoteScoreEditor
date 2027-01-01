@@ -72,6 +72,15 @@ test('all invented measures add up and distractors + second jianpu face are on b
   }
 });
 
+test('--stacks puts notes under those of the same pages, and the staff reader finds nearly all and invents none', () => {
+  const plain = generatePages('staff', { seed: 5, pages: 2 }).pages, stacked = generatePages('staff', { seed: 5, pages: 2, stacks: true }).pages;
+  assert.deepEqual(stacked.map(p => p.measures.map(m => m.truth)), plain.map(p => p.measures.map(m => m.truth)));
+  assert.ok(plain.every(p => p.measures.every(m => !('lower' in m))));
+  assert.equal(parseArgs(['staff', '--stacks']).stacks, true);
+  const { lower } = runChallenge('staff', { seed: 11, pages: 1, stacks: true, distractors: false }).plain;
+  assert.ok(lower.wanted >= 10 && lower.found >= lower.wanted * .9 && lower.falsePos === 0, JSON.stringify(lower));
+});
+
 test('CLI flags --json and --against parse and format per-line deltas', () => {
   const opts = parseArgs(['staff', '--seed', '7', '--pages', '3', '--json', 'out.json', '--against', 'base.json']);
   assert.deepEqual(

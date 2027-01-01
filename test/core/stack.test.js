@@ -9,7 +9,7 @@ import { toMscx, fromMscx, mergeEdited } from '../../src/core/mscz.js';
 import { buildEvents } from '../../src/view/playback.js';
 import { jianpuNotes } from '../../src/view/jianpu.js';
 import { sameMusic } from '../../src/ai/check.js';
-import { noteText, diffLabels, adoptAI, attachReview, reviewItems, transposeReview, layoutSignature } from '../../src/ui/logic.js';
+import { noteText, diffLabels, adoptAI, attachReview, reviewItems, transposeReview, layoutSignature, warningText } from '../../src/ui/logic.js';
 
 const P = t => { const [, step, sign, oct] = /^([A-G])([#b]?)(\d)$/.exec(t); return { step, alter: { '#': 1, b: -1 }[sign] ?? 0, oct: +oct }; };
 const name = p => p.step + (p.alter > 0 ? '#' : p.alter < 0 ? 'b' : '') + p.oct;
@@ -72,6 +72,23 @@ test('MusicXML chord notes may come in any order', () => {
   const note = (step, oct, more = '') => `<note>${more}<pitch><step>${step}</step><octave>${oct}</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type></note>`;
   const xml = `<score-partwise><part-list><score-part id="P1"/></part-list><part id="P1"><measure number="1"><attributes><divisions>1</divisions></attributes>${note('C', 4)}${note('G', 4, '<chord/>')}${note('E', 4, '<chord/>')}</measure></part></score-partwise>`;
   assert.deepEqual(read(fromMusicXML(xml)), ['G4+E4+C4']);
+});
+
+test('a tie that only a lower note has cannot be kept, and the import says so', () => {
+  const said = s => s.measures.map(m => m.warnings.filter(w => /only a lower note/.test(w)).length);
+  const before = song('C', 'h:A4+E4 h:G4+E4', 'h:C5+G4~ h:C5+G4');
+  const [e1, e2] = [/(<step>E<\/step><octave>4<\/octave><\/pitch><duration>\d+<\/duration>)/, '$1<tie type="start"/>'];
+  const xml = fromMusicXML(toMusicXML(before).replace(e1, e2));
+  assert.deepEqual([said(xml), read(xml)], [[1, 0], ['A4+E4 G4+E4', 'C5+G4~ C5+G4']]);
+  // MuseScore's older and newer way of writing a tie
+  const old = toMscx(before).replace('<Note><pitch>64</pitch>', '<Note><Spanner type="Tie"><Tie></Tie><next><location><fractions>1/2</fractions></location></next></Spanner><pitch>64</pitch>');
+  assert.deepEqual(said(fromMscx(old)), [1, 0]);
+  let k = 0;
+  const newer = toMscx(before).replace(/<Note><pitch>64<\/pitch>/g, () => `<Note><eid>e${++k}</eid>${k === 1 ? '<Tie><startElement>e1</startElement><endElement>e2</endElement></Tie>' : ''}<pitch>64</pitch>`);
+  assert.deepEqual(said(fromMscx(newer)), [1, 0]);
+  assert.deepEqual(said(fromMscx(toMscx(before))), [0, 0]);
+  assert.match(warningText(xml.measures[0].warnings[0]), /^有一條連結線/);
+  assert.match(warningText('a lower note here is uncertain, check it'), /疊在下面的音/);
 });
 
 test('stacks survive a MuseScore file; a tie says which note of the next chord it goes to', () => {

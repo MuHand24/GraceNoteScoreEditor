@@ -443,7 +443,7 @@ export function fromMscx(text) {
   const voltas = [];
   let openVolta = null;
   const measureByEid = new Map(), chordByEid = new Map(), noteByEid = new Map();
-  const eidTies = [];
+  const eidTies = [], lowerByEid = new Map(); // eid of a lower note of a stack -> its note and the measure's warn()
 
   const measureEls = all(staves[0], 'Measure');
   measureEls.forEach((mEl, mi) => {
@@ -702,6 +702,8 @@ export function fromMscx(text) {
               const cEid = textAt(el, 'eid')?.trim();
               if (cEid) chordByEid.set(cEid, { first: notes[0], last: notes.at(-1) });
               if (topEid) noteByEid.set(topEid, notes.at(-1));
+              if (pitched.some(o => o.tie) && !topTie) warn('a tie that only a lower note has was left out');
+              for (const o of pitched) if (o.eid && o.eid !== topEid) lowerByEid.set(o.eid, { note: notes.at(-1), warn });
               events.push({ at: fBeats(cursor), notes });
             }
             cursor = fAdd(cursor, durFrac);
@@ -759,6 +761,10 @@ export function fromMscx(text) {
     if (start && end && start !== end && noteByEid.has(start) && noteByEid.has(end)) {
       noteByEid.get(start).tie = true;
     }
+  }
+  for (const { start, end } of eidTies) {
+    const low = start !== end && lowerByEid.get(start);
+    if (low && end && !low.note.tie) low.warn('a tie that only a lower note has was left out');
   }
 
   if (openVolta) voltas.push({ ...openVolta, to: score.measures.length - 1 });

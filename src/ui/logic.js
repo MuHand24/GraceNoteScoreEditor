@@ -265,6 +265,8 @@ const WARNINGS = [
   [/key change.*not readable/i, '這裡有轉調，但調號看不清楚，請確認'],
   [/key signature.*differently/i, '這一行的調號讀起來和前面不同，請確認'],
   [/key/i, '調號請確認'],
+  [/tie that only a lower note has/i, '有一條連結線只連到疊音裡下面的音，沒有保留，請確認'],
+  [/a lower note here is uncertain/i, '這裡可能還有一個疊在下面的音，請確認'],
   [/chord:\s*lower notes ignored|chords of notes/i, '這裡有兩個以上的音疊在一起，請確認留下的是主旋律'],
   [/chord/i, '和弦請確認'],
   [/second voice ignored/i, '這裡有第二聲部，只讀了上面的旋律'],

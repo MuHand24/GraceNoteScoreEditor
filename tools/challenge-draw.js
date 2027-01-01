@@ -542,7 +542,10 @@ export function drawStaffPage(spec) {
   const keyCount = Math.abs(fifths);
 
   // Measure horizontal need per event: explicit left & right clearance so accidentals, rests and dots never collide
-  const evLeft = n => (n.printedAcc ? 2.75 : .90) * Math.max(.95, spacing);
+  const evLeft = n => {
+    const signs = (n.lower ?? []).filter(h => h.printedAcc).length + (n.printedAcc ? 1 : 0);
+    return (signs ? 2.75 + 1.2 * (signs - 1) : .90) * Math.max(.95, spacing) + (n.lower ? .6 : 0);
+  };
   const evRight = n => (!n.p
     ? Math.max(1.90, ({ w: 3.4, h: 2.6, q: 2.1, e: 1.95, s: 1.95 }[n.d] || 2.0) * spacing)
     : ({ w: 3.6, h: 2.7, q: 2.0, e: 1.55, s: 1.35 }[n.d] * spacing)) + (n.dots ? 1.15 : 0);
@@ -631,8 +634,11 @@ export function drawStaffPage(spec) {
         accW += lW + rW;
         const y = n.p ? yOfPitch(n.p.step, n.p.oct, bottom, sp) : top + 2 * sp;
         const step = n.p ? diatonic(n.p.step, n.p.oct) - 30 : 4;
-        const up = step < 4;
-        const item = { mIdx, nIdx: ni, sysIdx: si, note: n, x, y, step, up, stemX: null, tipY: null, top, bottom, rightEdge: x1 };
+        // the notes stacked under it: the outermost one decides the way of the stem
+        const under = (n.lower ?? []).map(h => ({ step: diatonic(h.p.step, h.p.oct) - 30, acc: h.printedAcc }));
+        const low = under.length ? under.at(-1).step : step;
+        const up = (step + low) / 2 < 4;
+        const item = { mIdx, nIdx: ni, sysIdx: si, note: n, x, y, step, up, under, low: bottom - low * sp / 2, stemX: null, tipY: null, top, bottom, rightEdge: x1 };
         allPlaced.push(item);
         placedByKey.set(`${mIdx}:${ni}`, item);
         return item;
@@ -644,15 +650,57 @@ export function drawStaffPage(spec) {
       const beamList = [];
       for (const grp of groups) {
         const items = grp.map(i => placed[i]);
-        const avgY = items.reduce((s, p) => s + p.y, 0) / items.length;
+        const avgY = items.reduce((s, p) => s + (p.y + p.low) / 2, 0) / items.length;
         const up = avgY >= top + 2 * sp;
         const has16 = items.some(p => p.note.d === 's');
         const stemLen = sp * (has16 ? 3.75 : 3.35);
-        const tipY = up ? Math.min(...items.map(p => p.y)) - stemLen : Math.max(...items.map(p => p.y)) + stemLen;
+        const tipY = up ? Math.min(...items.map(p => p.y)) - stemLen : Math.max(...items.map(p => p.low)) + stemLen;
         const info = { up, tipY, items, has16 };
         beamList.push(info);
         for (const p of items) { p.up = up; beamOf.set(p, info); }
       }
+
+      // Several heads on one stem: seconds on both sides of it, signs in as many columns as they need
+      const drawStack = (p, b) => {
+        const n = p.note, whole = n.d === 'w', heads = [{ step: p.step, acc: n.printedAcc }, ...p.under];
+        const order = p.up || whole ? [...heads].reverse() : heads, side = p.up || whole ? 1 : -1;
+        order.forEach((h, k) => {
+          const prev = order[k - 1];
+          h.across = prev && !prev.across && Math.abs(prev.step - h.step) === 1;
+          h.x = p.x + (h.across ? side * sp * (whole ? 1.5 : 1.12) : 0);
+          h.y = bottom - h.step * sp / 2;
+        });
+        const ledger = (x, s) => { const ly = bottom - s * sp / 2; rect(img, x - sp * 1.05, ly - lineThick / 2, x + sp * 1.05, ly + lineThick / 2, lineLevel); };
+        for (const h of heads) {
+          for (let s = -2; s >= h.step; s -= 2) { ledger(p.x, s); if (h.across) ledger(h.x, s); }
+          for (let s = 10; s <= h.step; s += 2) { ledger(p.x, s); if (h.across) ledger(h.x, s); }
+          if (whole) wholeOval(img, h.x, h.y, sp, 0); else oval(img, h.x, h.y, sp * .66, sp * .46, n.d === 'h' ? .32 : 0);
+        }
+        const columns = [], left = Math.min(...heads.map(h => h.x));
+        for (const h of heads) if (h.acc) {
+          let c = columns.findIndex(steps => steps.every(s => Math.abs(s - h.step) >= 6));
+          if (c < 0) c = columns.push([]) - 1;
+          columns[c].push(h.step);
+          drawStaffAcc(img, h.acc, left - sp * (1.44 + 1.15 * c), h.y, sp, weight);
+        }
+        if (!whole) {
+          const sx = p.up ? p.x + sp * .56 : p.x - sp * .56 - stemW, len = n.d === 's' && !b ? sp * 3.8 : sp * 3.4;
+          const tip = b ? b.tipY : p.up ? p.y - len : p.low + len, end = p.up ? p.low : p.y;
+          p.stemX = sx + stemW / 2; p.tipY = tip;
+          rect(img, sx, Math.min(end, tip), sx + stemW, Math.max(end, tip));
+          if (!b && (n.d === 'e' || n.d === 's')) drawFlags(img, sx + stemW, tip, p.up, sp, n.d === 's' ? 2 : 1);
+        }
+        if (n.dots) {
+          const rows = new Set(), right = Math.max(...heads.map(h => h.x));
+          for (const h of heads) {
+            let s = h.step % 2 ? h.step : h.step + 1;
+            if (rows.has(s)) s -= 2;
+            if (rows.has(s)) continue;
+            rows.add(s);
+            dot(img, right + sp * (whole ? 1.15 : 1.08), bottom - s * sp / 2, Math.max(1.2, sp * .17));
+          }
+        }
+      };
 
       // Draw each note / rest
       for (const p of placed) {
@@ -662,6 +710,7 @@ export function drawStaffPage(spec) {
           if (n.dots) dot(img, p.x + sp * .98, top + 1.5 * sp, Math.max(1.2, sp * .17));
           continue;
         }
+        if (p.under.length) { drawStack(p, beamOf.get(p)); continue; }
         // Ledger lines
         if (p.step <= -2) {
           for (let s = -2; s >= p.step; s -= 2) {
@@ -736,7 +785,7 @@ export function drawStaffPage(spec) {
       for (const p of placed) {
         if (!p.note.p) continue;
         highMusicY = Math.min(highMusicY, p.tipY ?? p.y, p.y - sp * (p.note.printedAcc ? 2.0 : 1.0));
-        lowMusicY = Math.max(lowMusicY, p.tipY ?? p.y, p.y + sp * (p.note.printedAcc ? 1.8 : 1.0));
+        lowMusicY = Math.max(lowMusicY, p.tipY ?? p.y, p.low + sp * (p.note.printedAcc ? 1.8 : 1.0));
       }
       for (const tr of m.triplets ?? []) {
         const grp = placed.slice(tr.from, tr.to + 1);
@@ -754,7 +803,7 @@ export function drawStaffPage(spec) {
           const xL = a.x - sp * .55, xR = b.x + sp * .55;
           const refY = above
             ? Math.min(top - sp * 1.65, ...grp.map(p => Math.min((p.tipY ?? p.y) - sp * 1.05, p.y - sp * (p.note.printedAcc ? 2.55 : 1.35))))
-            : Math.max(bottom + sp * 1.65, ...grp.map(p => Math.max((p.tipY ?? p.y) + sp * 1.05, p.y + sp * (p.note.printedAcc ? 2.15 : 1.35))));
+            : Math.max(bottom + sp * 1.65, ...grp.map(p => Math.max((p.tipY ?? p.y) + sp * 1.05, p.low + sp * (p.note.printedAcc ? 2.15 : 1.35))));
           drawTripletBracket(img, xL, xR, refY, above, sp, { style: threeStyle, slant: threeSlant, weight });
           if (above) highMusicY = Math.min(highMusicY, refY - sp * .65);
           else lowMusicY = Math.max(lowMusicY, refY + sp * .65);
@@ -812,17 +861,19 @@ export function drawStaffPage(spec) {
   for (let i = 0; i < allPlaced.length - 1; i++) {
     const a = allPlaced[i], b = allPlaced[i + 1];
     if (!a.note.tie) continue;
-    const above = !a.up;
-    const off = (above ? -1 : 1) * sp * .62;
-    const ya = clearOuterLine(a.y + off, above, a.top, a.bottom);
-    const yb = clearOuterLine(b.y + off, above, b.top, b.bottom);
-    const xOffA = sp * (a.note.d === 'w' ? .90 : .55);
-    const xOffB = sp * (b.note.d === 'w' ? .90 : .55);
-    if (a.sysIdx === b.sysIdx) {
-      drawStaffCurve(img, a.x + xOffA, b.x - xOffB, ya, yb, above, sp, weight);
-    } else {
-      drawHalfCurve(img, a.x + xOffA, Math.min(right - sp * .25, a.x + sp * 3.2), ya, above, sp, true, weight);
-      drawHalfCurve(img, b.x - sp * 1.95, b.x - xOffB, yb, above, sp, false, weight);
+    // a stack has one over its top note and one under its lowest
+    for (const above of a.under.length ? [true, false] : [!a.up]) {
+      const off = (above ? -1 : 1) * sp * .62;
+      const ya = clearOuterLine((above ? a.y : a.low) + off, above, a.top, a.bottom);
+      const yb = clearOuterLine((above ? b.y : b.low) + off, above, b.top, b.bottom);
+      const xOffA = sp * (a.note.d === 'w' ? .90 : .55);
+      const xOffB = sp * (b.note.d === 'w' ? .90 : .55);
+      if (a.sysIdx === b.sysIdx) {
+        drawStaffCurve(img, a.x + xOffA, b.x - xOffB, ya, yb, above, sp, weight);
+      } else {
+        drawHalfCurve(img, a.x + xOffA, Math.min(right - sp * .25, a.x + sp * 3.2), ya, above, sp, true, weight);
+        drawHalfCurve(img, b.x - sp * 1.95, b.x - xOffB, yb, above, sp, false, weight);
+      }
     }
   }
 
@@ -833,8 +884,8 @@ export function drawStaffPage(spec) {
     if (!a || !b || a.sysIdx !== b.sysIdx) continue;
     const above = !a.up;
     const off = (above ? -1 : 1) * sp * .72;
-    let ya = clearOuterLine(a.y + off, above, a.top, a.bottom);
-    let yb = clearOuterLine(b.y + off, above, b.top, b.bottom);
+    let ya = clearOuterLine((above ? a.y : a.low) + off, above, a.top, a.bottom);
+    let yb = clearOuterLine((above ? b.y : b.low) + off, above, b.top, b.bottom);
     // If either end sits just above the bottom line (or below the top line) while bowing outward across it, keep the whole arc outside
     if (!above && (ya >= a.bottom + sp * .30 || yb >= a.bottom + sp * .30)) {
       if (ya > a.bottom - sp * 1.1) ya = Math.max(ya, a.bottom + sp * .38);
