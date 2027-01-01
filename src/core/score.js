@@ -91,6 +91,22 @@ export function checkBeats(score) {
   return all.filter((_, i) => !fine[i]);
 }
 
+/**
+ * The number each measure is counted by: a pickup is 0, and the second half of a measure split by a line
+ * break, double bar or repeat sign has the number of the first.
+ */
+export function barNumbers(score) {
+  const ms = score.measures, have = ms.map(measureBeats);
+  const short = i => have[i] > 0 && have[i] < expectedBeats(score, i) - 1e-4;
+  let number = 0, half = false; // half: the measure before was a second half
+  return ms.map((m, i) => {
+    if (i === 0) return number = ms.length > 1 && short(0) ? 0 : 1;
+    half = !half && number > 0 && short(i - 1) && short(i) && same(have[i - 1] + have[i], expectedBeats(score, i))
+      && !!(m.newSystem || ms[i - 1].end || m.start);
+    return half ? number : ++number;
+  });
+}
+
 const replaceAt = (list, i, item) => list.map((v, k) => k === i ? item : v);
 const withMeasure = (score, mi, fn) => ({ ...score, measures: replaceAt(score.measures, mi, fn(score.measures[mi])) });
 

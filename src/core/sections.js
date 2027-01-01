@@ -1,4 +1,4 @@
-// Song sections: kinds, highlighter colours and the names printed on scores. Only English letters are shown.
+// Song sections: kinds, colours and names. The music shows the full English name, the 歌序 the short tag.
 
 export const SECTIONS = [
   { kind: 'V', name: 'Verse', color: '#b7c9ea' },
@@ -7,15 +7,27 @@ export const SECTIONS = [
   { kind: 'B', name: 'Bridge', color: '#f8bfd2' },
   { kind: 'Tag', name: 'Tag', color: '#c9e8a6' },
   { kind: 'I', name: 'Intro', color: '#d9dce3' },
+  { kind: 'Int', name: 'Interlude', color: '#d9dce3' },
   { kind: 'O', name: 'Outro', color: '#d9dce3' },
 ];
 
-export const TAGS = ['I', 'V', 'V1', 'V2', 'V3', 'PC', 'C', 'C1', 'C2', 'B', 'Tag', 'O'];
+/** Offered for a 歌序. */
+export const TAGS = ['I', 'V', 'V1', 'V2', 'V3', 'PC', 'C', 'C1', 'C2', 'B', 'Int', 'Tag', 'O'];
+/** Offered for a place in the music: verses share their music, so they carry no number there. */
+export const MUSIC_TAGS = TAGS.filter(t => !/^V\d/.test(t));
 
 /** 'V1' -> 'V'; null for something that is not a section tag. */
 export function kindOf(tag) {
-  const m = /^(PC|Tag|V|C|B|I|O)\d*$/.exec(tag ?? '');
+  const m = /^(PC|Tag|Int|V|C|B|I|O)\d*$/.exec(tag ?? '');
   return m ? m[1] : null;
+}
+
+/** What stands on the music: 'V1' -> 'Verse' (never numbered), 'C2' -> 'Chorus 2'; other text as it is. */
+export function nameOf(tag) {
+  const kind = kindOf(tag);
+  if (!kind) return tag ?? '';
+  const { name } = SECTIONS.find(s => s.kind === kind), number = tag.slice(kind.length);
+  return number && kind !== 'V' ? `${name} ${number}` : name;
 }
 
 /** Highlighter colour of a tag, or null. */
@@ -23,7 +35,7 @@ export const colorOf = tag => SECTIONS.find(s => s.kind === kindOf(tag))?.color 
 
 const NAMES = [
   [/^(pre-?chorus|導歌)/, 'PC'], [/^(verse|主歌)/, 'V'], [/^(chorus|refrain|副歌)/, 'C'], [/^(bridge|橋段|橋)/, 'B'],
-  [/^(intro(duction)?|interlude|前奏|間奏)/, 'I'], [/^(outro|ending|尾奏|尾聲)/, 'O'], [/^tag/, 'Tag'],
+  [/^(interlude|間奏)/, 'Int'], [/^(intro(duction)?|前奏)/, 'I'], [/^(outro|ending|尾奏|尾聲)/, 'O'], [/^tag/, 'Tag'],
 ];
 
 /** 'Verse 1' -> 'V1', '副歌' -> 'C'; null if the text does not name a section. */

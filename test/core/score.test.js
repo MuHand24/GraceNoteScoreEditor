@@ -166,6 +166,16 @@ test('section tags', () => {
   assert.equal(kindOf('x'), null);
   assert.equal(colorOf('C1'), '#ffe66b');
   assert.ok(TAGS.every(t => colorOf(t)));
-  const names = { 'Verse 1': 'V1', Chorus: 'C', Bridge: 'B', 'Pre-Chorus': 'PC', Intro: 'I', Interlude: 'I', Outro: 'O', Ending: 'O', Tag: 'Tag', 主歌: 'V', 副歌: 'C', 橋段: 'B', 前奏: 'I', 間奏: 'I', 尾奏: 'O', Fine: null };
+  const names = { 'Verse 1': 'V1', Chorus: 'C', Bridge: 'B', 'Pre-Chorus': 'PC', Intro: 'I', Interlude: 'Int', Outro: 'O', Ending: 'O', Tag: 'Tag', 主歌: 'V', 副歌: 'C', 橋段: 'B', 前奏: 'I', 間奏: 'Int', 尾奏: 'O', Fine: null };
   for (const [text, want] of Object.entries(names)) assert.equal(fromPrinted(text), want, text);
+});
+
+test('barNumbers: a pickup is 0 and the halves of a split measure count once', () => {
+  const bar = (beats, extra = {}) => S.newMeasure({ notes: S.fillRests(beats), ...extra });
+  const of = (...measures) => S.barNumbers({ ...S.blankScore(), measures });
+  assert.deepEqual(of(bar(4), bar(4), bar(4)), [1, 2, 3]);
+  assert.deepEqual(of(bar(1), bar(4), bar(4), bar(3)), [0, 1, 2, 3]);
+  assert.deepEqual(of(bar(4), bar(3, { end: 'repeat' }), bar(1), bar(4)), [1, 2, 2, 3]);
+  assert.deepEqual(of(bar(4), bar(3), bar(1), bar(4)), [1, 2, 3, 4]); // nothing splits them: a misread bar
+  assert.deepEqual(of(bar(4), bar(2), bar(2, { newSystem: true }), bar(2, { newSystem: true }), bar(4)), [1, 2, 2, 3, 4]);
 });
