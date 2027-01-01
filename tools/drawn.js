@@ -256,6 +256,31 @@ function drawCurve(img, xa, xb, ya, yb, above, sp) {
   polyline(img, pts, r);
 }
 
+/** A slur as engraving programs draw it: thin ends, thick middle, flatter there than a parabola. depth and thin in spaces. */
+function drawSlur(img, [xa, ya], [xb, yb], above, sp, depth, thin = .03) {
+  const dir = above ? -1 : 1, span = xb - xa, lean = Math.min(.3, sp * 1.5 / span), steps = Math.max(24, Math.round(span / 2));
+  const at = t => {
+    const u = 1 - t, along = 3 * u * u * t * lean + 3 * u * t * t * (1 - lean) + t ** 3;
+    return [xa + span * along, ya + (yb - ya) * along + dir * depth * sp * 4 * u * t];
+  };
+  for (let i = 0; i < steps; i++) {
+    const t = (i + .5) / steps;
+    polyline(img, [at(i / steps), at((i + 1) / steps)], sp * (thin + (.11 - thin) * 4 * t * (1 - t)));
+  }
+}
+
+/** The page as a small soft scan: `scale` times as large, each pixel the mean of `blur` times its own area. */
+export function softScan({ width: W, height: H, data }, scale, blur = 1.4) {
+  const width = Math.floor(W * scale), height = Math.floor(H * scale), out = new Uint8Array(width * height), r = blur / scale / 2;
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    const cx = (x + .5) / scale, cy = (y + .5) / scale;
+    let sum = 0, n = 0;
+    for (let v = Math.max(0, Math.round(cy - r)); v < Math.min(H, cy + r); v++) for (let u = Math.max(0, Math.round(cx - r)); u < Math.min(W, cx + r); u++) { sum += data[v * W + u]; n++; }
+    out[y * width + x] = sum / n;
+  }
+  return { width, height, data: out };
+}
+
 /** Ending (volta) bracket with a continuous horizontal roof and a label inside the top-left corner. */
 function drawEndingBracket(img, x0, x1, y, sp, label = '3') {
   const r = Math.max(.9, sp * .06);
@@ -373,7 +398,7 @@ export function staffPage({ width = 1654, height = 2339, level = 153, thick = 1.
           rect(img, sx, Math.min(p.y, tip), sx + 1.6, Math.max(p.y, tip));
           if (!b && p.dur === 'e') drawFlag(img, sx + 1.6, tip, p.up, sp);
         }
-        if (p.acc) (p.acc === '#' ? sharp : natural)(img, p.at - sp * 1.6, p.y, sp);
+        if (p.acc) (p.acc === '#' ? sharp : natural)(img, p.at - sp * (p.accGap ?? 1.6), p.y, sp);
         const mark = p.mark ?? '', name = NAMES[p.step];
         notes.push(`${name[0]}${p.acc ?? ''}${name.slice(1)}/${p.dur}${p.triplet ? '*3' : ''}${mark}`);
       }
@@ -430,6 +455,9 @@ export function staffPage({ width = 1654, height = 2339, level = 153, thick = 1.
         } else if (ex.kind === 'head') { // one more head, e.g. a chord note along a stem
           const p = placed[ex.note];
           oval(img, p.at, bottom + sp + thick / 2 - ex.step * sp / 2, sp * .66, sp * .46);
+        } else if (ex.kind === 'slur') { // ends: spaces right of and below the heads of two notes
+          const p = placed[ex.note], q = placed[ex.to], [ax, ay] = ex.start, [bx, by] = ex.end;
+          drawSlur(img, [p.at + ax * sp, p.y + ay * sp], [q.at + bx * sp, q.y + by * sp], ex.above ?? false, sp, ex.depth, ex.thin);
         } else if (ex.kind === 'cap') { // the short tie of two close notes: a small curve midway under them
           const p = placed[ex.note], q = placed[ex.note + 1], mid = (p.at + q.at) / 2;
           drawCurve(img, mid - sp * .55, mid + sp * .55, p.y + sp * .75, p.y + sp * .75, false, sp * .6);
