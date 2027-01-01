@@ -101,7 +101,7 @@ const flag = name => flags.includes(name), cases = flag('--drawn') ? DRAWN : fla
 if (kind !== 'jianpu' && kind !== 'staff') { console.error('usage: node tools/stress.js jianpu|staff [case filter] [--held] [--drawn] [--all] [--raw]'); process.exit(1); }
 const read = kind === 'jianpu' ? (await import('../src/reader/jianpu.js')).readJianpu : (await import('../src/reader/staff.js')).readStaff;
 
-const JIANPU = n => n.includes('second_sample_simple') || ['above all', '只為你國你名', '神真是我的力量'].includes(n);
+const JIANPU = n => n.includes('second_sample_simple') || ['above all', '只為你國你名', '神真是我的力量', '宇宙歡唱'].includes(n);
 const truths = JSON.parse(readFileSync(U('recognition-test/truth/index.json'), 'utf8'));
 const drawn = flag('--drawn') && (kind === 'jianpu' ? jianpuPage() : staffPage());
 const names = drawn ? [] : readdirSync(U('.cache/pgm/')).map(f => f.replace(/\.pgm$/, '')).filter(n => JIANPU(n) === (kind === 'jianpu'));

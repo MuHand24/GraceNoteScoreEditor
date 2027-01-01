@@ -68,13 +68,13 @@ export function staffPage({ width = 1654, height = 2339, level = 153, thick = 1.
 }
 
 /** A glyph from the reader's own shape templates, h pixels tall with its top left corner at (x, y). */
-function glyph(img, packed, x, y, h) {
+function glyph(img, packed, x, y, h, slant = 0) {
   const grid = Array.from(packed, ch => parseInt(ch, 16) / 15);
   const at = (i, j) => grid[Math.max(0, Math.min(19, j)) * 20 + Math.max(0, Math.min(19, i))];
   for (let v = 0; v < h; v++) for (let u = 0; u < h; u++) {
     const gx = (u + .5) * 20 / h - .5, gy = (v + .5) * 20 / h - .5, i = Math.floor(gx), j = Math.floor(gy), a = gx - i, b = gy - j;
     const value = (at(i, j) * (1 - a) + at(i + 1, j) * a) * (1 - b) + (at(i, j + 1) * (1 - a) + at(i + 1, j + 1) * a) * b;
-    const k = (y + v) * img.width + x + u;
+    const k = (y + v) * img.width + x + u + Math.round(slant * (h / 2 - v));
     img.data[k] = Math.min(img.data[k], Math.round(255 * (1 - Math.max(0, Math.min(1, (value - .5) * 3 + .5)))));
   }
 }
@@ -108,4 +108,45 @@ export function jianpuPage({ width = 2339, height = 1100, key } = {}) {
     }
   }
   return { image: img, measures };
+}
+
+/** A thin curve from x0 to x1 that curls down at both ends, `rise` above them; `gap` leaves room in its middle. */
+function curve(img, x0, x1, y, rise = 14, gap = 0) {
+  const r = Math.min(30, (x1 - x0) / 2);
+  for (let x = x0; x < x1; x += .25) {
+    const into = Math.max(0, 1 - Math.min(x - x0, x1 - x) / r);
+    if (gap && Math.abs(x - (x0 + x1) / 2) < gap) continue;
+    const at = y - rise * Math.sqrt(1 - into * into);
+    rect(img, Math.floor(x), at, Math.floor(x) + 1, at + 2.5);
+  }
+}
+
+/**
+ * Two rows with the marks that are easy to misread: a triplet whose slanted 3 sits in a gap of its curve,
+ * with a tie hanging on the same note; a note held over the line break; two curves sharing a note; and
+ * level strokes and specks of lettering below the notes. -> { image, measures: ['1/q ...', ...] }
+ */
+export function jianpuMarksPage({ width = 2339, height = 620 } = {}) {
+  const img = white(width, height), h = 34, left = 120, step = 180;
+  const x = i => left + 70 + i * step, mid = i => x(i) + 12;
+  const row = (y, places) => places.forEach(([i, what]) => {
+    if (what === '|') rect(img, x(i), y - 14, x(i) + 3, y + h + 14);
+    else if (what === '-') rect(img, x(i), y + h / 2 - 2, x(i) + 28, y + h / 2 + 2);
+    else glyph(img, DIGITS[what][0], x(i), y, h);
+  });
+  const first = 180, second = 420;
+  rect(img, left, first - 14, left + 3, first + h + 14);
+  row(first, [[0, '5'], [1, '3'], [2, '5'], [3, '5'], [4, '3'], [5, '|'], [6, '1'], [10, '|']]);
+  curve(img, mid(0), mid(2), first - 6, 14, 13);
+  glyph(img, DIGITS[3][0], mid(1) - 9, first - 29, 17, .25);
+  curve(img, mid(2), mid(3), first - 6);
+  row(second, [[0, '-'], [1, '-'], [2, '4'], [3, '|'], [4, '1'], [5, '2'], [6, '3'], [7, '4'], [8, '|']]);
+  curve(img, mid(4), mid(5), second - 6);
+  curve(img, mid(5), mid(6), second - 6);
+  // lettering of the words below: a level stroke and a speck under a note
+  for (const i of [4, 7]) {
+    rect(img, x(i), second + h + 27, x(i) + 30, second + h + 30);
+    rect(img, x(i) + 10, second + h + 19, x(i) + 16, second + h + 24);
+  }
+  return { image: img, measures: ['5/q*3 3/q*3 5/q*3~ 5/q 3/q', '1/q~', '1/h 4/q', '1/q( 2/q) 3/q 4/q'] };
 }

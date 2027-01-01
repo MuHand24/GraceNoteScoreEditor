@@ -24,12 +24,14 @@ function classifyAll(comps, W) {
     if (h < 14 || h > 70 || w > 1.15 * h || w < .15 * h || c.area < .12 * w * h) continue;
     const r = classifyDigit(glyphGrid(c, W));
     c.digit = r.label === '6' && !enclosesHole(c, W) ? '5' : r.label; // a 6 has a closed loop, a 5 none
-    c.score = r.score;
+    // a 6 is told by its loop in the lower half, whatever the face: a thin narrow one matches the shapes
+    // poorly, and is still read (as doubtful, below .8)
+    c.score = r.label === '6' && r.score > .6 && enclosesHole(c, W, .5) ? Math.max(r.score, .73) : r.score;
   }
 }
 
-/** Is there background inside the component that cannot be reached from outside its box? */
-function enclosesHole(c, W) {
+/** Is there background inside the component that cannot be reached from outside its box (below `from`)? */
+function enclosesHole(c, W, from = 0) {
   const w = boxW(c) + 2, h = boxH(c) + 2, grid = new Uint8Array(w * h);
   for (const p of c.pixels) grid[(((p / W) | 0) - c.y0 + 1) * w + p % W - c.x0 + 1] = 1;
   const stack = [0]; grid[0] = 2;
@@ -37,7 +39,9 @@ function enclosesHole(c, W) {
     const p = stack.pop(), x = p % w;
     for (const q of [x && p - 1, x < w - 1 && p + 1, p - w, p + w]) if (q !== false && q >= 0 && q < w * h && !grid[q]) { grid[q] = 2; stack.push(q); }
   }
-  return grid.filter(v => !v).length > .02 * w * h;
+  let n = 0, sum = 0;
+  grid.forEach((v, k) => { if (!v) { n++; sum += (k / w) | 0; } });
+  return n > .02 * w * h && sum / n >= from * h;
 }
 
 /** The most frequent height among clear digits. */
@@ -182,6 +186,66 @@ function findBrackets(mask, top, dh) {
     .filter(s => s.hookLeft || s.hookRight || !s.curved);
 }
 
+/** The component leaning back upright by k (columns per row), to read a slanted figure. */
+function upright(c, W, k) {
+  const mid = (c.y0 + c.y1) / 2;
+  const xy = Array.from(c.pixels, p => { const y = (p / W) | 0; return [p % W + Math.round(k * (y - mid)), y]; });
+  let x0 = Infinity, x1 = -Infinity;
+  for (const [x] of xy) { x0 = Math.min(x0, x); x1 = Math.max(x1, x + 1); }
+  return { x0, x1, y0: c.y0, y1: c.y1, pixels: xy.map(([x, y]) => y * W + x) };
+}
+
+/** Components close enough to be pieces of one broken figure. */
+function clusters(comps, gap) {
+  const out = [];
+  for (const c of comps) {
+    let group = { x0: c.x0, x1: c.x1, y0: c.y0, y1: c.y1, pixels: [...c.pixels] };
+    for (let i = out.length - 1; i >= 0; i--) {
+      const o = out[i];
+      if (group.x0 - o.x1 > gap || o.x0 - group.x1 > gap || group.y0 - o.y1 > gap || o.y0 - group.y1 > gap) continue;
+      group = { x0: Math.min(o.x0, group.x0), x1: Math.max(o.x1, group.x1), y0: Math.min(o.y0, group.y0), y1: Math.max(o.y1, group.y1), pixels: o.pixels.concat(group.pixels) };
+      out.splice(i, 1);
+    }
+    out.push(group);
+  }
+  return out;
+}
+
+/** Small figures just above the notes that look like a 3, upright or slanted: [{ x0, x1, y0, y1, score }]. */
+function findThrees(comps, W, top, dh) {
+  const small = comps.filter(c => boxH(c) <= .85 * dh && boxW(c) < .65 * dh && c.y1 >= top - 1.8 * dh);
+  return clusters(small, Math.max(2, Math.round(.12 * dh))).flatMap(c => {
+    const w = boxW(c), h = boxH(c);
+    if (h < .4 * dh || h > .85 * dh || w < .2 * dh || w > 1.1 * h) return [];
+    let best = null;
+    for (const k of [0, .15, .3]) {
+      const r = classifyDigit(glyphGrid(k ? upright(c, W, k) : c, W));
+      if (!best || r.score > best.score) best = r;
+    }
+    return best.label === '3' && best.score > .55 ? [{ ...c, score: best.score }] : [];
+  });
+}
+
+/**
+ * An arc with a figure printed in a gap of it comes as two pieces of ink: put them together, so that it
+ * is measured as the one curve it is (and what else shares its far end is cut off it as usual).
+ */
+function bridge(comps, threes, dh) {
+  let out = comps;
+  for (const t of threes) {
+    const piece = c => boxW(c) >= .4 * dh && boxH(c) <= .55 * boxW(c) && c.y0 <= t.y1 && c.y1 >= t.y0;
+    const left = out.find(c => piece(c) && c.x1 <= t.x0 + 2 && t.x0 - c.x1 < .7 * dh);
+    const right = out.find(c => piece(c) && c.x0 >= t.x1 - 2 && c.x0 - t.x1 < .7 * dh);
+    if (!left || !right) continue;
+    t.bridged = true;
+    out = [...out.filter(c => c !== left && c !== right), {
+      x0: left.x0, x1: right.x1, y0: Math.min(left.y0, right.y0), y1: Math.max(left.y1, right.y1),
+      pixels: [...left.pixels, ...right.pixels], mark: t,
+    }];
+  }
+  return out;
+}
+
 /** Slurs, ties, ending brackets and triplet marks above one row. */
 function readAbove(mask, row, notes, dh, blurry) {
   const slack = (blurry ? .13 : .06) * dh; // how far above its ends the joint of two arcs may sit
@@ -193,22 +257,27 @@ function readAbove(mask, row, notes, dh, blurry) {
     ...brackets.flatMap(s => [s.hookLeft && { x0: s.x0 - 2, x1: s.x0 + 4, y0: s.y0, y1: s.hookLeft },
       s.hookRight && { x0: s.x1 - 4, x1: s.x1 + 2, y0: s.y0, y1: s.hookRight }].filter(Boolean)),
   ]);
-  const arcs = [], threes = [];
-  for (const c of comps) {
+  // (what is left of a chord letter where its bracket line was rubbed out is no figure)
+  const arcs = [], threes = findThrees(comps, W, row.top, dh)
+    .filter(t => !brackets.some(s => t.x0 < s.x1 && t.x1 > s.x0 && t.y0 <= s.y1 + 2 && t.y1 >= s.y0 - 2));
+  for (const c of bridge(comps, threes, dh)) {
     const w = boxW(c), h = boxH(c);
-    if (h >= .4 * dh && h <= .85 * dh && w < h) {
-      const r = classifyDigit(glyphGrid(c, W));
-      if (r.label === '3' && r.score > .75) threes.push(c);
-      continue;
-    }
+    if (h >= .4 * dh && h <= .85 * dh && w < h) continue;
     if (w < .65 * dh || c.y1 < row.top - 1.8 * dh || h > .55 * w) continue; // arcs are wide and low; letters are not
     // what is left of a chord letter after its bracket line is rubbed out
     if (w < 1.3 * dh && brackets.some(s => c.x0 < s.x1 && c.x1 > s.x0 && c.y0 <= s.y1 + 2 && c.y1 >= s.y0 - 2)) continue;
     // topmost ink of every column
     const top = new Array(w).fill(1e9), count = new Array(w).fill(0);
     for (const p of c.pixels) { const x = p % W - c.x0, y = (p / W) | 0; if (y < top[x]) top[x] = y; count[x]++; }
-    const thickness = median(count);
+    const thickness = median(count.filter(n => n));
     if (thickness > .22 * dh) continue;
+    // a curve is one thin line all along: letters run together have upright strokes
+    if (count.filter(n => n > .35 * dh).length > .15 * w) continue;
+    for (let x = 1, from = 0; x < w; x++) { // carry the outline over the gap of a figure
+      if (top[x] === 1e9) continue;
+      for (let i = from + 1; i < x; i++) top[i] = Math.round(top[from] + (top[x] - top[from]) * (i - from) / (x - from));
+      from = x;
+    }
     // arcs that share an end are one blob of ink: cut where the outline comes back down
     const base = Math.min(top[0], top[w - 1]), pieces = [];
     let from = 0;
@@ -221,7 +290,7 @@ function readAbove(mask, row, notes, dh, blurry) {
     }
     pieces.push([from, w]);
     for (const [a, b] of pieces) addArc(c.x0 + a, top.slice(a, b));
-    nestedArcs(c, w);
+    if (!c.mark) nestedArcs(c, w);
   }
   // short curves under a long one that share its ends are one blob: follow the lower outline from each end
   function nestedArcs(c, w) {
@@ -244,22 +313,33 @@ function readAbove(mask, row, notes, dh, blurry) {
     const w = top.length, y0 = Math.min(...top);
     if (w < .5 * dh) return;
     const ymid = Math.min(...top.slice(w >> 2, w - (w >> 2)));
-    const e = Math.max(1, w >> 4), left = median(top.slice(0, e)), right = median(top.slice(-e));
+    // the ends are what curls down: on a long curve a sixteenth of it would reach well into the flat part
+    const e = Math.max(1, Math.min(w >> 4, Math.round(.25 * dh))), left = median(top.slice(0, e)), right = median(top.slice(-e));
     const dropL = left - ymid > .1 * dh, dropR = right - ymid > .1 * dh;
     if (!dropL && !dropR) return;
     arcs.push({ x0, x1: x0 + w, y: y0, open0: !dropL, open1: !dropR });
   }
-  // a small "3" between two arc halves (or over an arc) marks a triplet
+  // a small "3" in the gap of an arc, or over one, marks a triplet; that arc is the triplet's own, no slur
   for (const t of threes) {
-    const near = arcs.filter(a => Math.abs(a.y - t.y0) < 1.1 * dh && a.x1 > t.x0 - 1.5 * dh && a.x0 < t.x1 + 1.5 * dh);
+    const x = midX(t);
+    // the number stands in the middle of its curve and on its line or just over it: in its gap, over one
+    // curve, or between two halves. A figure higher up is lettering of a chord name.
+    const level = arcs.filter(a => t.y1 > a.y - .4 * dh && t.y0 < a.y + .4 * dh);
+    let near = level.filter(a => t.bridged ? a.x0 < x && a.x1 > x : Math.abs((a.x0 + a.x1) / 2 - x) < .22 * (a.x1 - a.x0));
+    if (!near.length) {
+      const before = level.find(a => a.x1 <= x && t.x0 - a.x1 < .7 * dh), after = level.find(a => a.x0 >= x && a.x0 - t.x1 < .7 * dh);
+      if (before && after) near = [before, after];
+    }
     if (!near.length) continue;
-    const x = midX(t), x0 = Math.min(...near.map(a => a.x0)), x1 = Math.max(...near.map(a => a.x1));
+    const x0 = Math.min(...near.map(a => a.x0)), x1 = Math.max(...near.map(a => a.x1));
     let group = notes.filter(n => n.cx > x0 - .5 * dh && n.cx < x1 + .5 * dh);
     if (group.length !== 3) {
       const i = notes.reduce((best, n, i) => Math.abs(n.cx - x) < Math.abs(notes[best].cx - x) ? i : best, 0);
       group = notes.slice(Math.max(0, i - 1), i + 2);
     }
-    for (const n of group) n.triplet = true;
+    // a figure that is not clearly a 3 waits for the arithmetic of its measure
+    if (t.score > .75) for (const n of group) n.triplet = true;
+    else if (group.length === 3) for (const n of group) n.maybe = group;
     for (const a of near) a.used = true;
   }
   // ending brackets carry a small number inside their left end
@@ -271,7 +351,19 @@ function readAbove(mask, row, notes, dh, blurry) {
     const num = read && (read === '2' ? 2 : read === '3' ? 0 : 1); // 0: a third ending or later
     endings.push({ x0: s.x0, x1: s.x1, y: s.y0, num, hookLeft: s.hookLeft, hookRight: s.hookRight });
   }
-  return { arcs: arcs.filter(a => !a.used).sort((a, b) => a.x0 - b.x0), endings: endings.sort((a, b) => a.x0 - b.x0) };
+  // a hairline curve may be broken, or cut by rubbing out a barline: put two level halves together
+  // (not over a repeat or double sign: two curves meeting there belong to different places)
+  const plain = row.bars.filter(b => b.x1 - b.x0 < .18 * dh && !row.bars.some(o => o !== b && Math.abs(o.x0 - b.x0) < .8 * dh));
+  arcs.sort((a, b) => a.x0 - b.x0);
+  for (let i = arcs.length - 1; i > 0; i--) {
+    const b = arcs[i], a = arcs.find(a => a !== b && a.open1 && b.open0 && Math.abs(a.y - b.y) < .12 * dh
+      && (b.x0 >= a.x1 && b.x0 - a.x1 <= .15 * dh
+        || plain.some(bar => a.x1 <= bar.x0 + 2 && b.x0 >= bar.x1 - 2 && b.x0 - a.x1 <= bar.x1 - bar.x0 + 4)));
+    if (!a) continue;
+    Object.assign(a, { x1: b.x1, open1: b.open1, used: a.used || b.used });
+    arcs.splice(i, 1);
+  }
+  return { arcs: arcs.filter(a => !a.used), endings: endings.sort((a, b) => a.x0 - b.x0) };
 }
 
 /** Everything printed in one row: notes with their marks, barlines, arcs. */
@@ -291,8 +383,13 @@ function readRow(mask, faint, comps, row, dh, upscaled) {
   const inChange = x => marks.some(m => x >= m.x0 && x <= m.x1);
   digits.splice(0, digits.length, ...digits.filter(c => !inChange(midX(c))));
   digits.sort((a, b) => a.x0 - b.x0);
-  const lines = horizontalStrokes(faint, bot + 1, bot + 1.1 * dh, .62 * dh).filter(s => s.y1 - s.y0 < .25 * dh
+  const strokes = horizontalStrokes(faint, bot + 1, bot + 1.1 * dh, .62 * dh).filter(s => s.y1 - s.y0 < .25 * dh
     && inkShare(faint, s.x0, s.x1, s.y0 - 2) < .4 && inkShare(faint, s.x0, s.x1, s.y1 + 1) < .4); // not the top of some lettering
+  // underlines hang close under the digits and each other; a level stroke further down belongs to the lyrics
+  const lines = [];
+  for (const s of strokes.sort((a, b) => a.y0 - b.y0)) {
+    if (s.y0 - bot <= .6 * dh || lines.some(k => s.x0 < k.x1 && s.x1 > k.x0 && s.y0 - k.y1 <= .45 * dh)) lines.push(s);
+  }
   const dots = near.flatMap(c => {
     if (isDot(c, dh)) return [c];
     // two octave dots of small print often run together into one tall blob
@@ -326,7 +423,7 @@ function readRow(mask, faint, comps, row, dh, upscaled) {
     }
     let down = 0; edge = Math.max(c.y1, ...under.map(s => s.y1));
     for (const d of inColumn.filter(d => d.y0 >= c.y1).sort((a, b) => a.y0 - b.y0)) {
-      if (d.y0 - edge > (down ? .35 : .65) * dh) break; // anything further off belongs to the lyrics
+      if (d.y0 - edge > (down ? .35 : .5) * dh) break; // anything further off belongs to the lyrics
       down++; edge = d.y1; used.add(d);
     }
     // between two stacked small notes a dot cannot tell which it belongs to; a low note with its own dot below has none above
@@ -380,7 +477,11 @@ function readRow(mask, faint, comps, row, dh, upscaled) {
     const thick = s.strokes.some(b => b.x1 - b.x0 >= .18 * dh);
     s.kind = thick ? 'final' : s.strokes.length > 1 ? 'double' : null;
   }
-  return { row, notes, dashes, signs, arcs, endings, lines, changes };
+  // a figure of full height left of everything that was read: a note may be missing there
+  const first = Math.min(...notes.map(n => n.c.x0), Infinity);
+  const unread = dashes.some(d => d.x0 < first && near.some(c => boxH(c) > .6 * dh && boxH(c) < 1.3 * dh && boxW(c) > .2 * dh
+    && c.x1 <= d.x0 && d.x0 - c.x1 < 3 * dh && Math.abs(midY(c) - cy) < .4 * dh));
+  return { row, notes, dashes, signs, arcs, endings, lines, changes, unread };
 }
 
 const samePitch = (a, b) => a.digit === b.digit && a.up === b.up && a.down === b.down && (a.accidental === b.accidental || !a.accidental || !b.accidental);
@@ -411,6 +512,8 @@ function applyArcs(rows, dh) {
     const carried = pending; // several curves can arrive from the row above (a tie under a phrase mark)
     for (const arc of r.arcs) {
       let a = at(arc.x0), b = at(arc.x1);
+      // one end found and none at the other: a tie to the neighbour of the same pitch, if that one fits
+      const beside = (n, step, x) => { const o = r.notes[r.notes.indexOf(n) + step]; return o && samePitch(n, o) && Math.abs(o.cx - x) < 2 * dh ? o : null; };
       // leaning on a repeat sign: the curve belongs to the music on the other side of the repeat
       // (the same after a heavy double bar, where a jump lands)
       const from = r.signs.find(s => (s.repeatEnd || s.kind) && Math.abs(arc.x0 - s.x1) < .6 * dh);
@@ -430,7 +533,7 @@ function applyArcs(rows, dh) {
         continue;
       }
       if (onward) { if (pending && !continued) { link(pending, first); continued = true; } pending = a ?? last; continue; }
-      link(a, b);
+      link(a ?? (b && beside(b, -1, arc.x0)), b ?? (a && beside(a, 1, arc.x1)));
     }
     // an arc left open on the previous row without a matching piece here ends on the first note
     if (pending && pending.index < first.index) { if (!continued) link(pending, first); pending = null; }
@@ -442,10 +545,13 @@ function applyArcs(rows, dh) {
     const between = all.slice(a.index, b.index + 1);
     if (a.digit === '0' || b.digit === '0' || between.some(n => n.digit === '0') || b.measure - a.measure > 2) {
       complain(a, 'a curve here could not be read');
-    } else if (b.index === a.index + 1 && samePitch(a, b)) a.tie = true;
+    } else if (between.every((n, i) => !i || samePitch(between[i - 1], n))) for (const n of between.slice(0, -1)) n.tie = true;
     else {
+      // slurs never overlap or share a note: one inside another is dropped, one that reaches further is
+      // left out and said, rather than drawn as one long slur
       const prev = slurs.at(-1);
-      if (prev && a.index <= prev[1].index) { if (b.index > prev[1].index) prev[1] = b; } else slurs.push([a, b]);
+      if (!prev || a.index > prev[1].index) slurs.push([a, b]);
+      else if (b.index > prev[1].index) complain(a, 'a curve here could not be read');
     }
   }
   for (const [a, b] of slurs) { a.open = 1; b.close = 1; }
@@ -494,6 +600,40 @@ function inferTime(measures) {
   return best[1];
 }
 
+/** "b", "#" or "" for the sign printed before the key letter ("bE") or, by some programs, after it ("Eb"). */
+function keySign(letter, right, cy, dh, W) {
+  const sign = right.find(c => c !== letter && c.x1 <= letter.x0 + 2 && midY(c) < midY(letter))
+    ?? right.find(c => c.x0 >= letter.x1 - 2 && c.x0 - letter.x1 < .25 * boxH(letter) && boxH(c) > .5 * dh && boxW(c) < .9 * boxH(c) && Math.abs(midY(c) - cy) < .5 * dh);
+  if (!sign) return '';
+  let ink = 0; for (const p of sign.pixels) if (p % W >= midX(sign) && ((p / W) | 0) < sign.y0 + boxH(sign) * .35) ink++;
+  return ink < .06 * boxW(sign) * boxH(sign) ? 'b' : '#';
+}
+
+/**
+ * The key printed as "Key: X". The word is told by its outline: a capital, a small letter and one that
+ * hangs below the line, then a colon and a letter that stands alone.
+ */
+function readKeyWord(comps, W, dh) {
+  const dots = comps.filter(c => boxW(c) <= .3 * dh && boxH(c) <= .3 * dh && c.area > .5 * boxW(c) * boxH(c));
+  for (const low of dots) {
+    const high = dots.find(d => Math.abs(midX(d) - midX(low)) < .15 * dh && low.y0 - d.y1 > .1 * dh && low.y0 - d.y1 < .8 * dh);
+    if (!high) continue;
+    const line = comps.filter(c => boxH(c) > .3 * dh && c.y0 < low.y1 && c.y1 > high.y0);
+    // (a thin letter may be broken into pieces that still touch)
+    const word = clusters(line.filter(c => c.x1 <= low.x0 + 1 && low.x0 - c.x1 < 3 * dh), 1).sort((a, b) => a.x0 - b.x0).slice(-3);
+    if (word.length < 3) continue;
+    const [k, e, y] = word, cap = boxH(k), on = c => Math.abs(c.y1 - low.y1) < .15 * cap;
+    if (!on(k) || !on(e) || e.y0 - k.y0 < .2 * cap || Math.abs(y.y0 - e.y0) > .2 * cap || y.y1 - low.y1 < .15 * cap) continue;
+    const right = comps.filter(c => c.x0 >= low.x1 && c.x0 - low.x1 < 2.5 * cap && boxH(c) > .3 * cap && c.y0 < low.y1 && c.y1 > high.y0 - cap / 2).sort((a, b) => a.x0 - b.x0);
+    const letter = right.find(c => Math.abs(boxH(c) - cap) < .2 * cap && on(c));
+    // the first letter of a longer word is no key
+    if (!letter || right.some(c => c !== letter && boxW(c) > .45 * cap && c.x0 >= letter.x1 - 1 && c.x0 - letter.x1 < .2 * cap)) continue;
+    const r = classifyLetter(glyphGrid(letter, W));
+    if (r.score > .65) return r.label + keySign(letter, right, midY(letter), dh, W);
+  }
+  return null;
+}
+
 /** Every "1=X" among the components: [{ x0, x1, y0, y1, key }], key null if the letter is unreadable. */
 function keyMarks(comps, W, dh) {
   const marks = [];
@@ -508,15 +648,7 @@ function keyMarks(comps, W, dh) {
     const letter = right.find(c => boxH(c) > .55 * dh && Math.abs(midY(c) - cy) < .35 * dh);
     let key = null;
     if (letter && classifyLetter(glyphGrid(letter, W)).score > .65) {
-      // the sign is printed before the letter ("bE") or, by some programs, after it ("Eb")
-      const sign = right.find(c => c !== letter && c.x1 <= letter.x0 + 2 && midY(c) < midY(letter))
-        ?? right.find(c => c.x0 >= letter.x1 - 2 && c.x0 - letter.x1 < .5 * dh && boxH(c) > .5 * dh && boxW(c) < .9 * boxH(c) && Math.abs(midY(c) - cy) < .5 * dh);
-      let prefix = '';
-      if (sign) {
-        let ink = 0; for (const p of sign.pixels) if (p % W >= midX(sign) && ((p / W) | 0) < sign.y0 + boxH(sign) * .35) ink++;
-        prefix = ink < .06 * boxW(sign) * boxH(sign) ? 'b' : '#';
-      }
-      key = classifyLetter(glyphGrid(letter, W)).label + prefix; // printed "bE", returned "Eb"
+      key = classifyLetter(glyphGrid(letter, W)).label + keySign(letter, right, cy, dh, W); // printed "bE", returned "Eb"
     }
     marks.push({ x0: one.x0, x1: letter ? letter.x1 : Math.round(a.x1 + 2 * dh), y0: one.y0, y1: one.y1, cy, key });
   }
@@ -556,9 +688,19 @@ function readPage(img) {
       if (e.num) lastEnding = e.num;
     }
     running = r.endings.find(e => e.num && !e.hookRight && r.notes.length && e.x1 > r.notes.at(-1).cx)?.num ?? null;
+    // dashes that open a row hold on the note that ended the row before, unless a figure that could not
+    // be read stands in front of them
+    const opening = r.dashes.filter(d => !r.notes.length || midX(d) < r.notes[0].cx).sort((a, b) => a.x0 - b.x0);
+    const previous = rows[system - 1]?.notes.at(-1);
+    let held = null;
+    if (opening.length && previous && !r.unread) {
+      held = { ...previous, c: opening[0], cx: midX(opening[0]), under: 0, aug: 0, dashes: opening.length - 1, triplet: false, maybe: null, tie: false, open: 0, close: 0, second: false, warnings: [] };
+      if (held.digit !== '0') previous.tie = true;
+      r.notes.unshift(held);
+    }
     const events = [
       ...r.notes.map(n => ({ x: n.cx, n })),
-      ...r.dashes.map(d => ({ x: midX(d), dash: true })),
+      ...r.dashes.filter(d => !held || !opening.includes(d)).map(d => ({ x: midX(d), dash: true })),
       ...r.changes.map(c => ({ x: c.x0, change: c })),
       ...signs.map(s => ({ x: (s.x0 + s.x1) / 2, sign: s })),
     ].sort((a, b) => a.x - b.x);
@@ -597,8 +739,24 @@ function readPage(img) {
     close(null);
   });
   applyArcs(rows, dh); // after the measures: it needs to know how far apart two notes are
+  const sum = m => m.list.reduce((s, n) => s + beatsOf(n), 0);
+  for (const m of measures) m.beats = sum(m);
+  const top = rows[0].row.top - dh;
+  const time = readTime(comps, top, W, dh) ?? inferTime(measures);
+  const [num, den] = time.split('/').map(Number), full = num * 4 / den;
+  // a doubtful "3" counts where the measure is exactly right with it and not without
   for (const m of measures) {
-    m.beats = m.list.reduce((s, n) => s + beatsOf(n), 0);
+    for (const group of new Set(m.list.map(n => n.maybe).filter(g => g && !g[0].triplet))) {
+      const before = m.beats;
+      for (const n of group) n.triplet = true;
+      m.beats = sum(m);
+      if (Math.abs(before - full) > 1e-6 && Math.abs(m.beats - full) < 1e-6) continue;
+      for (const n of group) n.triplet = false;
+      m.beats = before;
+      m.warnings.push('a triplet may be marked here');
+    }
+  }
+  for (const m of measures) {
     m.notes = m.list.map(token).join(' ');
     m.xs = m.list.flatMap(n => token(n).split(' ').map(() => Math.round(n.cx / scale)));
     if (m.list.some(n => n.score < .8)) m.warnings.push('low digit confidence');
@@ -607,9 +765,6 @@ function readPage(img) {
     delete m.list;
   }
 
-  const top = rows[0].row.top - dh;
-  const time = readTime(comps, top, W, dh) ?? inferTime(measures);
-  const [num, den] = time.split('/').map(Number), full = num * 4 / den;
   // short measures that are meant to be short: a pickup, the measure that completes it at the end, and
   // the two halves of a measure split by a line break or by a double or repeat sign
   const fine = measures.map(m => Math.abs(m.beats - full) < 1e-6);
@@ -630,5 +785,5 @@ function readPage(img) {
   // usually at the left above the music; some programs (this one too) print it at the right
   const printed = keyMarks(comps.filter(c => c.y1 < top), W, dh).filter(m => m.key);
   const header = printed.find(m => m.x0 < W * .3) ?? printed.find(m => m.x0 > W * .7);
-  return { notation: 'jianpu', key: header?.key ?? null, time, measures };
+  return { notation: 'jianpu', key: header?.key ?? readKeyWord(comps.filter(c => c.y1 < top), W, dh), time, measures };
 }

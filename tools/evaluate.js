@@ -19,7 +19,7 @@ function align(a, b) { // minimum edit distance; returns matched pairs
   while (i && j) { if (c[i][j] === c[i - 1][j - 1] + sub(a[i - 1], b[j - 1])) out.push([a[--i], b[--j]]); else if (c[i][j] === c[i - 1][j] + 1) i--; else j--; }
   return out;
 }
-const JIANPU = n => n.includes('second_sample_simple') || ['above all', '只為你國你名', '神真是我的力量'].includes(n);
+const JIANPU = n => n.includes('second_sample_simple') || ['above all', '只為你國你名', '神真是我的力量', '宇宙歡唱'].includes(n);
 const all = readdirSync(U('.cache/pgm/')).map(f => f.replace(/\.pgm$/, '')).filter(n => JIANPU(n) === (kind === 'jianpu') && n.includes(filter));
 const truths = JSON.parse(readFileSync(U('recognition-test/truth/index.json'), 'utf8'));
 for (const name of all) {
