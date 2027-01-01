@@ -1,6 +1,6 @@
 // Random musical page challenge for the staff and jianpu readers.
-// Usage: node tools/challenge.js staff|jianpu [--seed n] [--pages n] [--worst n] [--save dir]
-import { mkdirSync } from 'node:fs';
+// Usage: node tools/challenge.js staff|jianpu [--seed n] [--pages n] [--worst n] [--save dir] [--json file] [--against file] [--no-distractors]
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { KEYS, STEPS, keyAlter, midi } from '../src/core/pitch.js';
@@ -14,6 +14,8 @@ const BEATS = { w: 4, h: 2, q: 1, e: .5, s: .25, t: .125 };
 const STAFF_KEYS = ['C', 'G', 'D', 'A', 'E', 'F', 'Bb', 'Eb', 'Ab'];
 const JIANPU_KEYS = ['C', 'G', 'D', 'A', 'E', 'F', 'Bb', 'Eb', 'Ab', 'B'];
 const TIMES = ['4/4', '3/4', '6/8'];
+const CHORD_POOL = ['C', 'G', 'Am', 'F', 'Dm7', 'Em', 'G/B', 'Csus4', 'Bb', 'Eb', 'F#m', 'D7', 'G7', 'Cmaj7', 'Em7', 'C/E', 'F/A', 'Ab', 'Dm', 'Am7'];
+const SECTION_LABELS = ['V1', 'V2', 'PC', 'C', 'B', 'A', 'O'];
 
 const pick = (rng, list) => list[Math.floor(rng() * list.length)];
 const range = (rng, a, b) => a + rng() * (b - a);
@@ -143,7 +145,7 @@ function buildRhythm(rng, beats, time, kind, { allowTriplet = true, allowWhole =
 }
 
 /** Generate a musical random page for 'staff' or 'jianpu'. */
-export function generatePage(kind, rngOrSeed, pageIndex = 0) {
+export function generatePage(kind, rngOrSeed, pageIndex = 0, { distractors = true } = {}) {
   const rng = typeof rngOrSeed === 'function' ? rngOrSeed : createRng(rngOrSeed);
   const key = pick(rng, kind === 'staff' ? STAFF_KEYS : JIANPU_KEYS);
   const time = pick(rng, TIMES);
@@ -161,6 +163,7 @@ export function generatePage(kind, rngOrSeed, pageIndex = 0) {
     : 0;
   const commonC = kind === 'staff' && time === '4/4' && rng() < .3;
   const fontIdx = Math.floor(rng() * 3);
+  const digitFace = kind === 'jianpu' && rng() < .5 ? 'procedural' : 'template';
   const slant = kind === 'jianpu' && rng() < .35 ? +(range(rng, .02, .12)).toFixed(2) : 0;
   const keyRight = kind === 'jianpu' && rng() < .35;
 
@@ -170,12 +173,18 @@ export function generatePage(kind, rngOrSeed, pageIndex = 0) {
   const hasPickup = rng() < .45;
   const pickupBeats = !hasPickup ? 0 : time === '6/8' ? pick(rng, [.5, 1.5]) : pick(rng, [.5, 1]);
 
-  // Repeat span (optional, on ~60% of pages)
-  let repStart = -1, repEnd = -1;
-  if (rng() < .65 && totalMeasures >= 6) {
+  // Repeat span (optional, on ~75% of pages; with 1st/2nd ending brackets when space allows)
+  let repStart = -1, repEnd = -1, ending1 = -1, ending2 = -1;
+  if (rng() < .75 && totalMeasures >= 6) {
     repStart = hasPickup ? 1 : (rng() < .5 ? 0 : perLine);
-    const len = Math.min(totalMeasures - 1 - repStart, pick(rng, [2, 3, 4]));
-    if (len >= 2) repEnd = repStart + len - 1;
+    const len = Math.min(totalMeasures - 2 - repStart, pick(rng, [2, 3, 4]));
+    if (len >= 2) {
+      repEnd = repStart + len - 1;
+      if (distractors && repEnd + 1 < totalMeasures) {
+        ending1 = repEnd;
+        ending2 = repEnd + 1;
+      }
+    }
   }
 
   // Melody pitch walk
@@ -268,10 +277,24 @@ export function generatePage(kind, rngOrSeed, pageIndex = 0) {
       i = j;
     }
 
+    const chords = [];
+    if (distractors && !isPickup && rng() < .82) {
+      chords.push({ ni: 0, text: pick(rng, CHORD_POOL) });
+      if (notes.length >= 3 && rng() < .42) {
+        chords.push({ ni: Math.floor(notes.length / 2), text: pick(rng, CHORD_POOL) });
+      }
+    }
+    const sysIdx = Math.floor(mi / perLine);
+    const isSysStart = mi % perLine === 0;
+    const section = distractors && isSysStart && (sysIdx === 0 || sysIdx === 2 || rng() < .35)
+      ? pick(rng, SECTION_LABELS) : null;
+
     const mObj = {
-      index: mi, system: Math.floor(mi / perLine) + 1,
+      index: mi, system: sysIdx + 1,
       start: mi === repStart ? 'repeat' : null,
       end: mi === repEnd ? 'repeat' : (isLast ? 'final' : null),
+      ending: mi === ending1 ? 1 : mi === ending2 ? 2 : null,
+      section, chords,
       notes, triplets, targetBeats,
     };
     rawMeasures.push(mObj);
@@ -378,16 +401,16 @@ export function generatePage(kind, rngOrSeed, pageIndex = 0) {
   for (let s = 0; s < numSystems; s++) systems.push(measures.slice(s * perLine, (s + 1) * perLine));
 
   return {
-    pageIndex, kind, key, time, full, hasPickup, pickupBeats,
-    sp, dh, weight, spacing, lineLevel, threeStyle, threeSlant, commonC, fontIdx, slant, keyRight,
+    pageIndex, kind, key, time, full, hasPickup, pickupBeats, distractors,
+    sp, dh, weight, spacing, lineLevel, threeStyle, threeSlant, commonC, fontIdx, digitFace, slant, keyRight,
     systems, measures, slurs,
   };
 }
 
-export function generatePages(kind, { seed = Date.now() >>> 0, pages = DEFAULT_PAGES } = {}) {
+export function generatePages(kind, { seed = Date.now() >>> 0, pages = DEFAULT_PAGES, distractors = true } = {}) {
   const rng = createRng(seed);
   const list = [];
-  for (let i = 0; i < pages; i++) list.push(generatePage(kind, rng, i));
+  for (let i = 0; i < pages; i++) list.push(generatePage(kind, rng, i, { distractors }));
   return { seed: seed >>> 0, pages: list };
 }
 
@@ -602,11 +625,11 @@ export function evaluatePage(kind, page, { saveDir = null, spoilRng } = {}) {
 }
 
 /** Run the full challenge for `kind` ('staff'|'jianpu') and return structured metrics + worst measures. */
-export function runChallenge(kind, { seed = Date.now() >>> 0, pages = DEFAULT_PAGES, worst = 10, saveDir = null } = {}) {
+export function runChallenge(kind, { seed = Date.now() >>> 0, pages = DEFAULT_PAGES, worst = 10, saveDir = null, distractors = true } = {}) {
   if (kind !== 'staff' && kind !== 'jianpu') throw new Error(`unknown kind: ${kind}`);
   if (saveDir) mkdirSync(saveDir, { recursive: true });
   const t0 = performance.now();
-  const { seed: actualSeed, pages: specList } = generatePages(kind, { seed, pages });
+  const { seed: actualSeed, pages: specList } = generatePages(kind, { seed, pages, distractors });
   const spoilRng = createRng((actualSeed ^ 0x9e3779b9) >>> 0);
 
   const plain = emptyStats(), spoilt = emptyStats();
@@ -619,34 +642,58 @@ export function runChallenge(kind, { seed = Date.now() >>> 0, pages = DEFAULT_PA
   }
   wrongs.sort((a, b) => b.err - a.err || (a.mode === 'plain' ? -1 : 1) - (b.mode === 'plain' ? -1 : 1) || a.page - b.page || a.measure - b.measure);
   return {
-    kind, seed: actualSeed, pages: specList.length,
+    kind, seed: actualSeed, pages: specList.length, distractors,
     plain, spoilt, worst: wrongs.slice(0, worst),
     elapsedMs: Math.round(performance.now() - t0),
   };
 }
 
+/** Totals summary object written by `--json` and read by `--against`. */
+export function toSummary(res) {
+  return {
+    kind: res.kind,
+    seed: res.seed,
+    pages: res.pages,
+    distractors: res.distractors ?? true,
+    plain: res.plain,
+    spoilt: res.spoilt,
+  };
+}
+
 const pct = (a, b) => b ? `${a}/${b} (${(100 * a / b).toFixed(1)}%)` : '0/0';
 const fwf = ({ found, wanted, falsePos }) => `${pct(found, wanted)}  false ${falsePos}`;
+const intDelta = (v, bv) => `${v - bv >= 0 ? '+' : ''}${v - bv}`;
+const ppDelta = (a, b, ba, bb) => {
+  if (!b || !bb) return 'n/a';
+  const d = 100 * a / b - 100 * ba / bb;
+  return `${d >= 0 ? '+' : ''}${d.toFixed(1)} pp`;
+};
 
-function formatBlock(label, s) {
+function formatBlock(label, s, base = null) {
+  const headDelta = base ? `  [key ${intDelta(s.keyOk, base.keyOk)}, time ${intDelta(s.timeOk, base.timeOk)}, extra ${intDelta(s.extra, base.extra)}]` : '';
+  const rateDelta = (a, b, ba, bb) => base ? `  [${ppDelta(a, b, ba, bb)}]` : '';
+  const markDelta = (cur, prev) => base ? `  [${ppDelta(cur.found, cur.wanted, prev.found, prev.wanted)}, false ${intDelta(cur.falsePos, prev.falsePos)}]` : '';
+  const tailDelta = base
+    ? `  [warn ${ppDelta(s.warnRight, s.rightMeasures, base.warnRight, base.rightMeasures)}, silent ${ppDelta(s.silentWrong, s.wrongMeasures, base.silentWrong, base.wrongMeasures)}, right ${ppDelta(s.rightMeasures, s.measures, base.rightMeasures, base.measures)}]`
+    : '';
   return [
-    `  ${label} (key ${s.keyOk}/${s.pages}, time ${s.timeOk}/${s.pages}, extra notes ${s.extra})`,
-    `    pitch        ${pct(s.pitch, s.notes)}`,
-    `    duration     ${pct(s.duration, s.notes)}`,
-    `    both         ${pct(s.both, s.notes)}`,
-    `    ties         ${fwf(s.ties)}`,
-    `    slurs        ${fwf(s.slurs)}`,
-    `    triplets     ${fwf(s.triplets)}`,
-    `    accidentals  ${fwf(s.accidentals)}`,
-    `    right w/warn ${pct(s.warnRight, s.rightMeasures)}   wrong w/o warn ${pct(s.silentWrong, s.wrongMeasures)}   (measures right ${pct(s.rightMeasures, s.measures)})`,
+    `  ${label} (key ${s.keyOk}/${s.pages}, time ${s.timeOk}/${s.pages}, extra notes ${s.extra})${headDelta}`,
+    `    pitch        ${pct(s.pitch, s.notes)}${rateDelta(s.pitch, s.notes, base?.pitch, base?.notes)}`,
+    `    duration     ${pct(s.duration, s.notes)}${rateDelta(s.duration, s.notes, base?.duration, base?.notes)}`,
+    `    both         ${pct(s.both, s.notes)}${rateDelta(s.both, s.notes, base?.both, base?.notes)}`,
+    `    ties         ${fwf(s.ties)}${markDelta(s.ties, base?.ties)}`,
+    `    slurs        ${fwf(s.slurs)}${markDelta(s.slurs, base?.slurs)}`,
+    `    triplets     ${fwf(s.triplets)}${markDelta(s.triplets, base?.triplets)}`,
+    `    accidentals  ${fwf(s.accidentals)}${markDelta(s.accidentals, base?.accidentals)}`,
+    `    right w/warn ${pct(s.warnRight, s.rightMeasures)}   wrong w/o warn ${pct(s.silentWrong, s.wrongMeasures)}   (measures right ${pct(s.rightMeasures, s.measures)})${tailDelta}`,
   ].join('\n');
 }
 
-export function formatReport(res) {
+export function formatReport(res, { against = null } = {}) {
   const lines = [
     `=== challenge ${res.kind} | seed ${res.seed} | pages ${res.pages} | ${(res.elapsedMs / 1000).toFixed(1)}s ===`,
-    formatBlock('plain', res.plain),
-    formatBlock('spoilt', res.spoilt),
+    formatBlock('plain', res.plain, against?.plain ?? null),
+    formatBlock('spoilt', res.spoilt, against?.spoilt ?? null),
   ];
   if (res.worst.length) {
     lines.push(`  worst ${res.worst.length} measures:`);
@@ -662,29 +709,35 @@ export function formatReport(res) {
 
 /* ---------- CLI ---------- */
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   const kind = argv[0];
   let seed = Date.now() >>> 0, pages = DEFAULT_PAGES, worst = 10, saveDir = null;
+  let jsonFile = null, againstFile = null, distractors = true;
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--seed') seed = Number(argv[++i]) >>> 0;
     else if (a === '--pages') pages = Math.max(1, Number(argv[++i]) | 0);
     else if (a === '--worst') worst = Math.max(0, Number(argv[++i]) | 0);
     else if (a === '--save') saveDir = argv[++i];
+    else if (a === '--json') jsonFile = argv[++i];
+    else if (a === '--against') againstFile = argv[++i];
+    else if (a === '--no-distractors') distractors = false;
     else throw new Error(`unknown option: ${a}`);
   }
-  return { kind, seed, pages, worst, saveDir };
+  return { kind, seed, pages, worst, saveDir, jsonFile, againstFile, distractors };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const opts = parseArgs(process.argv.slice(2));
     if (opts.kind !== 'staff' && opts.kind !== 'jianpu') {
-      console.error('usage: node tools/challenge.js staff|jianpu [--seed n] [--pages n] [--worst n] [--save dir]');
+      console.error('usage: node tools/challenge.js staff|jianpu [--seed n] [--pages n] [--worst n] [--save dir] [--json file] [--against file] [--no-distractors]');
       process.exit(1);
     }
+    const against = opts.againstFile ? JSON.parse(readFileSync(opts.againstFile, 'utf8')) : null;
     const res = runChallenge(opts.kind, opts);
-    console.log(formatReport(res));
+    if (opts.jsonFile) writeFileSync(opts.jsonFile, JSON.stringify(toSummary(res), null, 2) + '\n');
+    console.log(formatReport(res, { against }));
   } catch (e) {
     console.error(e.message);
     process.exit(1);

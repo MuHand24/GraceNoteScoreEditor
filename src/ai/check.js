@@ -77,14 +77,14 @@ export function convertAnswer(answer, notation, score) {
   return fromReader([page], { source: score.source }).measures.slice(0, answer.measures.length);
 }
 
-const signature = m => m.notes.map(n => ({ p: n.p ? midi(n.p) : null, slash: !!n.slash, beats: noteBeats(n), tie: !!n.tie }));
+const signature = m => m.notes.map(n => ({ p: n.p ? midi(n.p) : null, slash: !!n.slash, beats: noteBeats(n), tuplet: n.tuplet ?? null, tie: !!n.tie }));
 const sameBeats = (a, b) => Math.abs(a - b) < 1e-4;
 const samePitch = (a, b, shift) => a.slash === b.slash && (a.p === null ? b.p === null : b.p !== null && b.p + shift === a.p);
 
 /** Do two measures sound the same? `shift` (semitones) is added to the second one. */
 export function sameMusic(a, b, shift = 0) {
   const x = signature(a), y = signature(b);
-  return x.length === y.length && x.every((n, i) => sameBeats(n.beats, y[i].beats) && n.tie === y[i].tie && samePitch(n, y[i], shift));
+  return x.length === y.length && x.every((n, i) => sameBeats(n.beats, y[i].beats) && n.tuplet === y[i].tuplet && n.tie === y[i].tie && samePitch(n, y[i], shift));
 }
 
 /** 0 = identical, 1 = nothing in common. Pitch classes, so that an octave convention does not matter. */
@@ -251,18 +251,29 @@ export function cropImage(page, box, label) {
 
 /**
  * Convert the second answers in the context of the whole first answer, so that keys and the octave of
- * "1" are decided the same way. -> Map(program index -> converted measure)
+ * "1" are decided the same way. -> { byProgram: Map(program index -> converted measure), measures, pairs }
  */
 function secondReading(answer, notation, score, pairs, answers) {
-  const measures = [], where = new Map();
+  const measures = [], where = new Map(), pairs2 = [];
   for (const [i, j] of pairs) {
     const notes = answers.get(i);
-    if (j !== null) measures.push(notes === undefined ? answer.measures[j] : { ...answer.measures[j], notes });
-    else if (notes !== undefined) measures.push({ system: measures.at(-1)?.system ?? 0, key_change: null, notes });
-    if (i !== null && notes !== undefined) where.set(i, measures.length - 1);
+    let k = null;
+    if (j !== null) {
+      k = measures.length;
+      measures.push(notes === undefined ? answer.measures[j] : { ...answer.measures[j], notes });
+    } else if (notes !== undefined) {
+      k = measures.length;
+      measures.push({ system: measures.at(-1)?.system ?? 0, key_change: null, notes });
+    }
+    if (i !== null && k !== null) pairs2.push([i, k]);
+    if (i !== null && notes !== undefined) where.set(i, k);
   }
   const converted = convertAnswer({ measures }, notation, score);
-  return new Map([...where].map(([i, k]) => [i, converted[k]]));
+  return {
+    byProgram: new Map([...where].map(([i, k]) => [i, converted[k]])),
+    measures: converted,
+    pairs: pairs2,
+  };
 }
 
 /** The only issues there are without a second reader. */
@@ -347,8 +358,8 @@ export async function runCheck(score, pages, ask, { onProgress, signal, images =
   signal?.throwIfAborted();
   const failure = failures.find(e => e?.code === 'quota') ?? failures[0];
   const message = failure && failureText(failure), error = failure && (failure.code ?? 'bad');
-  const second = secondReading(answer, notation, score, pairs, answers);
-  const shift2 = notation === 'jianpu' ? octaveShift(score.measures, ai, pairs) : 0;
+  const { byProgram: second, measures: ai2, pairs: pairs2 } = secondReading(answer, notation, score, pairs, answers);
+  const shift2 = notation === 'jianpu' ? octaveShift(score.measures, ai2, pairs2) : 0;
 
   const issues = [];
   for (const { i, j } of doubts) {

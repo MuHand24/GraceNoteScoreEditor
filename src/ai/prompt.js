@@ -6,7 +6,7 @@ Pitch, jianpu: the printed digit 1-7. Add ' for each dot above it and , for each
 Pitch, staff: letter and octave as written, middle C = C4, bottom line of the treble staff = E4. Do not apply the key signature. Add #, b or n after the letter only where an accidental is printed next to the note, e.g. Bb4.
 Rest: 0. Slash notation (rhythm slashes): X.
 
-Duration: w whole, h half, q quarter, e eighth, s sixteenth, t thirty-second. Add . for a dotted note. Add *3 for each note in a triplet, e.g. 6/q*3.
+Duration: w whole, h half, q quarter, e eighth, s sixteenth, t thirty-second. Add . for a dotted note (.. for double-dotted). Add *3 for every note and rest inside a triplet, before any ~, ( or ), e.g. 6/q*3, 1/e*3 2/e*3 3/e*3, or E4/q*3 0/q*3 G4/q*3.
 Jianpu durations: no underline = q, one underline = e, two = s. Each dash after a note adds one beat to it: "5 -" is 5/h, "5 - -" is 5/h., "5 - - -" is 5/w. Do not output dashes. A dot to the right of the digit makes it dotted.
 Count the underlines beneath each digit separately, including 0. In a group, the top underline usually runs under every digit and the second underline only under some of them: "0 6 5" with one line under all three and a second line under only 6 and 5 is 0/e 6/s 5/s, not 0/s 6/s 5/e. Digits joined by one unbroken top underline normally add up to one beat; check each group this way, because a wrong split can still give a correct measure total.
 

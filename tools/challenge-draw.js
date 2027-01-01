@@ -204,12 +204,12 @@ function drawSharp(img, cx, cy, sp, weight = 1) {
 }
 
 function drawFlat(img, cx, cy, sp, weight = 1) {
-  const vr = Math.max(.9, sp * .072 * weight);
+  const vr = Math.max(1.15, sp * .085 * weight);
   const sx = cx - sp * .24;
-  stroke(img, sx, cy - sp * 1.70, sx, cy + sp * .52, vr);
-  // authentic teardrop bowl: tapered top/bottom, bold right belly
-  polyline(img, arcPts(sx + sp * .04, cy + sp * .04, sp * .48, sp * .48, -Math.PI * .48, Math.PI * .52, 16), vr * 1.15);
-  polyline(img, arcPts(sx + sp * .02, cy + sp * .06, sp * .44, sp * .42, -Math.PI * .32, Math.PI * .36, 12), vr * 1.65);
+  stroke(img, sx, cy - sp * 1.72, sx, cy + sp * .54, vr);
+  // teardrop bowl: bold enough to survive 9 px resampling + blur without closing upper right
+  polyline(img, arcPts(sx + sp * .05, cy + sp * .05, sp * .50, sp * .49, -Math.PI * .46, Math.PI * .52, 16), Math.max(1.2, vr * 1.18));
+  polyline(img, arcPts(sx + sp * .03, cy + sp * .07, sp * .46, sp * .43, -Math.PI * .30, Math.PI * .36, 12), Math.max(1.4, vr * 1.55));
 }
 
 function drawNatural(img, cx, cy, sp, weight = 1) {
@@ -388,45 +388,193 @@ function staffBeamGroups(notes, time) {
   return groups;
 }
 
+/* ---------- distractors: vector text, chords, lyrics, endings, section boxes ---------- */
+
+const STROKE_CHARS = {
+  A: [[[.08, .95], [.50, .05], [.92, .95]], [[.24, .65], [.76, .65]]],
+  B: [[[.14, .05], [.14, .95]], [[.14, .05], [.66, .05], [.84, .18], [.84, .36], [.66, .48], [.14, .48]], [[.66, .48], [.88, .60], [.88, .80], [.68, .95], [.14, .95]]],
+  C: [[[.86, .20], [.68, .05], [.32, .05], [.12, .25], [.12, .75], [.32, .95], [.68, .95], [.86, .80]]],
+  D: [[[.14, .05], [.14, .95], [.58, .95], [.84, .76], [.84, .24], [.58, .05], [.14, .05]]],
+  E: [[[.84, .05], [.16, .05], [.16, .95], [.84, .95]], [[.16, .48], [.70, .48]]],
+  F: [[[.84, .05], [.16, .05], [.16, .95]], [[.16, .48], [.68, .48]]],
+  G: [[[.86, .20], [.68, .05], [.32, .05], [.12, .25], [.12, .75], [.32, .95], [.70, .95], [.86, .78], [.86, .52], [.52, .52]]],
+  I: [[[.26, .05], [.74, .05]], [[.50, .05], [.50, .95]], [[.26, .95], [.74, .95]]],
+  O: [[[.30, .05], [.70, .05], [.88, .25], [.88, .75], [.70, .95], [.30, .95], [.12, .75], [.12, .25], [.30, .05]]],
+  P: [[[.16, .95], [.16, .05], [.66, .05], [.86, .18], [.86, .40], [.66, .52], [.16, .52]]],
+  V: [[[.10, .05], [.50, .95], [.90, .05]]],
+  a: [[[.22, .44], [.44, .34], [.72, .34], [.82, .48], [.82, .95]], [[.82, .62], [.34, .62], [.16, .74], [.16, .86], [.34, .95], [.82, .86]]],
+  b: [[[.18, .06], [.18, .95]], [[.18, .46], [.54, .36], [.80, .52], [.80, .80], [.54, .95], [.18, .86]]],
+  d: [[[.82, .06], [.82, .95]], [[.82, .46], [.46, .36], [.20, .52], [.20, .80], [.46, .95], [.82, .86]]],
+  j: [[[.58, .36], [.58, .92], [.42, 1.05], [.24, 1.02]], [[.58, .12], [.58, .16]]],
+  m: [[[.08, .95], [.08, .36]], [[.08, .48], [.28, .36], [.48, .48], [.48, .95]], [[.48, .48], [.68, .36], [.88, .48], [.88, .95]]],
+  s: [[[.80, .44], [.64, .35], [.30, .35], [.18, .46], [.26, .60], [.72, .66], [.82, .80], [.66, .95], [.28, .95], [.16, .86]]],
+  u: [[[.18, .36], [.18, .80], [.36, .95], [.66, .95], [.82, .80]], [[.82, .36], [.82, .95]]],
+  '/': [[[.20, .96], [.80, .06]]],
+  '#': [[[.30, .14], [.30, .86]], [[.70, .14], [.70, .86]], [[.12, .38], [.88, .32]], [[.12, .68], [.88, .62]]],
+  '.': [[[.46, .86], [.54, .86]]],
+  '1': [[[.30, .22], [.54, .06], [.54, .94]], [[.32, .94], [.74, .94]]],
+  '2': [[[.16, .24], [.32, .06], [.72, .06], [.86, .22], [.84, .42], [.16, .94], [.86, .94]]],
+  '4': [[[.68, .94], [.68, .06], [.14, .64], [.88, .64]]],
+  '6': [[[.76, .12], [.48, .06], [.22, .22], [.16, .52], [.16, .78], [.34, .94], [.70, .94], [.86, .78], [.84, .56], [.66, .44], [.32, .44], [.16, .58]]],
+  '7': [[[.16, .06], [.86, .06], [.40, .94]]],
+  '9': [[[.84, .42], [.66, .54], [.32, .54], [.16, .38], [.18, .18], [.36, .06], [.70, .06], [.84, .22], [.84, .66], [.66, .90], [.32, .94]]],
+};
+
+function drawStrokeText(img, text, x, y, h, weight = 1) {
+  const r = Math.max(.7, h * .065 * weight);
+  let cx = x;
+  for (const ch of text) {
+    const strokes = STROKE_CHARS[ch];
+    const cw = ch === '.' ? h * .28 : ch === '/' || ch === '1' || ch === 'I' ? h * .46 : ch === 'm' ? h * .76 : h * .60;
+    if (strokes) {
+      for (const pts of strokes) {
+        polyline(img, pts.map(([u, v]) => [cx + u * cw, y + v * h]), r);
+      }
+    }
+    cx += cw + h * .10;
+  }
+  return cx - x;
+}
+
+/** Draw a CJK-like block of small strokes (lyric distractor, no real words). */
+function drawLyricBlock(img, cx, y, size, variant, weight = 1) {
+  const r = Math.max(.65, size * .055 * weight);
+  const x0 = cx - size / 2, p = (u, v) => [x0 + u * size, y + v * size];
+  const seg = (u0, v0, u1, v1) => stroke(img, ...p(u0, v0), ...p(u1, v1), r);
+  const k = ((variant % 6) + 6) % 6;
+  if (k === 0) {
+    seg(.12, .16, .88, .16); seg(.50, .16, .50, .88);
+    seg(.22, .44, .78, .44); seg(.14, .88, .86, .88);
+    seg(.26, .44, .26, .72); seg(.74, .44, .74, .72);
+  } else if (k === 1) {
+    seg(.16, .14, .16, .86); seg(.16, .14, .84, .14); seg(.84, .14, .84, .86);
+    seg(.16, .50, .84, .50); seg(.16, .86, .84, .86); seg(.50, .14, .50, .86);
+  } else if (k === 2) {
+    seg(.14, .20, .40, .20); seg(.28, .12, .28, .88); seg(.12, .56, .42, .46);
+    seg(.52, .18, .88, .18); seg(.70, .18, .70, .86); seg(.50, .52, .88, .52); seg(.48, .86, .90, .86);
+  } else if (k === 3) {
+    seg(.50, .08, .50, .22); seg(.12, .24, .88, .24); seg(.12, .24, .12, .40); seg(.88, .24, .88, .40);
+    seg(.24, .48, .76, .48); seg(.50, .34, .50, .88); seg(.24, .86, .50, .62); seg(.76, .86, .50, .62);
+  } else if (k === 4) {
+    seg(.22, .12, .78, .12); seg(.22, .12, .22, .48); seg(.78, .12, .78, .48); seg(.22, .48, .78, .48);
+    seg(.12, .68, .88, .68); seg(.50, .48, .50, .92); seg(.20, .90, .44, .74); seg(.80, .90, .56, .74);
+  } else {
+    seg(.18, .14, .82, .14); seg(.50, .14, .20, .86); seg(.42, .42, .82, .42);
+    seg(.82, .42, .74, .86); seg(.36, .66, .76, .66); seg(.16, .88, .88, .88);
+  }
+}
+
+/** Draw a boxed section label (e.g. [V1], [C], [B]) as a rehearsal mark distractor. */
+function drawSectionBox(img, label, x, y, h, weight = 1) {
+  const padX = h * .28, padY = h * .18;
+  const textH = h * .76;
+  const textW = drawStrokeText(img, label, x + padX, y + padY, textH, weight);
+  const bw = Math.max(1.0, h * .065 * weight);
+  const x1 = x + textW + padX * 2, y1 = y + textH + padY * 2;
+  rect(img, x, y, x1, y + bw);
+  rect(img, x, y1 - bw, x1, y1);
+  rect(img, x, y, x + bw, y1);
+  rect(img, x1 - bw, y, x1, y1);
+}
+
+/** Draw a first/second ending (volta) bracket above a measure. */
+function drawEndingBracket(img, num, x0, x1, y, hookH, digitH, weight = 1) {
+  const thick = Math.max(1.1, digitH * .11 * weight);
+  rect(img, x0, y, x1, y + thick);
+  rect(img, x0, y, x0 + thick, y + hookH);
+  if (num === 1) rect(img, x1 - thick, y, x1, y + hookH);
+  drawStrokeText(img, `${num}.`, x0 + digitH * .38, y + thick + digitH * .16, digitH, weight);
+}
+
+/**
+ * Draw a jianpu digit (0-7) from a second, procedural face (seven-segment-like strokes with round joins)
+ * that does not come from DIGITS.
+ */
+const PROC_DIGITS = {
+  '0': [
+    [[.24, .07], [.76, .07], [.88, .22], [.88, .78], [.76, .93], [.24, .93], [.12, .78], [.12, .22], [.24, .07]],
+  ],
+  '1': [
+    [[.34, .22], [.54, .07], [.54, .93]],
+  ],
+  '2': [
+    [[.14, .22], [.28, .07], [.72, .07], [.86, .22], [.84, .42], [.14, .93], [.88, .93]],
+  ],
+  '3': [
+    [[.16, .16], [.30, .07], [.72, .07], [.86, .20], [.84, .38], [.68, .48], [.40, .48]],
+    [[.60, .48], [.86, .60], [.86, .78], [.72, .93], [.28, .93], [.14, .82]],
+  ],
+  '4': [
+    [[.68, .93], [.68, .07], [.12, .64], [.90, .64]],
+  ],
+  '5': [
+    [[.84, .07], [.22, .07], [.16, .46], [.70, .46], [.86, .58], [.86, .78], [.70, .93], [.26, .93], [.14, .82]],
+  ],
+  '6': [
+    [[.76, .10], [.54, .07], [.28, .16], [.14, .38], [.14, .76], [.28, .93], [.72, .93], [.86, .78], [.86, .58], [.70, .46], [.28, .46], [.14, .58]],
+  ],
+  '7': [
+    [[.14, .07], [.86, .07], [.40, .93]],
+  ],
+};
+
+export function drawProceduralDigit(img, digit, x, y, h, { slant = 0, weight = 1, level = 0 } = {}) {
+  const strokes = PROC_DIGITS[digit];
+  if (!strokes) return;
+  const w = h * .62;
+  const x0 = x + (h - w) / 2;
+  const r = Math.max(1.3, h * (.072 + (weight - 1) * .03));
+  for (const pts of strokes) {
+    polyline(img, pts.map(([u, v]) => [x0 + u * w + slant * h * (.5 - v), y + v * h]), r, level);
+  }
+}
+
 /**
  * Draw a complete generated staff page.
- * spec: { key, time, sp, weight, spacing, lineLevel, threeStyle, threeSlant, commonC, systems: [ [measure, ...] ] }
+ * spec: { key, time, sp, weight, spacing, lineLevel, threeStyle, threeSlant, commonC, distractors, systems: [ [measure, ...] ] }
  */
 export function drawStaffPage(spec) {
-  const { key, time, sp, weight, spacing, lineLevel, threeStyle, threeSlant, commonC, systems } = spec;
+  const { key, time, sp, weight, spacing, lineLevel, threeStyle, threeSlant, commonC, systems, distractors = true } = spec;
   const lineThick = Math.max(1.35, sp * .095 * weight);
   const barLevel = Math.min(lineLevel, 70);
   const stemW = Math.max(1.2, sp * .105 * weight);
   const fifths = KEY_FIFTHS[key] ?? 0;
   const keyCount = Math.abs(fifths);
 
-  // Measure horizontal need per event: explicit left & right clearance so accidentals and dots never collide
-  const evLeft = n => (n.printedAcc ? 2.15 : .85) * Math.max(.92, spacing);
-  const evRight = n => ({ w: 3.6, h: 2.7, q: 2.0, e: 1.55, s: 1.35 }[n.d] * spacing) + (n.dots ? 1.15 : 0);
+  // Measure horizontal need per event: explicit left & right clearance so accidentals, rests and dots never collide
+  const evLeft = n => (n.printedAcc ? 2.75 : .90) * Math.max(.95, spacing);
+  const evRight = n => (!n.p
+    ? Math.max(1.90, ({ w: 3.4, h: 2.6, q: 2.1, e: 1.95, s: 1.95 }[n.d] || 2.0) * spacing)
+    : ({ w: 3.6, h: 2.7, q: 2.0, e: 1.55, s: 1.35 }[n.d] * spacing)) + (n.dots ? 1.15 : 0);
   const evNeed = n => evLeft(n) + evRight(n);
   const headerSp = 3.4 + (keyCount ? .55 + keyCount * 1.15 : 0) + 2.6;
   const maxSysSp = Math.max(...systems.map(sys => {
-    const barsSp = sys.reduce((s, m) => s + Math.max(10 * spacing, 2.8 + m.notes.reduce((a, n) => a + evNeed(n), 0) + (m.start === 'repeat' ? 1.8 : 0) + (m.end ? 1.4 : 0)), 0);
+    const barsSp = sys.reduce((s, m) => s + Math.max(10.5 * spacing, 4.6 + m.notes.reduce((a, n) => a + evNeed(n), 0) + (m.start === 'repeat' ? 1.8 : 0) + (m.end ? 1.4 : 0)), 0);
     return headerSp + barsSp;
   }));
 
-  const marginX = Math.round(sp * 5.2);
-  const width = Math.max(960, Math.round(marginX * 2 + maxSysSp * sp));
-  const topPad = Math.round(sp * 10);
-  const sysStep = Math.round(sp * 12.8);
-  const height = Math.max(700, Math.round(topPad + systems.length * sysStep + sp * 4));
+  const marginX = Math.round(sp * 3.8);
+  const width = Math.max(920, Math.round(marginX * 2 + maxSysSp * sp));
+  const topPad = Math.round(sp * (distractors ? 8.8 : 9.0));
+  const sysStep = Math.round(sp * (distractors ? 15.6 : 12.6));
+  const height = Math.max(660, Math.round(topPad + systems.length * sysStep + sp * (distractors ? 3.5 : 3.5)));
   const img = white(width, height);
   const left = marginX, right = width - marginX;
 
   // Track placed notes globally so cross-bar and cross-system ties/slurs can be drawn cleanly
   const allPlaced = []; // { mIdx, nIdx, sysIdx, note, x, y, up, tipY, stemX, top, bottom, rightEdge }
   const placedByKey = new Map();
+  let lyricVar = 0;
 
   let mGlobal = 0;
   systems.forEach((sys, si) => {
     const top = topPad + si * sysStep, bottom = top + 4 * sp;
     for (let k = 0; k < 5; k++) rect(img, left, top + k * sp, right, top + k * sp + lineThick, lineLevel);
     rect(img, left, top, left + lineThick, bottom + lineThick, lineLevel);
+
+    if (distractors && sys[0]?.section) {
+      drawSectionBox(img, sys[0].section, left, top - sp * 6.0, sp * 1.38, weight);
+    }
 
     drawClef(img, left + sp * .5, top, sp, weight);
     let from = left + sp * 3.2;
@@ -451,7 +599,7 @@ export function drawStaffPage(spec) {
     }
 
     // Allocate measure widths proportionally to their content need
-    const needs = sys.map(m => Math.max(9.5 * spacing, 2.8 + m.notes.reduce((a, n) => a + evNeed(n), 0)));
+    const needs = sys.map(m => Math.max(10.5 * spacing, 4.6 + m.notes.reduce((a, n) => a + evNeed(n), 0)));
     const totalNeed = needs.reduce((a, b) => a + b, 0);
     const usableW = right - from;
     let curX = from;
@@ -583,6 +731,13 @@ export function drawStaffPage(spec) {
       }
 
       // Triplets
+      let highMusicY = top - sp * 2.6;
+      let lowMusicY = bottom + sp * 2.4;
+      for (const p of placed) {
+        if (!p.note.p) continue;
+        highMusicY = Math.min(highMusicY, p.tipY ?? p.y, p.y - sp * (p.note.printedAcc ? 2.0 : 1.0));
+        lowMusicY = Math.max(lowMusicY, p.tipY ?? p.y, p.y + sp * (p.note.printedAcc ? 1.8 : 1.0));
+      }
       for (const tr of m.triplets ?? []) {
         const grp = placed.slice(tr.from, tr.to + 1);
         const a = grp[0], b = grp.at(-1);
@@ -593,12 +748,41 @@ export function drawStaffPage(spec) {
           const midX = (a.stemX + b.stemX) / 2;
           const y3 = above ? Math.min(top - sp * 1.25, beam.tipY - sp * 1.05) : Math.max(bottom + sp * 1.25, beam.tipY + sp * 1.05);
           drawThree(img, midX, y3, sp * 1.08, { style: threeStyle, slant: threeSlant });
+          if (above) highMusicY = Math.min(highMusicY, y3 - sp * .65);
+          else lowMusicY = Math.max(lowMusicY, y3 + sp * .65);
         } else {
           const xL = a.x - sp * .55, xR = b.x + sp * .55;
           const refY = above
             ? Math.min(top - sp * 1.65, ...grp.map(p => Math.min((p.tipY ?? p.y) - sp * 1.05, p.y - sp * (p.note.printedAcc ? 2.55 : 1.35))))
             : Math.max(bottom + sp * 1.65, ...grp.map(p => Math.max((p.tipY ?? p.y) + sp * 1.05, p.y + sp * (p.note.printedAcc ? 2.15 : 1.35))));
           drawTripletBracket(img, xL, xR, refY, above, sp, { style: threeStyle, slant: threeSlant, weight });
+          if (above) highMusicY = Math.min(highMusicY, refY - sp * .65);
+          else lowMusicY = Math.max(lowMusicY, refY + sp * .65);
+        }
+      }
+
+      // Distractors: ending bracket, chord symbols above, lyric-like blocks below
+      if (distractors) {
+        let chordBottom = Math.min(top - sp * 4.0, highMusicY - sp * 1.1);
+        if (m.ending) {
+          const brY = Math.min(top - sp * 4.5, highMusicY - sp * 1.5);
+          drawEndingBracket(img, m.ending, x0 + sp * .2, x1 - sp * .2, brY, sp * 1.35, sp * 1.0, weight);
+          chordBottom = brY - sp * .55;
+        }
+        if (m.chords?.length) {
+          const chH = sp * 1.30;
+          const chY = Math.max(top - sp * 6.9, chordBottom - chH);
+          for (const ch of m.chords) {
+            const p = placed[Math.min(ch.ni, placed.length - 1)];
+            if (p) drawStrokeText(img, ch.text, Math.max(x0 + sp * .4, p.x - sp * .5), chY, chH, weight);
+          }
+        }
+        const lyricY = Math.min(bottom + sp * 4.9, Math.max(bottom + sp * 4.0, lowMusicY + sp * .9));
+        const lyricSize = sp * 1.08;
+        for (const p of placed) {
+          const prev = allPlaced[allPlaced.indexOf(p) - 1];
+          if (!p.note.p || prev?.note.tie) continue;
+          drawLyricBlock(img, p.x, lyricY, lyricSize, lyricVar++, weight);
         }
       }
 
@@ -617,19 +801,28 @@ export function drawStaffPage(spec) {
     });
   });
 
+  // Keep curves clear of the outer staff lines so a downward arc never closes a white oval against the bottom line
+  const clearOuterLine = (y, above, top, bottom) => {
+    if (!above && y > bottom - sp * .48 && y < bottom + sp * .38) return bottom + sp * .38;
+    if (above && y < top + sp * .48 && y > top - sp * .38) return top - sp * .38;
+    return y;
+  };
+
   // Draw ties (within system and across system breaks)
   for (let i = 0; i < allPlaced.length - 1; i++) {
     const a = allPlaced[i], b = allPlaced[i + 1];
     if (!a.note.tie) continue;
     const above = !a.up;
     const off = (above ? -1 : 1) * sp * .62;
+    const ya = clearOuterLine(a.y + off, above, a.top, a.bottom);
+    const yb = clearOuterLine(b.y + off, above, b.top, b.bottom);
     const xOffA = sp * (a.note.d === 'w' ? .90 : .55);
     const xOffB = sp * (b.note.d === 'w' ? .90 : .55);
     if (a.sysIdx === b.sysIdx) {
-      drawStaffCurve(img, a.x + xOffA, b.x - xOffB, a.y + off, b.y + off, above, sp, weight);
+      drawStaffCurve(img, a.x + xOffA, b.x - xOffB, ya, yb, above, sp, weight);
     } else {
-      drawHalfCurve(img, a.x + xOffA, Math.min(right - sp * .25, a.x + sp * 3.2), a.y + off, above, sp, true, weight);
-      drawHalfCurve(img, b.x - sp * 1.95, b.x - xOffB, b.y + off, above, sp, false, weight);
+      drawHalfCurve(img, a.x + xOffA, Math.min(right - sp * .25, a.x + sp * 3.2), ya, above, sp, true, weight);
+      drawHalfCurve(img, b.x - sp * 1.95, b.x - xOffB, yb, above, sp, false, weight);
     }
   }
 
@@ -640,7 +833,17 @@ export function drawStaffPage(spec) {
     if (!a || !b || a.sysIdx !== b.sysIdx) continue;
     const above = !a.up;
     const off = (above ? -1 : 1) * sp * .72;
-    drawStaffCurve(img, a.x + sp * .45, b.x - sp * .45, a.y + off, b.y + off, above, sp, weight);
+    let ya = clearOuterLine(a.y + off, above, a.top, a.bottom);
+    let yb = clearOuterLine(b.y + off, above, b.top, b.bottom);
+    // If either end sits just above the bottom line (or below the top line) while bowing outward across it, keep the whole arc outside
+    if (!above && (ya >= a.bottom + sp * .30 || yb >= a.bottom + sp * .30)) {
+      if (ya > a.bottom - sp * 1.1) ya = Math.max(ya, a.bottom + sp * .38);
+      if (yb > b.bottom - sp * 1.1) yb = Math.max(yb, b.bottom + sp * .38);
+    } else if (above && (ya <= a.top - sp * .30 || yb <= a.top - sp * .30)) {
+      if (ya < a.top + sp * 1.1) ya = Math.min(ya, a.top - sp * .38);
+      if (yb < b.top + sp * 1.1) yb = Math.min(yb, b.top - sp * .38);
+    }
+    drawStaffCurve(img, a.x + sp * .45, b.x - sp * .45, ya, yb, above, sp, weight);
   }
 
   return img;
@@ -755,8 +958,13 @@ function drawJianpuBar(img, x, y, dh, weight, kind) {
  * spec: { key, time, sp, dh, weight, spacing, fontIdx, slant, threeStyle, threeSlant, keyRight, systems }
  */
 export function drawJianpuPage(spec) {
-  const { key, time, dh, weight, spacing, fontIdx, slant, threeStyle, threeSlant, keyRight, systems } = spec;
+  const { key, time, dh, weight, spacing, fontIdx, digitFace = 'template', slant, threeStyle, threeSlant, keyRight, systems, distractors = true } = spec;
   const beatW = dh * 1.45 * spacing;
+
+  const drawDigit = (ch, x, y, h, opts = {}) => {
+    if (digitFace === 'procedural' && PROC_DIGITS[ch]) drawProceduralDigit(img, ch, x, y, h, opts);
+    else drawTemplate(img, DIGITS[ch][fontIdx], x, y, h, opts);
+  };
 
   const evSlots = n => {
     const dashCount = n.dashes || 0;
@@ -769,17 +977,17 @@ export function drawJianpuPage(spec) {
 
   const marginX = Math.round(dh * 3.5);
   const width = Math.max(1500, Math.round(marginX * 2 + maxRowSlots * beatW));
-  const topPad = Math.round(dh * 5.2);
-  const rowStep = Math.round(dh * 6.0);
-  const height = Math.max(700, Math.round(topPad + systems.length * rowStep + dh * 2.5));
+  const topPad = Math.round(dh * (distractors ? 6.6 : 5.2));
+  const rowStep = Math.round(dh * (distractors ? 7.8 : 6.0));
+  const height = Math.max(700, Math.round(topPad + systems.length * rowStep + dh * (distractors ? 3.5 : 2.5)));
   const img = white(width, height);
   const left = marginX, right = width - marginX;
 
   // Header: 1=Key and stacked time signature
   const hdrH = Math.round(dh * .85);
-  const hdrY = Math.round(dh * 1.4);
+  const hdrY = Math.round(dh * 1.2);
   const keyX = keyRight ? right - hdrH * 4.5 : left;
-  drawTemplate(img, DIGITS['1'][fontIdx], keyX, hdrY, hdrH, { weight });
+  drawDigit('1', keyX, hdrY, hdrH, { weight });
   const eqX = keyX + hdrH * 1.05;
   rect(img, eqX, hdrY + hdrH * .32, eqX + hdrH * .68, hdrY + hdrH * .44);
   rect(img, eqX, hdrY + hdrH * .58, eqX + hdrH * .68, hdrY + hdrH * .70);
@@ -797,16 +1005,16 @@ export function drawJianpuPage(spec) {
   const tH = Math.round(dh * .60);
   const tMidY = hdrY + hdrH * .5;
   const drawTimeDigit = (ch, cx, cy) => {
-    if (DIGITS[ch]) drawTemplate(img, DIGITS[ch][fontIdx], Math.round(cx - tH / 2), Math.round(cy - tH / 2), tH, { weight });
+    if (DIGITS[ch]) drawDigit(ch, Math.round(cx - tH / 2), Math.round(cy - tH / 2), tH, { weight });
     else drawGlyph(img, ch, cx, cy, tH, { style: 'sans', weight });
   };
-  drawTimeDigit(tNum, tx + tH * .5, tMidY - tH * .58);
+  drawTimeDigit(tNum, tx + tH * .5, tMidY - tH * .76);
   rect(img, tx - tH * .05, tMidY - Math.max(1.5, dh * .05), tx + tH * 1.05, tMidY + Math.max(1.5, dh * .05));
-  drawTimeDigit(tDen, tx + tH * .5, tMidY + tH * .58);
+  drawTimeDigit(tDen, tx + tH * .5, tMidY + tH * .76);
 
   const allPlaced = [];
   const placedByKey = new Map();
-  let mGlobal = 0;
+  let mGlobal = 0, lyricVar = 0;
 
   systems.forEach((sys, si) => {
     const y = topPad + si * rowStep, cy = y + dh / 2, bot = y + dh;
@@ -814,6 +1022,10 @@ export function drawJianpuPage(spec) {
     const u1Y = bot + Math.round(dh * .18);
     const u2Y = u1Y + uThick + Math.max(3, Math.round(dh * .14));
     const dotR = Math.max(2, dh * .10);
+
+    if (distractors && sys[0]?.section) {
+      drawSectionBox(img, sys[0].section, left - dh * .3, y - dh * 3.15, dh * .85, weight);
+    }
 
     let startX = left;
     if (sys[0]?.start === 'repeat') {
@@ -855,7 +1067,7 @@ export function drawJianpuPage(spec) {
         accS += wSlot;
 
         // Digit glyph
-        drawTemplate(img, DIGITS[n.digit][fontIdx], Math.round(gx), Math.round(y), dh, { slant, weight });
+        drawDigit(n.digit, Math.round(gx), Math.round(y), dh, { slant, weight });
 
         // Accidental (raised to top-left, aligned to the digit's real left ink edge)
         if (n.acc) {
@@ -943,6 +1155,33 @@ export function drawJianpuPage(spec) {
           // continuous curve with 3 clearly separated above its peak
           drawJianpuCurve(img, a.cx, b.cx, baseY, rise, 0, curveThick);
           drawThree(img, midX, baseY - rise - threeH * .5 - dh * .16, threeH, { style: threeStyle, slant: threeSlant });
+        }
+      }
+
+      // Distractors: ending bracket, chord symbols above, lyric-like blocks below
+      if (distractors) {
+        let chordY = y - dh * 2.85;
+        if (m.ending) {
+          const brY = y - dh * 2.15;
+          drawEndingBracket(img, m.ending, x0 + dh * .15, x1 - dh * .15, brY, dh * .55, dh * .48, weight);
+          chordY = y - dh * 3.30;
+        }
+        if (m.chords?.length) {
+          const chH = dh * .68;
+          for (const ch of m.chords) {
+            const p = placed[Math.min(ch.ni, placed.length - 1)];
+            if (!p) continue;
+            // Avoid overlapping a section box at the very start of the row
+            const cxStart = mi === 0 && ch.ni === 0 && sys[0]?.section ? Math.max(p.gx, left + dh * 1.9) : p.gx;
+            drawStrokeText(img, ch.text, cxStart, chordY, chH, weight);
+          }
+        }
+        const lyricY = bot + dh * 1.50;
+        const lyricSize = dh * .90;
+        for (const p of placed) {
+          const prev = allPlaced[allPlaced.indexOf(p) - 1];
+          if (p.note.digit === '0' || prev?.note.tie) continue;
+          drawLyricBlock(img, p.cx, lyricY, lyricSize, lyricVar++, weight);
         }
       }
 

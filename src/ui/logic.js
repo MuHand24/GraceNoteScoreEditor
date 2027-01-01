@@ -213,7 +213,10 @@ const SIGN = { '-2': '𝄫', '-1': '♭', 0: '', 1: '♯', 2: '𝄪' };
 
 export function noteText(note) {
   const pitch = note.slash ? '斜線' : note.p ? `${note.p.step}${SIGN[note.p.alter || 0]}${note.p.oct}` : '休止';
-  return `${pitch} ${note.dots ? '附點' : ''}${VALUE_NAMES[note.d]}${note.tie ? '（連）' : ''}`;
+  const dots = note.dots >= 2 ? '雙附點' : note.dots ? '附點' : '';
+  const tuplet = note.tuplet === 3 ? '三連音' : '';
+  const marks = [note.tie && '連到下一音', note.slurStart && '圓滑線起', note.slurEnd && '圓滑線止'].filter(Boolean);
+  return `${pitch} ${dots}${VALUE_NAMES[note.d]}${tuplet}${marks.length ? `（${marks.join('、')}）` : ''}`;
 }
 
 const sameNote = (a, b) => !!a && !!b && noteText(a) === noteText(b);
@@ -223,12 +226,14 @@ export function diffLabels(program, ai) {
   let start = 0, end = 0;
   while (start < program.length && sameNote(program[start], ai[start])) start++;
   while (end < program.length - start && end < ai.length - start && sameNote(program.at(-1 - end), ai.at(-1 - end))) end++;
-  const part = list => {
-    const cut = list.slice(start, list.length - end);
-    if (!cut.length) return list.length ? '（沒有這個音）' : '（沒有）';
-    return cut.slice(0, 4).map(noteText).join('、') + (cut.length > 4 ? '…' : '');
-  };
-  return { program: part(program), ai: part(ai) };
+  const format = list => list.slice(0, 4).map(noteText).join('、') + (list.length > 4 ? '…' : '');
+  const pCut = program.slice(start, program.length - end);
+  const aCut = ai.slice(start, ai.length - end);
+  if (!pCut.length && !aCut.length && program.length && ai.length) {
+    return { program: format(program), ai: format(ai) };
+  }
+  const part = (cut, list) => cut.length ? format(cut) : list.length ? '（沒有這個音）' : '（沒有）';
+  return { program: part(pCut, program), ai: part(aCut, ai) };
 }
 
 /* ---------- proofreading ---------- */
@@ -244,13 +249,30 @@ export function attachReview(score, issues) {
 const WARNINGS = [
   [/[\u4e00-\u9fff]/, null],
   [/staff .*not read/i, '這一頁有一行五線譜沒有讀到，請對照原圖'],
+  [/no staff found/i, '這一頁沒有找到五線譜'],
+  [/time signature not read/i, '沒有讀到拍號，暫以 4/4 計算，請確認'],
   [/time signature/i, '拍號請確認'],
+  [/key change.*not readable/i, '這裡有轉調，但調號看不清楚，請確認'],
+  [/key signature.*differently/i, '這一行的調號讀起來和前面不同，請確認'],
   [/key/i, '調號請確認'],
+  [/chord:\s*lower notes ignored|chords of notes/i, '這裡有兩個以上的音疊在一起，請確認留下的是主旋律'],
   [/chord/i, '和弦請確認'],
+  [/second voice ignored/i, '這裡有第二聲部，只讀了上面的旋律'],
+  [/low digit confidence/i, '有數字看不清楚，請對照原圖'],
+  [/beamed stem has no note head/i, '有符桿缺少符頭，可能漏讀了音符，請對照原圖'],
+  [/unidentified sign before a note/i, '音符前面有看不清楚的記號（可能是升降記號），請確認'],
+  [/empty measure/i, '這一小節沒有讀到音符，請對照原圖'],
+  [/dot here was not understood/i, '這裡有個點看不出意思，請確認八度點或附點'],
+  [/dash without a note/i, '這裡有延長線但前面沒有音符，請對照原圖'],
+  [/ending number.*taken as 2/i, '房子編號看不清楚，暫時當作第 2 房，請確認'],
+  [/ending number/i, '房子編號看不清楚，請確認'],
+  [/curve to or from another place/i, '跨反覆或跳段的連結線沒有記錄，請確認'],
+  [/curve|slur|tie/i, '連結線或圓滑線請確認'],
   [/lyric/i, '歌詞請確認'],
-  [/\b(tie|slur)/i, '連結線請確認'],
   [/may contain a triplet/i, '這小節可能有三連音，請確認'],
+  [/a triplet may be marked here/i, '這裡可能是三連音，請確認'],
   [/triplet/i, '三連音請確認'],
+  [/^beats /i, '拍數不符，請確認'],
 ];
 
 /** Whether a reading holds anything at all: not so for a blank page or a picture that is no score. */
@@ -285,12 +307,31 @@ export function dismissItem(score, item) {
   return { ...score, review: score.review.filter(r => r.id !== item.id) };
 }
 
-/** Put the AI's notes in (lyrics stay with their position). An empty `program` means an extra measure. */
+/** Put the AI's notes in (lyrics stay with sung notes). An empty `program` means an extra measure. */
 export function adoptAI(score, item) {
   if (!item.ai) return score;
   const extra = !item.program.length;
-  const old = score.measures[item.m].notes;
-  const notes = item.ai.map((n, i) => newNote({ ...n, id: undefined, lyrics: extra ? n.lyrics ?? [] : old[i]?.lyrics ?? [] }));
+  let notes;
+  if (extra) {
+    notes = item.ai.map(n => newNote({ ...n, id: undefined, lyrics: n.lyrics ?? [] }));
+  } else {
+    const old = score.measures[item.m].notes;
+    const prev = score.measures[item.m - 1]?.notes.at(-1);
+    const sung = list => {
+      const idx = [];
+      let tiedMidi = prev?.p && prev.tie ? midi(prev.p) : null;
+      list.forEach((n, i) => {
+        const pitch = n.p ? midi(n.p) : null;
+        const continued = pitch !== null && pitch === tiedMidi;
+        tiedMidi = pitch !== null && n.tie ? pitch : null;
+        if (pitch !== null && !continued) idx.push(i);
+      });
+      return idx;
+    };
+    const oldLyrics = sung(old).map(i => old[i].lyrics ?? []);
+    const target = new Map(sung(item.ai).map((ni, k) => [ni, oldLyrics[k] ?? []]));
+    notes = item.ai.map((n, i) => newNote({ ...n, id: undefined, lyrics: target.get(i) ?? [] }));
+  }
   let out = score, m = item.m;
   if (extra) {
     if (!item.why.includes('開頭')) m += 1;
