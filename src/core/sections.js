@@ -34,8 +34,8 @@ export function nameOf(tag) {
 export const colorOf = tag => SECTIONS.find(s => s.kind === kindOf(tag))?.color ?? null;
 
 const NAMES = [
-  [/^(pre-?chorus|導歌)/, 'PC'], [/^(verse|主歌)/, 'V'], [/^(chorus|refrain|副歌)/, 'C'], [/^(bridge|橋段|橋)/, 'B'],
-  [/^(interlude|間奏)/, 'Int'], [/^(intro(duction)?|前奏)/, 'I'], [/^(outro|ending|尾奏|尾聲)/, 'O'], [/^tag/, 'Tag'],
+  [/^(pre[- ]?(chorus|ch?\b\.?)|導歌|导歌|前副歌)/, 'PC'], [/^(verse|vs\b\.?|主歌)/, 'V'], [/^(chorus|refrain|chor?\b\.?|副歌)/, 'C'], [/^(bridge|br(dg)?\b\.?|橋段|桥段|橋樑|橋|桥)/, 'B'],
+  [/^(interlude|inter\b\.?|instrumental|間奏|间奏|過門|过门)/, 'Int'], [/^(intro(duction)?|前奏)/, 'I'], [/^(outro|ending|尾奏|尾聲|尾声)/, 'O'], [/^tag/, 'Tag'],
 ];
 
 /** 'Verse 1' -> 'V1', '副歌' -> 'C'; null if the text does not name a section. */

@@ -1,9 +1,9 @@
 // 編輯: original image, editable score, song data and the proofreading list.
 import { h, replace, icon, noteIcon } from './dom.js';
-import { button, primary, iconButton, segmented, field, select, openMenu, attachMenu, dialog, actions, orderEditor, empty, toast, whenCalm } from './widgets.js';
+import { button, primary, iconButton, segmented, field, select, openMenu, attachMenu, dialog, confirmDialog, actions, orderEditor, empty, toast, whenCalm } from './widgets.js';
 import {
   orderOf, printedOrder, keyStep, pitchMapper, stepPitch, nearestPitch, onsetOf, neighbour, noteText, pitchName, diffLabels,
-  reviewItems, dismissItem, adoptAI, transposeReview, dateLabel, inWeek, lastSong, whereLabel, withLineBreaks, layoutSignature,
+  reviewItems, dismissItem, adoptAI, transposeReview, dateLabel, inWeek, lastSong, whereLabel, withLineBreaks, layoutSignature, barLabel, sectionChoices,
 } from './logic.js';
 import { downloadMusicXML } from './songs.js';
 import { entryIn, fieldChange, saveWeekEntry } from './editor-save.js';
@@ -12,7 +12,8 @@ import { transposeScore, setNote, insertNote, deleteNote, insertMeasure, deleteM
 import { tidyCurves, slurAt, toggleSlur, stretchSlur, toggleTie, toggleTriplet } from '../core/curves.js';
 import { midi, transposeChord, KEY_CHOICES } from '../core/pitch.js';
 import { mapPitches, pitchesOf, withPitches } from '../core/stack.js';
-import { TAGS } from '../core/sections.js';
+import { nameOf } from '../core/sections.js';
+import { guessSections, withSections } from '../core/structure.js';
 import { renderScore } from '../view/staff-view.js';
 import { readingLayout } from '../view/reading.js';
 import { play } from '../view/playback.js';
@@ -254,13 +255,46 @@ export async function show(el, ctx, { id, query }) {
   }
   const setSection = (m, tag) => edit(setMeasure(score(), m, { section: tag }));
 
+  const bar = m => barLabel(score(), m);
+
   function sectionMenu(m, x, y) {
+    setPlacing(false);
     const current = score().measures[m].section;
-    openMenu(x, y, `第 ${m + 1} 小節起的段落`, [
-      ...TAGS.map(tag => ({ label: tag, swipe: tag, checked: tag === current, run: () => setSection(m, tag) })),
-      current && '-',
-      current && { label: '移除段落標記', run: () => setSection(m, null) },
+    openMenu(x, y, `從${bar(m)}開始的段落`, [
+      ...sectionChoices(current).map(({ tag, name, checked }) => ({ label: name, swipe: tag, checked, run: () => checked || setSection(m, tag) })),
+      '-',
+      current && { label: '移除段落標記', danger: true, run: () => setSection(m, null) },
+      { label: '選別的小節…', run: () => setPlacing(true) },
     ], scoreScroll);
+  }
+  /** The same, standing at the bar itself. */
+  function sectionMenuAt(m) {
+    const area = scoreArea.getBoundingClientRect(), tag = boxes?.tagBoxes?.find(b => b.m === m), box = tag ?? boxes?.measureBoxes.find(b => b.m === m);
+    sectionMenu(m, area.left + (box?.x ?? 0), area.top + (box ? box.y + box.h : 0) + 4);
+  }
+
+  /** 段落 was pressed before a bar was chosen: the next bar tapped opens the menu. */
+  let placing = false;
+  function setPlacing(on) {
+    placing = on;
+    placeHint.hidden = !on;
+    for (const b of el.querySelectorAll('[data-section]')) b.setAttribute('aria-pressed', String(on));
+    if (on && mode() === '只看原圖') setView(narrow.matches ? '只看樂譜' : '對照');
+  }
+  function sectionTool(open) {
+    if (selected) open();
+    else setPlacing(!placing);
+  }
+
+  async function findSections() {
+    const found = guessSections(score());
+    if (!found.length) return toast('看不出段落，請自己標');
+    const old = score().measures.flatMap((m, i) => m.section ? [`${i} ${m.section}`] : []);
+    if (old.join() === found.map(s => `${s.m} ${s.tag}`).join()) return toast('判斷的結果和現在的段落一樣');
+    if (old.length && !await confirmDialog('換掉現在的段落？', `譜上已經標了 ${old.length} 個段落，會換成自動判斷的結果。可以按「復原」取消。`, { ok: '換掉' })) return;
+    if (gone) return;
+    edit(withSections(score(), found));
+    toast(`已標出 ${found.map(s => nameOf(s.tag)).join('、')}，請確認`);
   }
 
   /** Read the originals again; only empty fields, lyrics and chords are filled, as one step that 復原 takes back. */
@@ -287,7 +321,7 @@ export async function show(el, ctx, { id, query }) {
   const rereadItem = () => originals.length && { label: '重新讀取文字', run: rereadText };
   const menuTitle = () => {
     const { m, n } = selected;
-    return n === null ? `第 ${m + 1} 小節` : `第 ${m + 1} 小節，${noteText(view().measures[m].notes[n])}`;
+    return n === null ? bar(m) : `${bar(m)}，${noteText(view().measures[m].notes[n])}`;
   };
   const stacked = () => pitchesOf(note()).length > 1;
   const stackItems = () => [
@@ -344,10 +378,11 @@ export async function show(el, ctx, { id, query }) {
       phone && { label: player ? '停止播放' : '播放旋律', run: togglePlay },
       phone && '-',
       ...(selected ? selectionItems(x, y) : phone ? [
-        { label: '段落…', run: () => toast('先點一個小節') },
+        { label: '段落…', run: () => setPlacing(true) },
         { label: '加小節', run: () => addMeasure() },
       ] : []),
       '-',
+      { label: '自動判斷段落', run: findSections },
       phone && { label: '歌曲資料', run: showData },
       phone && { label: '匯出 PDF', run: () => ctx.go(exportHash()) },
       canMuseScore.matches && { label: '用 MuseScore 編輯', run: openMuseScore },
@@ -374,6 +409,15 @@ export async function show(el, ctx, { id, query }) {
       ...stackItems(),
       { label: removeLabel() ?? '刪除', danger: true, run: remove },
     ], from);
+  }
+
+  /** What a click on the score or the original chose. */
+  function choose({ tag, ...pick }) {
+    closeInline(true);
+    const ask = tag || placing;
+    selected = ask ? { m: pick.m, n: null } : pick;
+    draw();
+    if (ask) sectionMenuAt(pick.m);
   }
 
   /** A menu opened from the dock stands right above it, at the side of its button. */
@@ -479,7 +523,7 @@ export async function show(el, ctx, { id, query }) {
     }
     boxes = renderScore(scoreHost, drawn, {
       width, scale, selected, issues: marked,
-      onPick: pick => { closeInline(true); selected = pick; draw(); scoreScroll.focus({ preventScroll: true }); },
+      onPick: pick => { scoreScroll.focus({ preventScroll: true }); choose(pick); },
     });
     scoreScroll.scrollTop = top;
     scoreScroll.scrollLeft = left;
@@ -488,7 +532,7 @@ export async function show(el, ctx, { id, query }) {
     // the page follows only when the selection moved: a change of key must not scroll away from the stepper
     if (box) (at === shownAt ? intoView(scoreScroll, box) : reveal(box));
     shownAt = at;
-    status.textContent = !selected ? '' : `第 ${selected.m + 1} 小節${selected.n === null ? '' : `，第 ${selected.n + 1} 個音：${noteText(shown.measures[selected.m].notes[selected.n])}${stacked() ? `，選到 ${pitchName(viewPitch())}` : ''}`}`;
+    status.textContent = !selected ? '' : `${bar(selected.m)}${selected.n === null ? '' : `，第 ${selected.n + 1} 個音：${noteText(shown.measures[selected.m].notes[selected.n])}${stacked() ? `，選到 ${pitchName(viewPitch())}` : ''}`}`;
   }
 
   /* ---------- chord and lyric typing on the score ---------- */
@@ -532,7 +576,7 @@ export async function show(el, ctx, { id, query }) {
     const value = type === 'chord'
       ? view().measures[m].chords.find(c => Math.abs(c.at - at) < 1e-4)?.text ?? ''
       : measure.notes[n].lyrics[verse] ?? '';
-    const input = h('input', { type: 'text', value, maxlength: 40, autocomplete: 'off', spellcheck: 'false', 'aria-label': type === 'chord' ? `第 ${m + 1} 小節的和弦` : `第 ${verse + 1} 段歌詞` });
+    const input = h('input', { type: 'text', value, maxlength: 40, autocomplete: 'off', spellcheck: 'false', 'aria-label': type === 'chord' ? `${bar(m)}的和弦` : `第 ${verse + 1} 段歌詞` });
     const hint = h('span', { class: 'inline-hint' }, type === 'chord' ? '和弦' : `第 ${verse + 1} 段`,
       h('span', { class: 'keys' }, type === 'chord' ? '，Tab 下一個' : '，Tab 下一個，↑↓ 換段'));
     // without a Tab key these go on; the input must keep the focus, or the keyboard closes
@@ -606,9 +650,7 @@ export async function show(el, ctx, { id, query }) {
     const x = (e.clientX - r.left) / r.width * img.naturalWidth, y = (e.clientY - r.top) / r.height * img.naturalHeight;
     const m = score().measures.findIndex(({ src }) => src && src.page === page && x >= src.x0 && x <= src.x1 && y >= src.y0 && y <= src.y1);
     if (m < 0) return;
-    closeInline(true);
-    selected = { m, n: null };
-    draw();
+    choose({ m, n: null });
   }
 
   function drawSource() {
@@ -765,7 +807,7 @@ export async function show(el, ctx, { id, query }) {
     tool('三連音', icon('triplet'), toggleTripletTool, { 'data-triplet': '' }),
     sep(),
     tool('和弦', word('C7'), () => openInline('chord')), tool('歌詞', word('詞'), () => openInline('lyric')),
-    tool('段落', word('V'), e => { if (!selected) return toast('先點一個小節'); const r = below(e); sectionMenu(selected.m, r.left, r.bottom); }, { 'aria-haspopup': 'menu' }),
+    tool('段落', word('段'), e => { const r = below(e); sectionTool(() => sectionMenu(selected.m, r.left, r.bottom)); }, { 'aria-haspopup': 'menu', 'aria-pressed': 'false', 'data-section': '', title: '標出主歌、副歌從哪一小節開始' }),
     sep(),
     tool('加音符', icon('addNote'), addNote), tool('加小節', icon('addMeasure'), () => addMeasure()),
     tool('刪除', icon('trash'), remove, { title: '刪除（Delete）' }),
@@ -774,7 +816,10 @@ export async function show(el, ctx, { id, query }) {
     up(), down(),
     tool('音符', noteIcon('q'), e => fromDock(e, noteMenu), { 'aria-haspopup': 'menu' }),
     tool('和弦', word('C7'), () => openInline('chord')), tool('歌詞', word('詞'), () => openInline('lyric')),
+    tool('段落', word('段'), e => fromDock(e, () => sectionTool(() => sectionMenu(selected.m, 0, 0))), { 'aria-haspopup': 'menu', 'aria-pressed': 'false', 'data-section': '' }),
     tool('更多', word('⋯'), e => fromDock(e, from => moreMenu(0, 0, from)), { 'aria-haspopup': 'menu' }));
+
+  const placeHint = h('div', { class: 'place-hint', role: 'status', hidden: true }, h('span', null, '點一下段落開始的那個小節'), button('取消', () => setPlacing(false)));
 
   const orderBox = h('div', { class: 'order-box' });
   const saveButton = primary('儲存', 'check', save, { class: 'save' });
@@ -848,7 +893,7 @@ export async function show(el, ctx, { id, query }) {
     const map = mapper();
     const shown = (list, m) => list.map(n => mapPitches(n, p => map.to(p, m)));
     const choice = (top, bottom, run) => h('button', { type: 'button', class: 'choice', onclick: () => { run(); after(); } }, h('strong', null, top), h('span', null, bottom));
-    const head = h('button', { type: 'button', class: 'link measure-link', onclick: () => goTo(it.m) }, `第 ${it.m + 1} 小節`);
+    const head = h('button', { type: 'button', class: 'link measure-link', onclick: () => goTo(it.m) }, bar(it.m));
     let choices;
     if (it.kind === 'diff' && it.ai) {
       const d = diffLabels(shown(it.program, it.m), shown(it.ai, it.m));
@@ -1012,7 +1057,7 @@ export async function show(el, ctx, { id, query }) {
       h('p', { class: 'scope-note desk' }, week ? '調和歌序只改這一週；音符、和弦、歌詞改的是總庫原版。' : '這裡改的是總庫原版。'),
       viewSwitch,
       countButton),
-    toolbar, columns, reviewBar, dock);
+    toolbar, columns, reviewBar, dock, placeHint);
   el.classList.add('editor');
   const resized = () => { closeInline(true); review = null; layout(); draw(); };
   narrow.addEventListener('change', resized);
@@ -1021,6 +1066,7 @@ export async function show(el, ctx, { id, query }) {
     const hit = target.closest?.('[data-m]');
     if (hit) {
       closeInline(true);
+      if (hit.dataset.tag || placing) return choose({ m: Number(hit.dataset.m), n: null, tag: true });
       selected = hit.pick?.({ clientX: x, clientY: y }) ?? { m: Number(hit.dataset.m), n: hit.dataset.n === '' ? null : Number(hit.dataset.n) };
       draw();
     }
@@ -1059,7 +1105,7 @@ export async function show(el, ctx, { id, query }) {
     else if (key === '0' || key === 'r') toggleRest();
     else if (key === '.') toggleDot();
     else if (key === 'Delete' || key === 'Backspace') remove();
-    else if (key === 'Escape') { selected = null; draw(); }
+    else if (key === 'Escape') { if (placing) setPlacing(false); else { selected = null; draw(); } }
     else return;
     e.preventDefault();
   }

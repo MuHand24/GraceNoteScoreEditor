@@ -177,6 +177,29 @@
   background: var(--color-rule);
 }
 
+/* 段落 was pressed with no bar chosen: what to do next, until it is done */
+.place-hint {
+  position: fixed;
+  right: var(--space-md);
+  bottom: calc(var(--space-md) + var(--tabs) + var(--dock) + var(--tail));
+  left: var(--space-md);
+  z-index: var(--z-menu);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-md);
+  width: fit-content;
+  max-width: calc(100vw - 2 * var(--space-md));
+  margin-inline: auto;
+  padding: var(--space-2xs) var(--space-2xs) var(--space-2xs) var(--space-md);
+  border: 1px solid var(--color-ink);
+  border-radius: var(--radius-card);
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-weight: 600;
+  box-shadow: var(--shadow);
+}
+
 /* ---------- the score, the original and the side column ---------- */
 .editor-columns {
   display: grid;
@@ -679,7 +702,7 @@
 
   .editor .dock {
     display: grid;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-template-columns: repeat(7, minmax(0, 1fr));
     gap: 0;
     padding-block: var(--space-2xs) calc(var(--space-2xs) + var(--tail));
   }
@@ -691,6 +714,11 @@
 
 /* the narrowest phones: the title gets the row, where we are goes under it beside undo and redo */
 @media (max-width: 22.5rem) {
+  /* seven tools of 44px */
+  .editor .dock {
+    padding-inline: var(--space-3xs);
+  }
+
   .editor-head {
     display: grid;
     grid-template-columns: 44px minmax(0, 1fr) auto auto;

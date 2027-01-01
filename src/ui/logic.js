@@ -1,7 +1,8 @@
 // Pure helpers of the UI (no DOM), tested in test/ui.
 import { KEY_CHOICES, STEPS, midi, keyAlter, interval, transposePitch } from '../core/pitch.js';
 import { mapPitches, pitchesOf } from '../core/stack.js';
-import { noteBeats, checkBeats, newNote, insertMeasure, setMeasure, transposeScore, newId, keyAt } from '../core/score.js';
+import { noteBeats, checkBeats, newNote, insertMeasure, setMeasure, transposeScore, newId, keyAt, barNumbers } from '../core/score.js';
+import { MUSIC_TAGS, kindOf, nameOf } from '../core/sections.js';
 import { sectionRanges } from '../view/playback.js';
 
 /* ---------- dates and weeks ---------- */
@@ -41,6 +42,23 @@ export function freeSunday(dates, today) {
   let d = sundayFor(today);
   while (dates.includes(d)) d = addDays(d, 7);
   return d;
+}
+
+/* ---------- bars ---------- */
+
+const barNames = new WeakMap(); // score -> its numbers
+/** The bar as the numbers on the score count it: 「第 5 小節」, a pickup 「弱起小節」. */
+export function barLabel(score, m) {
+  if (!barNames.has(score)) barNames.set(score, barNumbers(score));
+  const n = barNames.get(score)[m];
+  return n === 0 ? '弱起小節' : `第 ${n} 小節`;
+}
+
+/** What the section menu of a bar offers: [{tag, name, checked}]; a verse is one choice, whatever its number. */
+export function sectionChoices(current) {
+  const same = tag => tag === current || kindOf(tag) === 'V' && kindOf(current) === 'V';
+  const tags = !current || MUSIC_TAGS.some(same) ? MUSIC_TAGS : [current, ...MUSIC_TAGS];
+  return tags.map(tag => ({ tag, name: nameOf(tag), checked: same(tag) }));
 }
 
 /* ---------- lists ---------- */
