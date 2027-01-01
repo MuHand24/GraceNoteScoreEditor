@@ -565,9 +565,11 @@ function raisedSharp(img, x, y, h) {
 
 /**
  * Rows of figures ('5', '#4', '-' a dash, '|' a barline). curves: [row, from, to] by place in the row, with an
- * optional fourth value that puts a 3 on the curve, slanted that much. -> the image
+ * optional fourth value that puts a 3 on the curve, slanted that much. face(img, digit, x, y, h) draws the
+ * figures in a typeface of its own. joins: [row, from, to] underlines. time: { sign: ['6', '8'], inRow } prints
+ * a time signature in the header, or at the start of the first row. -> the image
  */
-export function jianpuSheet(rows, curves = [], { width = 2339, step = 132 } = {}) {
+export function jianpuSheet(rows, curves = [], { width = 2339, step = 132, face, joins = [], time } = {}) {
   const h = 34, img = white(width, 200 + 220 * rows.length), x = i => 190 + i * step, top = r => 180 + r * 220;
   rows.forEach((row, r) => {
     const y = top(r);
@@ -577,13 +579,20 @@ export function jianpuSheet(rows, curves = [], { width = 2339, step = 132 } = {}
       else if (what === '-') rect(img, x(i), y + h / 2 - 2, x(i) + 28, y + h / 2 + 2);
       else {
         if (what.startsWith('#')) raisedSharp(img, x(i) - 15, y, h);
-        glyph(img, DIGITS[what.at(-1)][0], x(i), y, h);
+        if (face) face(img, what.at(-1), x(i), y, h);
+        else glyph(img, DIGITS[what.at(-1)][0], x(i), y, h);
       }
     });
   });
   for (const [r, from, to, slant] of curves) {
     curve(img, x(from) + 12, x(to) + 12, top(r) - 6, 14, slant === undefined ? 0 : 14);
     if (slant !== undefined) glyph(img, DIGITS[3][0], Math.round((x(from) + x(to)) / 2) + 3, top(r) - 29, 17, slant);
+  }
+  for (const [r, from, to] of joins) rect(img, x(from), top(r) + h + 7, x(to) + 26, top(r) + h + 11);
+  if (time) {
+    const left = time.inRow ? 138 : 320, middle = time.inRow ? top(0) + h / 2 : 70;
+    rect(img, left, middle - 2, left + 28, middle + 2);
+    time.sign.forEach((figure, i) => drawGlyph(img, figure, left + 14, middle + (i ? 18 : -18), 24, { weight: 1.2 }));
   }
   return img;
 }

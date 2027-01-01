@@ -374,3 +374,8 @@ test('adoptAI carries lyrics by sung notes (skipping rests and tie continuations
   assert.deepEqual(out.map(n => n.lyrics), [[], ['恩', '光'], ['典', '照'], [], []]);
   assert.deepEqual(out.map(n => n.tuplet), [null, null, 3, 3, 3]);
 });
+
+test('the time signature warning names the time that was assumed', () => {
+  assert.equal(L.warningText('time signature not read, assuming 3/4'), '沒有讀到拍號，暫以 3/4 計算，請確認');
+  assert.equal(L.warningText('time signature not read, assuming 4/4'), '沒有讀到拍號，暫以 4/4 計算，請確認');
+});

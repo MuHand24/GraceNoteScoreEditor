@@ -250,7 +250,7 @@ const WARNINGS = [
   [/[\u4e00-\u9fff]/, null],
   [/staff .*not read/i, '這一頁有一行五線譜沒有讀到，請對照原圖'],
   [/no staff found/i, '這一頁沒有找到五線譜'],
-  [/time signature not read/i, '沒有讀到拍號，暫以 4/4 計算，請確認'],
+  [/time signature not read(?:, assuming (\d+\/\d+))?/i, '沒有讀到拍號，暫以 $1 計算，請確認'],
   [/time signature/i, '拍號請確認'],
   [/key change.*not readable/i, '這裡有轉調，但調號看不清楚，請確認'],
   [/key signature.*differently/i, '這一行的調號讀起來和前面不同，請確認'],
@@ -281,7 +281,7 @@ export const hasMusic = score => score.measures.some(m => m.notes.some(n => n.p 
 /** Reader warnings are written in English; say them briefly in Chinese. */
 export function warningText(w) {
   const hit = WARNINGS.find(([re]) => re.test(w));
-  return hit ? hit[1] ?? w : '這一小節讀得不確定，請對照原圖';
+  return hit ? hit[1]?.replace('$1', () => hit[0].exec(w)[1] ?? '4/4') ?? w : '這一小節讀得不確定，請對照原圖';
 }
 
 /** Everything still to be looked at, in measure order: differences, wrong beats and reader warnings. */

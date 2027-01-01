@@ -51,18 +51,66 @@ function markDoubts(notes, W) {
   });
 }
 
-/** Is there background inside the component that cannot be reached from outside its box (below `from`)? */
-function enclosesHole(c, W, from = 0) {
+/** Background inside the component that cannot be reached from outside its box: the height (0..1) of each hole's middle. */
+function holesOf(c, W) {
   const w = boxW(c) + 2, h = boxH(c) + 2, grid = new Uint8Array(w * h);
   for (const p of c.pixels) grid[(((p / W) | 0) - c.y0 + 1) * w + p % W - c.x0 + 1] = 1;
-  const stack = [0]; grid[0] = 2;
-  while (stack.length) {
-    const p = stack.pop(), x = p % w;
-    for (const q of [x && p - 1, x < w - 1 && p + 1, p - w, p + w]) if (q !== false && q >= 0 && q < w * h && !grid[q]) { grid[q] = 2; stack.push(q); }
+  /** Marks the background joined to cell p -> { n, sum of rows }. */
+  const fill = p => {
+    const stack = [p]; grid[p] = 2;
+    let n = 0, sum = 0;
+    while (stack.length) {
+      const p = stack.pop(), x = p % w;
+      n++; sum += (p / w) | 0;
+      for (const q of [x && p - 1, x < w - 1 && p + 1, p - w, p + w]) if (q !== false && q >= 0 && q < w * h && !grid[q]) { grid[q] = 2; stack.push(q); }
+    }
+    return { n, sum };
+  };
+  fill(0);
+  const holes = [];
+  for (let p = 0; p < w * h; p++) if (!grid[p]) { const o = fill(p); if (o.n > .02 * w * h) holes.push({ n: o.n, y: o.sum / o.n / h }); }
+  return holes;
+}
+
+/** Is there a hole in the component whose middle lies below `from`? */
+function enclosesHole(c, W, from = 0) {
+  const holes = holesOf(c, W), n = holes.reduce((sum, o) => sum + o.n, 0);
+  return n > 0 && holes.reduce((sum, o) => sum + o.n * o.y, 0) / n >= from;
+}
+
+/** Rows of figures seen by their shape: glyphs of one height on one baseline, most of them some digit, with barlines. */
+function figureRows(mask, comps) {
+  const cand = comps.filter(c => c.score !== undefined).sort((a, b) => a.y1 - b.y1), lines = [];
+  for (const c of cand) {
+    if (!lines.length || c.y1 - lines.at(-1).at(-1).y1 > 3) lines.push([]);
+    lines.at(-1).push(c);
   }
-  let n = 0, sum = 0;
-  grid.forEach((v, k) => { if (!v) { n++; sum += (k / w) | 0; } });
-  return n > .02 * w * h && sum / n >= from * h;
+  return lines.flatMap(line => {
+    const alike = h => line.filter(c => boxH(c) >= .9 * h && boxH(c) <= 1.1 * h);
+    const row = line.length > 3 ? line.map(c => alike(boxH(c))).reduce((a, b) => b.length > a.length ? b : a) : [];
+    const digits = row.filter(c => c.score > .65);
+    if (digits.length < 4 || digits.length < .7 * row.length) return [];
+    // (note heads, lettering and fingerings match the shapes far worse than figures of any face do, and
+    // are mostly round)
+    if (median(digits.map(c => c.score)) < .74 || digits.filter(c => c.digit === '0').length > .4 * digits.length) return [];
+    const h = median(digits.map(boxH));
+    return findBars(mask, median(digits.map(midY)), h).length > 1 ? [{ h, digits }] : [];
+  });
+}
+
+/**
+ * The height of a note digit, and whether the page is set in a face the shapes know only roughly. Clear
+ * digits tell the height; where they are few beside the figures the rows show, the rows do.
+ */
+function pageDigits(mask, comps) {
+  const rows = figureRows(mask, comps);
+  const of = h => rows.filter(r => r.h >= .9 * h && r.h <= 1.1 * h).flatMap(r => r.digits);
+  let dh = digitHeight(comps);
+  const seen = rows.reduce((best, r) => of(r.h).length > of(best).length ? r.h : best, 0);
+  // a handful of look-alikes is no page of figures
+  if (of(seen).length >= 12 && of(seen).length > 2 * (dh ? of(dh).length : 0)) dh = seen;
+  const here = of(dh);
+  return { dh, rough: here.length >= 12 && here.filter(c => c.score > .85).length < .6 * here.length };
 }
 
 /** The most frequent height among clear digits. */
@@ -106,13 +154,13 @@ function findBars(mask, cy, dh) {
 const isDash = (c, cy, dh) => boxH(c) <= .25 * dh && boxW(c) >= .35 * dh && boxW(c) <= 1.8 * dh && boxW(c) > 2 * boxH(c) && Math.abs(midY(c) - cy) < .28 * dh;
 
 /** Printed rows of music: digits sharing a baseline, crossed by at least one barline. */
-function findRows(mask, comps, dh) {
-  const cand = comps.filter(c => c.score > .72 && boxH(c) > .85 * dh && boxH(c) < 1.18 * dh).sort((a, b) => midY(a) - midY(b));
+function findRows(mask, comps, dh, rough) {
+  const cand = comps.filter(c => c.score > (rough ? .65 : .72) && boxH(c) > .85 * dh && boxH(c) < 1.18 * dh).sort((a, b) => midY(a) - midY(b));
   const groups = []; let last = -1e9;
   for (const c of cand) { if (midY(c) - last > .3 * dh) groups.push([]); groups.at(-1).push(c); last = midY(c); }
   let rows = [];
   for (const g of groups) {
-    const clear = g.filter(c => c.score > .85);
+    const clear = g.filter(c => c.score > (rough ? .68 : .85));
     if (!clear.length) continue;
     const cy = median(clear.map(midY)), bars = findBars(mask, cy, dh);
     if (!bars.length) continue;
@@ -389,10 +437,10 @@ function readAbove(mask, row, notes, dh, blurry) {
 }
 
 /** Everything printed in one row: notes with their marks, barlines, arcs. */
-function readRow(mask, faint, comps, row, dh, upscaled) {
+function readRow(mask, faint, comps, row, dh, upscaled, rough) {
   const W = mask.width, { cy, top, bot } = row;
   const near = comps.filter(c => c.y1 > cy - 2.6 * dh && c.y0 < cy + 2.6 * dh);
-  const digits = near.filter(c => c.score > .68 && boxH(c) > .85 * dh && boxH(c) < 1.18 * dh && Math.abs(midY(c) - cy) < .25 * dh);
+  const digits = near.filter(c => c.score > (rough ? .65 : .68) && boxH(c) > .85 * dh && boxH(c) < 1.18 * dh && Math.abs(midY(c) - cy) < .25 * dh);
   // two voices squeezed into one column are printed small: keep the one nearer the line
   const small = near.filter(c => c.score > .65 && boxH(c) > .58 * dh && boxH(c) <= .85 * dh);
   for (const c of small) {
@@ -401,7 +449,8 @@ function readRow(mask, faint, comps, row, dh, upscaled) {
   }
   // a key change printed inside the row ("1= C") is not music
   const changes = keyMarks(near.filter(c => Math.abs(midY(c) - cy) < 1.6 * dh), W, dh).filter(m => Math.abs(m.cy - cy) < .4 * dh);
-  const marks = [...changes, ...timeMarks(near.filter(c => Math.abs(midY(c) - cy) < 1.2 * dh), dh)];
+  const times = timeMarks(near.filter(c => Math.abs(midY(c) - cy) < 1.2 * dh), W, dh);
+  const marks = [...changes, ...times];
   const inChange = x => marks.some(m => x >= m.x0 && x <= m.x1);
   digits.splice(0, digits.length, ...digits.filter(c => !inChange(midX(c))));
   digits.sort((a, b) => a.x0 - b.x0);
@@ -450,7 +499,7 @@ function readRow(mask, faint, comps, row, dh, upscaled) {
     }
     // between two stacked small notes a dot cannot tell which it belongs to; a low note with its own dot below has none above
     if (boxH(c) <= .85 * dh && down) up = 0;
-    return { c, cx, digit: c.digit, score: c.score, under: Math.min(3, under.length), up: Math.min(2, up), down: Math.min(2, down), aug: 0, dashes: 0, accidental: '', triplet: false, tie: false, open: 0, close: 0, second: false, warnings: [] };
+    return { c, cx, digit: c.digit, score: c.score, under: Math.min(3, under.length), joined: under[0], up: Math.min(2, up), down: Math.min(2, down), aug: 0, dashes: 0, accidental: '', triplet: false, tie: false, open: 0, close: 0, second: false, warnings: [] };
   });
 
   for (const n of notes) {
@@ -503,7 +552,7 @@ function readRow(mask, faint, comps, row, dh, upscaled) {
   const first = Math.min(...notes.map(n => n.c.x0), Infinity);
   const unread = dashes.some(d => d.x0 < first && near.some(c => boxH(c) > .6 * dh && boxH(c) < 1.3 * dh && boxW(c) > .2 * dh
     && c.x1 <= d.x0 && d.x0 - c.x1 < 3 * dh && Math.abs(midY(c) - cy) < .4 * dh));
-  return { row, notes, dashes, signs, arcs, endings, lines, changes, unread };
+  return { row, notes, dashes, signs, arcs, endings, lines, changes, unread, time: times.find(t => t.time)?.time };
 }
 
 const SIGNS = { '#': 1, b: -1 };
@@ -605,12 +654,30 @@ function token(n) {
 
 const beatsOf = n => (.5 ** n.under * [1, 1.5, 1.75][n.aug] + n.dashes) * (n.triplet ? 2 / 3 : 1);
 
+const TIMES = ['2/4', '3/4', '4/4', '3/8', '6/8', '9/8', '12/8', '2/2'];
+
+/** A figure of a time signature. An 8 is told by its two holes and a 9 by its one high up: neither has a shape to match. */
+function timeDigit(c, W) {
+  const holes = holesOf(c, W), r = classifyDigit(glyphGrid(c, W));
+  if (holes.length === 2 && (holes[0].y - .5) * (holes[1].y - .5) < 0) return '8';
+  if (holes.length === 1 && holes[0].y < .42 && !(r.label === '4' && r.score > .7)) return '9';
+  return r.score > .6 ? r.label : '?';
+}
+
+/** The time signature whose rule is `bar`: the small numbers right above and below it, or null. */
+function timeAt(comps, bar, W, dh) {
+  const part = above => comps.filter(c => boxH(c) > .3 * dh && boxH(c) < dh && c.x0 >= bar.x0 - .3 * dh && c.x1 <= bar.x1 + .3 * dh
+    && (above ? c.y1 <= bar.y0 && bar.y0 - c.y1 < .4 * dh : c.y0 >= bar.y1 && c.y0 - bar.y1 < .4 * dh)).sort((a, b) => a.x0 - b.x0).map(c => timeDigit(c, W)).join('');
+  const time = `${part(true)}/${part(false)}`;
+  return TIMES.includes(time) ? time : null;
+}
+
 /** Time signatures printed inside a row: a short rule with a small number right above and right below it. */
-function timeMarks(comps, dh) {
+function timeMarks(comps, W, dh) {
   return comps.filter(c => boxH(c) <= .2 * dh && boxW(c) >= .45 * dh && boxW(c) <= 1.8 * dh).flatMap(bar => {
     const beside = above => comps.some(c => boxH(c) > .3 * dh && boxH(c) < .85 * dh && c.x0 >= bar.x0 - .3 * dh && c.x1 <= bar.x1 + .3 * dh
       && (above ? c.y1 <= bar.y0 && bar.y0 - c.y1 < .25 * dh : c.y0 >= bar.y1 && c.y0 - bar.y1 < .25 * dh));
-    return beside(true) && beside(false) ? [{ x0: bar.x0 - .3 * dh, x1: bar.x1 + .3 * dh }] : [];
+    return beside(true) && beside(false) ? [{ x0: bar.x0 - .3 * dh, x1: bar.x1 + .3 * dh, time: timeAt(comps, bar, W, dh) }] : [];
   });
 }
 
@@ -618,10 +685,8 @@ function timeMarks(comps, dh) {
 function readTime(comps, firstRowTop, W, dh) {
   for (const bar of comps) {
     if (bar.y1 > firstRowTop || boxH(bar) > .2 * dh || boxW(bar) < .45 * dh || boxW(bar) > 1.8 * dh) continue;
-    const part = above => comps.filter(c => boxH(c) > .3 * dh && boxH(c) < dh && c.x0 >= bar.x0 - .3 * dh && c.x1 <= bar.x1 + .3 * dh
-      && (above ? c.y1 <= bar.y0 && bar.y0 - c.y1 < .4 * dh : c.y0 >= bar.y1 && c.y0 - bar.y1 < .4 * dh)).sort((a, b) => a.x0 - b.x0).map(c => { const r = classifyDigit(glyphGrid(c, W)); return r.score > .6 ? r.label : '?'; }).join('');
-    const time = `${part(true)}/${part(false)}`;
-    if (['4/4', '3/4', '2/4', '6/8', '12/8'].includes(time)) return time;
+    const time = timeAt(comps, bar, W, dh);
+    if (time) return time;
   }
   return null;
 }
@@ -631,6 +696,24 @@ function inferTime(measures) {
   const count = v => measures.filter(m => Math.abs(m.beats - v) < 1e-6).length;
   const [best] = [[4, '4/4'], [3, '3/4'], [6, '12/8'], [2, '2/4']].sort((a, b) => count(b[0]) - count(a[0]));
   return best[1];
+}
+
+/**
+ * Three beats are 3/4 or 6/8: the underlines say which, one beat of notes joined or a beat and a half.
+ * null where they do not say it clearly.
+ */
+function compoundOrSimple(measures) {
+  let beat = 0, longer = 0;
+  for (const m of measures) {
+    const groups = new Map();
+    for (const n of m.list) if (n.joined) groups.set(n.joined, [...groups.get(n.joined) ?? [], beatsOf(n)]);
+    for (const group of groups.values()) {
+      const total = group.reduce((sum, v) => sum + v, 0);
+      if (group.length > 1 && Math.abs(total - 1) < 1e-6) beat++;
+      if (group.length > 2 && Math.abs(total - 1.5) < 1e-6) longer++;
+    }
+  }
+  return longer > 1 && !beat ? '6/8' : beat > 1 && !longer ? '3/4' : null;
 }
 
 /** "b", "#" or "" for the sign printed before the key letter ("bE") or, by some programs, after it ("Eb"). */
@@ -699,10 +782,10 @@ function readPage(img) {
   const faint = binarize(gray, LINE_LEVEL); // underlines are hair-thin and fade when a scan is enlarged
   const comps = components(mask);
   classifyAll(comps, W);
-  const dh = digitHeight(comps);
+  const { dh, rough } = pageDigits(mask, comps);
   const empty = { notation: 'jianpu', key: null, time: '4/4', measures: [] };
   if (!dh) return empty;
-  const rows = findRows(mask, comps, dh).map(row => readRow(mask, faint, comps, row, dh, scale > 1.4));
+  const rows = findRows(mask, comps, dh, rough).map(row => readRow(mask, faint, comps, row, dh, scale > 1.4, rough));
   if (!rows.length) return empty;
   markDoubts(rows.flatMap(r => r.notes), W);
   const measures = [];
@@ -784,7 +867,16 @@ function readPage(img) {
   const sum = m => m.list.reduce((s, n) => s + beatsOf(n), 0);
   for (const m of measures) m.beats = sum(m);
   const top = rows[0].row.top - dh;
-  const time = readTime(comps, top, W, dh) ?? inferTime(measures);
+  let time = readTime(comps, top, W, dh) ?? rows[0].time;
+  const warnings = [];
+  if (!time) {
+    time = inferTime(measures);
+    if (time === '3/4') {
+      const told = compoundOrSimple(measures);
+      if (told) time = told;
+      else warnings.push(`time signature not read, assuming ${time}`);
+    }
+  }
   const [num, den] = time.split('/').map(Number), full = num * 4 / den;
   // a doubtful "3" counts where the measure is exactly right with it and not without
   for (const m of measures) {
@@ -829,5 +921,5 @@ function readPage(img) {
   // usually at the left above the music; some programs (this one too) print it at the right
   const printed = keyMarks(comps.filter(c => c.y1 < top), W, dh).filter(m => m.key);
   const header = printed.find(m => m.x0 < W * .3) ?? printed.find(m => m.x0 > W * .7);
-  return { notation: 'jianpu', key: header?.key ?? readKeyWord(comps.filter(c => c.y1 < top), W, dh), time, measures };
+  return { notation: 'jianpu', key: header?.key ?? readKeyWord(comps.filter(c => c.y1 < top), W, dh), time, measures, ...warnings.length && { warnings } };
 }
