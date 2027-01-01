@@ -1,11 +1,11 @@
 // Shared layout and engraving for the editor view and the printed sheet.
 // VexFlow draws the glyphs; horizontal spacing, text, ties and section marks are done here.
 // All coordinates are VexFlow units (staff space = 10).
-import { noteBeats, keyAt, timeAt, expectedBeats } from '../core/score.js';
+import { noteBeats, keyAt, timeAt, expectedBeats, barNumbers } from '../core/score.js';
 import { keyAlter } from '../core/pitch.js';
 import { midi } from '../core/pitch.js';
 import { heldPitches, pitchesOf } from '../core/stack.js';
-import { colorOf } from '../core/sections.js';
+import { colorOf, nameOf } from '../core/sections.js';
 import { endingSpans } from './playback.js';
 
 export const SVGNS = 'http://www.w3.org/2000/svg';
@@ -13,13 +13,16 @@ export const TEXT_FONT = "'Noto Sans TC','Microsoft JhengHei','PingFang TC',sans
 export const LATIN_FONT = 'Arial,Helvetica,sans-serif';
 const LYRIC = { size: 19, weight: 400, font: TEXT_FONT };
 const CHORD = { size: 21, weight: 700, font: LATIN_FONT };
-const TAG = { size: 19, weight: 700, font: LATIN_FONT };
+const TAG = { size: 14, weight: 700, font: LATIN_FONT };
+const BAR_NUM = { size: 12, weight: 400, font: LATIN_FONT };
+const MARK = { size: 18, weight: 700, font: LATIN_FONT };
 const STEPS = 'CDEFGAB';
 const DUR = { w: 'w', h: 'h', q: 'q', e: '8', s: '16', t: '32' };
 const WRITTEN = { w: 4, h: 2, q: 1, e: .5, s: .25, t: .125 };
 const ACC = { '-2': 'bb', '-1': 'b', 0: 'n', 1: '#', 2: '##' };
 const EPS = 1e-6;
-export const CHORD_STYLE = CHORD, TAG_STYLE = TAG;
+export const TAG_H = 18, TAG_PAD = 6;
+export const CHORD_STYLE = CHORD, TAG_STYLE = TAG, BAR_NUM_STYLE = BAR_NUM;
 
 let measurer;
 export function textWidth(text, { size, weight = 400, font = TEXT_FONT }) {
@@ -48,6 +51,42 @@ export function swipe(parent, x, y, w, h, color) {
     d: `M${x + s} ${y + h * .08} Q${x + w * .5} ${y - h * .06} ${x + w + s * .6} ${y} L${x + w - s * .6} ${y + h * .94} Q${x + w * .5} ${y + h * 1.06} ${x - s * .6} ${y + h} Z`,
     fill: color, stroke: 'none',
   });
+}
+
+// Framed section name on the music: rounded rectangle in the section's colour (white if unknown), thin black outline.
+export function drawTag(parent, x, y, tag, label, w) {
+  el(parent, 'rect', {
+    x, y, width: w, height: TAG_H, rx: 3,
+    fill: colorOf(tag) ?? '#fff', stroke: '#000', 'stroke-width': .9,
+  });
+  addText(parent, x + TAG_PAD, y + 13.5, label, TAG);
+}
+
+// Small grey-black bar number at the start of a line; 0 (pickup) is omitted.
+export function drawBarNumber(parent, x, y, number) {
+  if (!(number > 0)) return;
+  addText(parent, x, y, String(number), BAR_NUM, { fill: '#444' });
+}
+
+// True when any section name on this line overlaps an ending bracket or mark horizontally.
+export function tagRowCollides(line, placed, spans) {
+  const tags = [];
+  line.forEach(({ pm }, j) => {
+    if (pm.tag) tags.push([placed.bars[j], placed.bars[j] + pm.tagBoxW]);
+  });
+  if (!tags.length) return false;
+  const busy = [];
+  for (const s of spans) {
+    const inside = line.map(({ pm }, j) => ({ i: pm.i, j })).filter(o => o.i >= s.from && o.i <= s.to);
+    if (inside.length) busy.push([placed.bars[inside[0].j] + 3, placed.bars[inside.at(-1).j + 1] - 4]);
+  }
+  line.forEach(({ pm }, j) => {
+    if (!pm.measure.marks?.length) return;
+    const right = placed.bars[j + 1] - 3 - (pm.gap || 0);
+    const w = textWidth(pm.measure.marks.join('  '), MARK) + 4;
+    busy.push([right - w, right]);
+  });
+  return tags.some(([a0, a1]) => busy.some(([b0, b1]) => a0 < b1 + 6 && b0 < a1 + 6));
 }
 
 const diatonic = p => p.oct * 7 + STEPS.indexOf(p.step);
@@ -88,13 +127,16 @@ export function tupletGroups(notes) {
 }
 
 // What a measure carries whatever the notation.
-export function measureInfo(score, i) {
+export function measureInfo(score, i, number = null) {
   const measure = score.measures[i], key = keyAt(score, i), time = timeAt(score, i);
   const prevKey = i ? keyAt(score, i - 1) : key;
+  const tag = measure.section || null;
+  const tagLabel = tag ? nameOf(tag) : null;
   return {
-    i, measure, key, time,
-    tag: measure.section || null,
-    tagW: measure.section ? textWidth(measure.section, TAG) + 12 : 0,
+    i, measure, key, time, number,
+    tag, tagLabel,
+    tagBoxW: tagLabel ? textWidth(tagLabel, TAG) + TAG_PAD * 2 : 0,
+    tagW: 0,
     keyChange: prevKey !== key ? prevKey : null,
     timeChange: i === 0 || timeAt(score, i - 1) !== time,
   };
@@ -103,6 +145,7 @@ export function measureInfo(score, i) {
 // Everything about a measure that does not depend on where it lands on the page.
 function prepare(score) {
   const ms = score.measures;
+  const nums = barNumbers(score);
   const prepared = [];
   let held = new Map(); // what a tie carries into the next note: "F4" -> alter
   ms.forEach((measure, i) => {
@@ -186,7 +229,7 @@ function prepare(score) {
       c.lyrics = (it?.note.lyrics || []).map(t => t ? textWidth(t, LYRIC) : 0);
     });
 
-    prepared.push({ ...measureInfo(score, i), notes, beams, tuplets, columns });
+    prepared.push({ ...measureInfo(score, i, nums[i]), notes, beams, tuplets, columns });
   });
   return prepared;
 }
@@ -214,11 +257,14 @@ export function place(line, f) {
   let x = 0;
   const bars = [0], xs = [];
   const lastLyric = [];
-  let lastChord = null;
-  line.forEach(({ pm, head }, j) => {
+  let lastChord = null, lastTag = null;
+  line.forEach((item, j) => {
+    const { pm, head } = item;
     const cols = pm.columns, pos = [];
-    // A section tag (or 簡譜's `1=X`) sits on the chord row, so a chord may not start before it ends.
-    if (pm.tagW) lastChord = Math.max(lastChord ?? 0, x + pm.tagW);
+    // 簡譜's `1=X` mark (and line-start bar number) sits on the chord row, so chords start after it.
+    const tagW = item.tagW ?? pm.tagW;
+    if (tagW) lastChord = Math.max(lastChord ?? 0, x + tagW);
+    if (pm.tag) lastTag = x + (pm.tagBoxW || 0);
     let prevX = null, prev = null;
     for (const c of cols) {
       let cx;
@@ -237,28 +283,31 @@ export function place(line, f) {
     let end = prevX + Math.max(prev.nat * f, prev.right + 8);
     if (pm.measure.end === 'repeat') end += 12;
     end = Math.max(end, x + head + 70, x + (pm.minW || 0));
-    // A long chord may not run under the section tag that opens the next bar.
-    const next = line[j + 1]?.pm;
-    if (next?.gap && next.tagW && lastChord != null) end = Math.max(end, lastChord + next.gap);
+    // A one-bar section must widen enough for its framed name to fit before the next section name.
+    const nextItem = line[j + 1], next = nextItem?.pm;
+    if (next?.tag && lastTag != null) end = Math.max(end, lastTag + 6);
+    // A long chord may not run under `1=X` that opens the next bar.
+    const nextTagW = nextItem ? (nextItem.tagW ?? next.tagW) : 0;
+    if (nextTagW && lastChord != null) end = Math.max(end, lastChord + (next.gap || 0));
     x = end;
     bars.push(x);
     xs.push(pos);
   });
-  // A chord or syllable at the very end must stay inside the line.
-  const over = Math.max(lastChord ?? 0, ...lastLyric.map(l => l ? l.x + 6 + l.w / 2 : 0));
+  // A chord, syllable or section name at the very end must stay inside the line.
+  const over = Math.max(lastChord ?? 0, lastTag ?? 0, ...lastLyric.map(l => l ? l.x + 6 + l.w / 2 : 0));
   if (over > x) bars[bars.length - 1] = x = over;
   return { bars, xs, width: x };
 }
 
 /*
  * The room a `fit` asks for, for reading on screen (printed pages have none of it): `gap` units of air
- * around section tags, and bars at least as wide as the marks (D.C. ...) that end them.
+ * around `1=X` marks, and bars at least as wide as the marks (D.C. ...) that end them.
  */
 export function loosen(pms, gap = 0) {
   for (const pm of pms) {
     pm.gap = gap;
     if (pm.tagW) pm.tagW += gap;
-    if (pm.measure.marks?.length) pm.minW = textWidth(pm.measure.marks.join('  '), { size: 18, weight: 700, font: LATIN_FONT }) + 12;
+    if (pm.measure.marks?.length) pm.minW = Math.max(pm.minW || 0, textWidth(pm.measure.marks.join('  '), MARK) + 12);
   }
 }
 
@@ -323,7 +372,7 @@ export function justify(line, width, isLast) {
 }
 
 // Vertical room above and below the staff for one line.
-function measureHeights(line, spans, curved, verses, gap) {
+function measureHeights(line, placed, spans, curved, verses, gap) {
   let top = 0, bottom = 40;
   for (const { pm } of line) {
     for (const it of pm.notes) {
@@ -336,22 +385,28 @@ function measureHeights(line, spans, curved, verses, gap) {
     if (pm.tuplets.length) top = Math.min(top, -22, ...pm.tuplets.flat().map(it => (it.up ? headY(it.dia) - 56 : headY(it.dia) - 24)));
   }
   const has = f => line.some(({ pm }) => f(pm));
+  const barNum = line[0].pm.number > 0 ? line[0].pm.number : null;
+  const barNumY = -22;
   const chordY = Math.min(-19, top - 7) - gap;
   let above = has(pm => pm.columns.some(c => c.chord)) ? chordY - 17 : top - 4;
-  above = Math.min(above, -20);
+  above = Math.min(above, barNum ? barNumY - 11 : -20);
   const markRow = has(pm => pm.measure.marks?.length || spans.some(s => s.from <= pm.i && s.to >= pm.i));
+  const tagRow = has(pm => pm.tag);
   const markY = above - 4 - gap;
-  if (markRow) above -= 24 + gap;
-  // Section tags share the chord row; without chords they only need their own height.
-  if (has(pm => pm.tag)) above = Math.min(above, chordY - 17);
+  let tagY = markY - TAG_H;
+  if (markRow) above = markY - 20;
+  if (tagRow) {
+    if (markRow && tagRowCollides(line, placed, spans)) tagY = markY - 25 - TAG_H;
+    above = Math.min(above, tagY - 1);
+  }
   const lyricY = bottom + 20;
   const below = verses ? lyricY + (verses - 1) * 22 + 7 : bottom + 6;
-  return { top: -above + 2, below, chordY, markY, lyricY };
+  return { top: -above + 2, below, chordY, markY, tagY, barNum, barNumY, lyricY };
 }
 
 /**
  * Lay a score out in lines of `width` units. Each system has {measures, width, height, draw(ctx, x, y, opts)}.
- * draw() returns {measureBoxes, noteBoxes} in the coordinates of ctx.
+ * draw() returns {measureBoxes, noteBoxes, tagBoxes} in the coordinates of ctx.
  * `fit` ({gap, keep, floor, lines(measures, lineOf)}) is for reading on screen: it chooses the lines, and a
  * line that cannot be set within `width` without crowding (stretch `keep`) is shrunk alone, down to `floor`
  * times the size, and past that comes out wider.
@@ -372,7 +427,7 @@ export function engrave(score, { width, measuresPerLine, fit } = {}) {
     // on screen, a line that is too long is shrunk by itself, but no further than `fit.floor`
     const shrink = Math.max(fit?.floor ?? 0, Math.min(1, width / placed.width));
     const verses = Math.max(0, ...line.flatMap(({ pm }) => pm.notes.map(it => (it.note.lyrics || []).reduce((n, t, v) => t ? v + 1 : n, 0))));
-    const h = measureHeights(line, spans, curved, verses, fit?.gap ?? 0);
+    const h = measureHeights(line, placed, spans, curved, verses, fit?.gap ?? 0);
     return {
       measures: line.map(({ pm }) => pm.i),
       width: placed.width * shrink,
@@ -400,7 +455,7 @@ function drawLine(VF, ctx, { line, placed, h, spans, curves, x, y, k, opts }) {
   group.setAttribute('transform', `translate(${x} ${y}) scale(${k})`);
   const staffY = h.top, height = h.top + h.below;
   const box = (bx, by, w, hh) => ({ x: x + bx * k, y: y + by * k, w: w * k, h: hh * k });
-  const measureBoxes = [], noteBoxes = [];
+  const measureBoxes = [], noteBoxes = [], tagBoxes = [];
   const drawn = new Map(); // "m,n" -> {x, y, up, w}
 
   line.forEach(({ pm }, j) => {
@@ -409,12 +464,14 @@ function drawLine(VF, ctx, { line, placed, h, spans, curves, x, y, k, opts }) {
     if (opts.issues?.has(pm.i)) el(group, 'rect', { x: x0 + 1, y: staffY - 14, width: x1 - x0 - 2, height: 68, fill: '#cfe9e7', stroke: 'none' });
   });
 
-  // Section tags: only where a section starts.
+  drawBarNumber(group, 0, staffY + h.barNumY, h.barNum);
+
+  // Framed section names: only where a section starts, in a row above the chords.
   line.forEach(({ pm }, j) => {
     if (!pm.tag) return;
-    const x0 = placed.bars[j], ty = staffY + h.chordY;
-    swipe(group, x0 + 2, ty - 16, pm.tagW, 19, colorOf(pm.tag));
-    addText(group, x0 + 8, ty, pm.tag, TAG);
+    const bx = placed.bars[j], by = staffY + h.tagY, bw = pm.tagBoxW;
+    drawTag(group, bx, by, pm.tag, pm.tagLabel, bw);
+    tagBoxes.push({ m: pm.i, ...box(bx, by, bw, TAG_H) });
   });
 
   line.forEach(({ pm }, j) => {
@@ -463,13 +520,13 @@ function drawLine(VF, ctx, { line, placed, h, spans, curves, x, y, k, opts }) {
     for (const tuplet of tuplets) tuplet.setContext(ctx).draw();
 
     // Marks (Fine, D.C. ...) end at the right barline.
-    if (pm.measure.marks?.length) addText(group, x1 - 3 - (pm.gap || 0), staffY + h.markY - 3, pm.measure.marks.join('  '), { size: 18, weight: 700, font: LATIN_FONT }, { 'text-anchor': 'end', 'font-style': 'italic' });
+    if (pm.measure.marks?.length) addText(group, x1 - 3 - (pm.gap || 0), staffY + h.markY - 3, pm.measure.marks.join('  '), MARK, { 'text-anchor': 'end', 'font-style': 'italic' });
   });
 
   drawEndings(group, line, placed, spans, staffY + h.markY);
   drawCurves(group, line, placed, curves, drawn);
   ctx.closeGroup();
-  return { measureBoxes, noteBoxes };
+  return { measureBoxes, noteBoxes, tagBoxes };
 }
 
 function makeNote(VF, it) {
