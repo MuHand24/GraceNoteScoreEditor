@@ -138,10 +138,19 @@ const inBeams = (beams, h) => beams.some(({ a, b, into }) => {
 
 /* ---------- note heads ---------- */
 
-function headBlobs(eroded, w, maxW, maxH) {
+function headBlobs(eroded, w, maxW, maxH, stems = []) {
   const out = [];
   for (const c of components({ width: w, height: HEIGHT, data: eroded })) {
     const bw = c.x1 - c.x0, bh = c.y1 - c.y0;
+    if (bw > maxW * SP || bw > SP * .9 && bh < SP * 1.3) {
+      // two heads a second apart, one on each side of their stem, run into each other
+      const s = bw < SP * 2.2 && stems.find(s => Math.abs(s.x - (c.x0 + c.x1) / 2) < SP * .3 && s.y0 < c.y1 && s.y1 > c.y0);
+      const halves = s ? [p => p % w < s.x, p => p % w >= s.x].map(side => {
+        const part = c.pixels.filter(side), sum = part.reduce((t, p) => [t[0] + p % w, t[1] + (p - p % w) / w], [0, 0]);
+        return { x: sum[0] / part.length, y: sum[1] / part.length };
+      }) : null;
+      if (halves && halves[1].x - halves[0].x > SP * .6 && Math.abs(Math.abs(halves[0].y - halves[1].y) - SP / 2) < SP * .2) { out.push(...halves); continue; }
+    }
     if (bw > maxW * SP) continue;
     let sx = 0; for (const p of c.pixels) sx += p % w;
     const cx = sx / c.pixels.length;
@@ -218,12 +227,12 @@ export function findHeads(ink, w, from, lines, clean, gray) {
   }
   const heads = [];
   const near = (h, r = .75) => heads.some(o => Math.abs(o.x - h.x) < SP * r && Math.abs(o.y - h.y) < SP * .55);
-  const span = (x, y) => {
+  const span = (x, y, mask = ink) => {
     let a = x, b = x; y = Math.round(y); x = Math.round(x);
-    if (!ink[y * w + x]) return 0;
+    if (!mask[y * w + x]) return 0;
     a = b = x;
-    while (a > 0 && ink[y * w + a - 1]) a--;
-    while (b < w - 1 && ink[y * w + b + 1]) b++;
+    while (a > 0 && mask[y * w + a - 1]) a--;
+    while (b < w - 1 && mask[y * w + b + 1]) b++;
     return b - a;
   };
   const run = (x, y) => {
@@ -251,42 +260,71 @@ export function findHeads(ink, w, from, lines, clean, gray) {
   const inRange = h => !inBeam(h) && !inBeams(beams, h) && h.x > from && h.y > TOP - SP * 3.6 && h.y < BOTTOM + SP * 3.6 && ledgersOk(ink, w, h);
   const add = (h, props) => heads.push({ x: h.x, y: h.y, size: 1, ...props });
 
-  const members = []; // heads met along a stem: taken after every head that ends one
-  for (const h of headBlobs(erode(ink, w, ellipse(.43, .29, -22), 2), w, 1.15, .8)) {
+  /**
+   * Can a head met along a stem be one of its chord? It stands over or under the others, or, a second from one of
+   * them, as far on the other side of the stem. A printed sign has an upright stroke of its own.
+   */
+  const belongs = (h, s) => {
+    const others = heads.filter(o => o.stem === s), end = others.find(o => o.dir);
+    if (!end || Math.abs(h.x - end.x) < SP * .35) return true;
+    if (stems.some(o => Math.abs(o.x - s.x) > SP * .25 && Math.abs(o.x - h.x) < SP * .5 && o.y0 < h.y - SP * .3 && o.y1 > h.y + SP * .3)) return false;
+    return Math.abs(Math.abs(h.x - s.x) - Math.abs(end.x - s.x)) < SP * .25
+      && others.some(o => Math.abs(o.x - end.x) < SP * .35 && Math.abs(Math.abs(o.y - h.y) - SP / 2) < SP * .2);
+  };
+  const members = [], hollow = []; // heads met along a stem: taken after every head that ends one
+  const solidMask = erode(ink, w, ellipse(.43, .29, -22), 2);
+  for (const h of headBlobs(solidMask, w, 1.15, .8, stems)) {
     if (!inRange(h) || near(h)) continue;
     // a head is about a space tall; a single beam is only half that
     const height = Math.max(...[-4, -2, 0, 2, 4].map(dx => run(h.x + dx, h.y)));
     if (joinsStems(h)) continue;
-    if (height < SP * .5 || height < SP * .75 && Math.max(span(h.x, h.y - 3), span(h.x, h.y + 3)) > SP * 1.5) continue;
     const a = stemFor(h, stems, 1, .72);
+    // (beside a head along a stem, a thick staff line is not counted as its width)
+    const wide = d => span(h.x, h.y + d, !a && lines.rows.some(r => Math.abs(r - h.y - d) < lines.thick / 2 + 1.5) && chordStem(h, stems) ? clean : ink);
+    if (height < SP * .5 || height < SP * .75 && Math.max(wide(-3), wide(3)) > SP * 1.5) continue;
     if (a) add(h, { ...a, filled: true });
     else { const s = chordStem(h, stems); if (s) members.push([h, { stem: s, dir: null, filled: true }]); }
   }
-  for (const [h, props] of members) if (!near(h)) add(h, props);
+  for (const [h, props] of members) if (!near(h) && belongs(h, props.stem)) add(h, props);
 
   // thin outlines of hollow heads fade out on small scans too: close them with the lighter mask
   const { filled, ovals, holes } = fillHoles(light, w);
-  /** Centre x of the hole(s) inside a blob, or null if it has none. */
-  const holeAt = h => {
+  /** Centre x of the hole(s) inside a blob, or null if it has none. `least`: their area, in squares of a space. */
+  const holeAt = (h, least = .07) => {
     const hs = holes.filter(o => Math.abs((o.x0 + o.x1) / 2 - h.x) < SP * .5 && Math.abs((o.y0 + o.y1) / 2 - h.y) < SP * .55);
     const area = hs.reduce((s, o) => s + o.px.length, 0);
-    return area > SP * SP * .07 ? hs.reduce((s, o) => s + (o.x0 + o.x1) / 2 * o.px.length, 0) / area : null;
+    return area > SP * SP * least ? hs.reduce((s, o) => s + (o.x0 + o.x1) / 2 * o.px.length, 0) / area : null;
   };
-  for (const h of headBlobs(erode(filled, w, ellipse(.43, .29, -22), 3), w, 1.5, .85)) {
+  const hollowMask = erode(filled, w, ellipse(.43, .29, -22), 3), broad = [];
+  for (const h of headBlobs(hollowMask, w, 1.5, .85, stems)) {
     const centre = holeAt(h);
-    if (!inRange(h) || near(h, 1) || centre === null) continue;
+    if (!inRange(h) || near(h, 1)) continue;
+    if (centre === null) {
+      // a ledger line through a head of a chord leaves two slivers of its hole
+      const s = holes.filter(o => Math.abs((o.x0 + o.x1) / 2 - h.x) < SP * .5 && Math.abs((o.y0 + o.y1) / 2 - h.y) < SP * .55).length > 1 && holeAt(h, .05) !== null && chordStem(h, stems);
+      if (s) hollow.push([h, s]);
+      continue;
+    }
     const a = stemFor(h, stems, 1);
     if (a) { add(h, { ...a, filled: false }); continue; }
     const s = chordStem(h, stems);
-    // a chord member only if that stem already ends in a hollow head; otherwise the "stem" may be a barline
-    if (s && heads.some(o => !o.filled && o.dir && o.stem === s)) { add(h, { stem: s, dir: null, filled: false }); continue; }
+    if (s) { hollow.push([h, s]); continue; }
     // whole note: no stem anywhere near, thick left and right walls
     if (stems.some(s => Math.abs(s.x - h.x) < SP * 1.1 && s.y1 - s.y0 > SP * 2.3 && s.y0 < h.y + SP && s.y1 > h.y - SP)) continue;
     const wall = (a, b) => count(clean, w, centre + a * SP, centre + b * SP, h.y - SP * .15, h.y + SP * .15);
     // (a printed accidental, seen as an upright stroke, may stand close on the left)
     const signed = stems.some(s => s.x < centre - SP * .8 && s.x > centre - SP * 2.2 && s.y1 - s.y0 > SP * 1.6 && s.y1 - s.y0 < SP * 3.2 && s.y0 < h.y && s.y1 > h.y);
     if (wall(-.75, -.4) > .5 && wall(.4, .75) > .5 && (signed || wall(-1.3, -1.05) < .3) && wall(1.05, 1.3) < .3) add(h, { filled: false, whole: true });
+    else if (wall(-.75, -.4) > .5 && wall(.4, .75) > .5) broad.push(h);
   }
+  // two whole notes a second apart stand side by side: each is the other's neighbour
+  for (const a of broad) for (const b of broad) {
+    if (b.x - a.x < SP * .9 || b.x - a.x > SP * 1.7 || Math.abs(Math.abs(a.y - b.y) - SP / 2) > SP * .2) continue;
+    for (const h of [a, b]) if (!heads.some(o => Math.hypot(o.x - h.x, o.y - h.y) < SP * .5)) add(h, { filled: false, whole: true });
+  }
+
+  // a chord member only if that stem ends in a hollow head; otherwise the "stem" may be a barline
+  for (const [h, s] of hollow) if (!near(h, 1) && heads.some(o => !o.filled && o.dir && o.stem === s) && belongs(h, s)) add(h, { stem: s, dir: null, filled: false });
 
   // half notes hidden in a blob with what stands before them: look again with the oval holes alone filled
   // (also on the normal mask: in a very small picture the lighter one closes the holes up)
@@ -320,6 +358,28 @@ export function findHeads(ink, w, from, lines, clean, gray) {
     if (count(ink, w, x - SP * .3, x + SP * .3, y - SP * .25, y + SP * .25) > .8 && inRange(h) && !near(h)) add(h, { stem: s, dir: up ? 'up' : 'down', len: Math.abs(end - t.y), filled: true });
     else headless.push({ x: s.x, stem: s });
   }
+  // seconds: a head on the other side of the stem, half a space from one on the usual side
+  for (const h of heads.filter(h => h.stem && h.size === 1)) for (const d of [-SP / 2, SP / 2]) {
+    const s = h.stem, x = 2 * s.x - h.x, y = h.y + d, mask = h.filled ? solidMask : hollowMask;
+    if (y < s.y0 - SP * .3 || y > s.y1 + SP * .6 || heads.some(o => Math.abs(o.x - x) < SP * .5 && Math.abs(o.y - y) < SP * .35)) continue;
+    let n = 0, sx = 0, sy = 0;
+    for (let v = Math.round(y - SP * .2); v <= y + SP * .2; v++) for (let u = Math.round(x - SP * .25); u <= x + SP * .25; u++) if (mask[v * w + u]) { n++; sx += u; sy += v; }
+    if (!n) continue;
+    const second = { x: sx / n, y: sy / n };
+    if (inRange(second) && belongs(second, s) && (h.filled || holeAt(second) !== null)) add(second, { stem: s, dir: null, filled: h.filled });
+  }
+  // what may be one more head along the stem of a note, too unclear to be taken for one
+  const unclear = [];
+  for (const h of heads) {
+    if (!h.dir || h.size < 1) continue;
+    const s = h.stem, tip = h.dir === 'up' ? s.y0 : s.y1, way = Math.sign(tip - h.y);
+    for (let y = h.y + way * SP; (tip - y) * way > SP * 1.9; y += way * SP / 2) {
+      if (heads.some(o => Math.abs(o.x - h.x) < SP * 1.4 && Math.abs(o.y - y) < SP * .8)) continue;
+      let on = 0, all = 0;
+      for (const [u, v] of ellipse(.43, .29, -22)) { all++; on += clean[Math.round(y + v) * w + Math.round(h.x + u)]; }
+      if (h.filled ? on > all * .8 : holeAt({ x: h.x, y }) !== null && on > all * .35) { unclear.push({ x: h.x }); break; }
+    }
+  }
   // only a bar that really carries notes is a beam worth reporting (lyrics and chord diagrams have bars too)
   const owns = s => heads.some(h => h.stem && Math.abs(h.stem.x - s.x) < 4);
   const reported = headless.filter(d => beams.some(({ a, b }) => (a.stem === d.stem && owns(b.stem)) || (b.stem === d.stem && owns(a.stem))));
@@ -336,7 +396,7 @@ export function findHeads(ink, w, from, lines, clean, gray) {
     if (!h.filled || h.size < 1) return false;
     return others.every(o => width(h) <= width(o));
   });
-  return { heads: real, stems, holes, headless: reported };
+  return { heads: real, stems, holes, headless: reported, unclear };
 }
 
 /* ---------- beams, flags, dots ---------- */

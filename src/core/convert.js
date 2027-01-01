@@ -1,6 +1,7 @@
 // Reader output (src/reader) -> Score. Pitches become sounding pitches here.
 import { KEYS, STEPS, midi, keyAlter } from './pitch.js';
 import { newId, newMeasure, newNote } from './score.js';
+import { pitchesOf, withPitches } from './stack.js';
 import { tidyCurves } from './curves.js';
 
 const TOKEN = /^([^/]+)\/([whqest])(\.{0,2})(\*3)?([~()]*)$/;
@@ -52,7 +53,7 @@ export function fromReader(pages, meta = {}) {
   const firstTime = pages.find(p => p.measures.length)?.time ?? meta.time ?? '4/4';
   const measures = [];
   let key = firstKey, time = firstTime, startKey = firstKey, startTime = firstTime;
-  let tonic = tonicMidi(key), lastSystem = null, carried = null; // the pitch a tie carries on
+  let tonic = tonicMidi(key), lastSystem = null, carried = new Map(); // the pitches a tie carries on: "F4" -> alter
   const placed = []; // jianpu pitches, for the choice of octave
 
   pages.forEach((page, pi) => {
@@ -79,27 +80,28 @@ export function fromReader(pages, meta = {}) {
         if (measures.length) measure.time = time; else startTime = time;
       }
       const accidentals = new Map(); // "F4" -> alter, for the rest of this measure
-      for (const token of (src.notes ?? '').split(/\s+/).filter(Boolean)) {
+      const sounding = q => {
+        const at = q.step + q.oct;
+        // jianpu signs are relative to the scale of the key, staff signs are absolute
+        if (q.sign) accidentals.set(at, ACCIDENTAL[q.sign] + (jianpu ? keyAlter(key, q.step) : 0));
+        else if (carried.has(at)) return { step: q.step, alter: carried.get(at), oct: q.oct };
+        return { step: q.step, alter: accidentals.get(at) ?? keyAlter(key, q.step), oct: q.oct };
+      };
+      for (const [i, token] of (src.notes ?? '').split(/\s+/).filter(Boolean).entries()) {
         const t = parse(token);
         if (!t) { measure.warnings.push(`unreadable note "${token}"`); continue; }
-        const note = newNote({ d: t.d, dots: t.dots, tuplet: t.tuplet, slurStart: t.slurStart, slurEnd: t.slurEnd });
+        let note = newNote({ d: t.d, dots: t.dots, tuplet: t.tuplet, slurStart: t.slurStart, slurEnd: t.slurEnd });
         if (t.pitch === 'X') note.slash = true;
         else if (t.pitch !== '0') {
           const q = jianpu ? degree(t.pitch, key, tonic) : written(t.pitch);
           if (!q) { measure.warnings.push(`unreadable note "${token}"`); continue; }
-          const at = q.step + q.oct;
-          let alter;
-          if (q.sign) {
-            // jianpu signs are relative to the scale of the key, staff signs are absolute
-            alter = jianpu ? (q.sign === 'n' ? 0 : ACCIDENTAL[q.sign]) + keyAlter(key, q.step) : ACCIDENTAL[q.sign];
-            accidentals.set(at, alter);
-          } else if (carried?.at === at) alter = carried.alter;
-          else alter = accidentals.get(at) ?? keyAlter(key, q.step);
-          note.p = { step: q.step, alter, oct: q.oct };
+          note.p = sounding(q);
           note.tie = t.tie;
+          const lower = (src.lower?.[i] ?? []).map(written).filter(Boolean);
+          if (lower.length) note = withPitches(note, [note.p, ...lower.map(sounding)]);
           if (jianpu) placed.push(note.p);
         }
-        carried = note.tie ? { at: note.p.step + note.p.oct, alter: note.p.alter } : null;
+        carried = new Map(note.tie ? pitchesOf(note).map(p => [p.step + p.oct, p.alter]) : []);
         measure.notes.push(note);
       }
       measures.push(measure);

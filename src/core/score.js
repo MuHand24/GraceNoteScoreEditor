@@ -1,6 +1,7 @@
 // The score model and its edit functions. Every edit is pure: it returns a new Score that shares
 // whatever did not change. See docs/ARCHITECTURE.md for the shapes.
 import { KEYS, keyOfFifths, midi, interval, transposePitch, transposeChord } from './pitch.js';
+import { mapPitches } from './stack.js';
 
 let counter = 0;
 export const newId = () => Date.now().toString(36) + (counter++).toString(36) + Math.random().toString(36).slice(2, 8);
@@ -196,7 +197,7 @@ export function transposeScore(score, toKey) {
       const localShift = (delta - interval(oldKey, newKey).semis) / 12;
       return {
         ...m, key,
-        notes: m.notes.map(n => n.p ? { ...n, p: transposePitch(n.p, oldKey, newKey, localShift) } : n),
+        notes: m.notes.map(n => mapPitches(n, p => transposePitch(p, oldKey, newKey, localShift))),
         chords: m.chords.map(c => ({ ...c, text: transposeChord(c.text, oldKey, newKey) })),
       };
     }),

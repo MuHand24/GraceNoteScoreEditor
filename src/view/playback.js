@@ -1,6 +1,7 @@
 // Playback order (repeats, endings, D.C./Fine, weekly 歌序) and a small WebAudio player.
 import { noteBeats, measureBeats, expectedBeats } from '../core/score.js';
 import { midi } from '../core/pitch.js';
+import { pitchesOf } from '../core/stack.js';
 import { kindOf } from '../core/sections.js';
 
 // Section spans in printed order: [{tag, from, to}] (to is inclusive). Measures before the first mark have tag null.
@@ -85,22 +86,27 @@ export function playOrder(score, order) {
 }
 
 // Sounding notes as [{at, dur, midi, measure}] in quarter-note beats, ties joined; `starts` lists measure onsets.
+// Notes that sound together also have `level`, so that together they are as loud as one.
 export function buildEvents(score, { order } = {}) {
   const events = [], starts = [];
-  let t = 0, tied = null;
+  let t = 0, tied = new Map(); // midi -> the event a tie holds
   for (const i of playOrder(score, order)) {
     const m = score.measures[i];
     starts.push({ at: t, measure: i });
     let at = t;
     for (const note of m.notes) {
       const dur = noteBeats(note);
-      if (note.p && !note.slash) {
-        const pitch = midi(note.p);
-        let ev = tied && tied.midi === pitch ? tied : null;
+      const pitches = pitchesOf(note).map(midi), held = new Map();
+      for (const pitch of pitches) {
+        let ev = tied.get(pitch);
         if (ev) ev.dur += dur;
-        else events.push(ev = { at, dur, midi: pitch, measure: i });
-        tied = note.tie ? ev : null;
-      } else tied = null;
+        else {
+          events.push(ev = { at, dur, midi: pitch, measure: i });
+          if (pitches.length > 1) ev.level = 1 / Math.sqrt(pitches.length);
+        }
+        if (note.tie) held.set(pitch, ev);
+      }
+      tied = held;
       at += dur;
     }
     t = m.notes.length ? at : t + (expectedBeats(score, i) || 4);
@@ -122,8 +128,9 @@ export function play(score, { tempo, order, onMeasure } = {}) {
     osc.type = 'triangle';
     osc.frequency.value = 440 * 2 ** ((e.midi - 69) / 12);
     g.gain.setValueAtTime(0, a);
-    g.gain.linearRampToValueAtTime(1, a + 0.015);
-    g.gain.exponentialRampToValueAtTime(0.35, Math.max(a + 0.05, b - 0.04));
+    const level = e.level ?? 1;
+    g.gain.linearRampToValueAtTime(level, a + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.35 * level, Math.max(a + 0.05, b - 0.04));
     g.gain.linearRampToValueAtTime(0, b);
     osc.connect(g).connect(master);
     osc.start(a);

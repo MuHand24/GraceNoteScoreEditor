@@ -266,7 +266,8 @@ test('reading a hand-written MuseScore file with eid, measure rest, chord, 2nd v
 
   // Warnings: grace notes, chord of notes, unsupported tuplet, second voice, second staff
   assert.ok(m0.warnings.some(w => /grace/i.test(w)));
-  assert.ok(m0.warnings.some(w => /chord/i.test(w)));
+  assert.ok(!m0.warnings.some(w => /chord/i.test(w))); // every note of a chord is kept
+  assert.ok(m0.notes.some(n => n.lower?.length));
   assert.ok(m0.warnings.some(w => /tuplet/i.test(w)));
   assert.ok(m0.warnings.some(w => /voice/i.test(w)));
   assert.ok(m0.warnings.some(w => /staff/i.test(w)));

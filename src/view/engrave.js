@@ -3,6 +3,8 @@
 // All coordinates are VexFlow units (staff space = 10).
 import { noteBeats, keyAt, timeAt, expectedBeats } from '../core/score.js';
 import { keyAlter } from '../core/pitch.js';
+import { midi } from '../core/pitch.js';
+import { heldPitches, pitchesOf } from '../core/stack.js';
 import { colorOf } from '../core/sections.js';
 import { endingSpans } from './playback.js';
 
@@ -52,6 +54,20 @@ const diatonic = p => p.oct * 7 + STEPS.indexOf(p.step);
 const headY = d => (38 - d) * 5; // relative to the top staff line (F5)
 const validPitch = p => p && STEPS.includes(p.step) && Number.isFinite(p.oct);
 
+/** Columns the accidentals of a stack need: signs less than a sixth apart cannot stand under each other. */
+function signColumns(heads) {
+  const columns = [];
+  for (const { dia, acc } of heads) {
+    if (!acc) continue;
+    const free = columns.find(c => c.at(-1) - dia >= 6);
+    if (free) free.push(dia); else columns.push([dia]);
+  }
+  return columns.length;
+}
+
+/** Heads a step apart: one of them stands on the other side of the stem. */
+const hasSecond = heads => heads.some((h, k) => k && heads[k - 1].dia - h.dia < 2);
+
 export function beatUnit(time) {
   const [n, d] = String(time).split('/').map(Number);
   return d === 8 && n % 3 === 0 ? 1.5 : 1;
@@ -88,7 +104,7 @@ export function measureInfo(score, i) {
 function prepare(score) {
   const ms = score.measures;
   const prepared = [];
-  let prevTie = null;
+  let held = new Map(); // what a tie carries into the next note: "F4" -> alter
   ms.forEach((measure, i) => {
     const key = keyAt(score, i), time = timeAt(score, i);
     const want = expectedBeats(score, i) || 4;
@@ -99,15 +115,22 @@ function prepare(score) {
       const item = { note, m: i, n, at, beats: noteBeats(note) || 0, rest, acc: null, dots: note.dots || 0, d: DUR[note.d] ? note.d : 'q' };
       at += item.beats;
       if (!rest && !note.slash) {
-        const id = note.p.step + note.p.oct, alter = note.p.alter || 0;
-        const current = accState.has(id) ? accState.get(id) : keyAlter(key, note.p.step);
-        const carried = prevTie && prevTie.id === id && prevTie.alter === alter;
-        if (!carried && alter !== current) item.acc = ACC[alter] ?? null;
-        if (!carried) accState.set(id, alter);
-        item.dia = diatonic(note.p);
-        prevTie = note.tie ? { id, alter } : null;
-      } else { item.dia = 34; prevTie = null; }
-      item.up = !note.slash && !rest && item.dia < 34;
+        const tied = new Map();
+        item.heads = pitchesOf(note).map(p => {
+          const id = p.step + p.oct, alter = p.alter || 0;
+          const current = accState.has(id) ? accState.get(id) : keyAlter(key, p.step);
+          const carried = held.get(id) === alter;
+          if (!carried) accState.set(id, alter);
+          if (note.tie) tied.set(id, alter);
+          return { p, dia: diatonic(p), acc: !carried && alter !== current ? ACC[alter] ?? null : null };
+        });
+        item.acc = item.heads[0].acc;
+        item.dia = item.heads[0].dia;
+        item.low = item.heads.at(-1).dia;
+        held = tied;
+      } else { item.dia = item.low = 34; held = new Map(); }
+      // by the head furthest from the middle line
+      item.up = !note.slash && !rest && item.dia + item.low < 68;
       return item;
     });
 
@@ -127,7 +150,7 @@ function prepare(score) {
     }
     flush();
     for (const g of beams) {
-      const far = g.reduce((a, it) => Math.abs(it.dia - 34) > Math.abs(a) ? it.dia - 34 : a, 0);
+      const far = g.flatMap(it => it.dia === it.low ? [it.dia] : [it.dia, it.low]).reduce((a, dia) => Math.abs(dia - 34) > Math.abs(a) ? dia - 34 : a, 0);
       const up = !g[0].note.slash && far < 0;
       g.forEach(it => { it.up = up; it.beamed = true; });
     }
@@ -155,6 +178,11 @@ function prepare(score) {
       const it = c.note;
       c.left = it?.acc ? (it.acc.length > 1 ? 22 : 14) : 0;
       c.right = !it ? 6 : (it.d === 'w' ? 18 : 13) + it.dots * 8 + (it.up && !it.beamed && ['e', 's', 't'].includes(it.d) ? 10 : 0);
+      if (it?.heads?.length > 1) {
+        const signs = it.heads.filter(h => h.acc), second = hasSecond(it.heads);
+        c.left = (signs.length ? signColumns(it.heads) * 11 + 3 + (signs.some(h => h.acc.length > 1) ? 8 : 0) : 0) + (second && !it.up ? 12 : 0);
+        c.right += second && it.up ? 11 : 0;
+      }
       c.lyrics = (it?.note.lyrics || []).map(t => t ? textWidth(t, LYRIC) : 0);
     });
 
@@ -299,10 +327,10 @@ function measureHeights(line, spans, curved, verses, gap) {
   let top = 0, bottom = 40;
   for (const { pm } of line) {
     for (const it of pm.notes) {
-      const y = it.rest || it.note.slash ? 20 : headY(it.dia);
+      const y = it.rest || it.note.slash ? 20 : headY(it.dia), yLow = it.rest || it.note.slash ? 20 : headY(it.low);
       const stem = it.rest || it.d === 'w' ? 8 : 38;
       top = Math.min(top, it.up ? y - stem : y - 7);
-      bottom = Math.max(bottom, it.up || it.rest ? y + 7 : y + stem);
+      bottom = Math.max(bottom, it.up || it.rest ? yLow + 7 : yLow + stem);
       if (curved.has(`${it.m},${it.n}`)) top = Math.min(top, y - 24); // a tie or slur arching above
     }
     if (pm.tuplets.length) top = Math.min(top, -22, ...pm.tuplets.flat().map(it => (it.up ? headY(it.dia) - 56 : headY(it.dia) - 24)));
@@ -412,11 +440,17 @@ function drawLine(VF, ctx, { line, placed, h, spans, curves, x, y, k, opts }) {
       position(VF, note, stave, hx);
       note.setContext(ctx);
       const w = it.d === 'w' ? 17 : 12;
-      drawn.set(`${it.m},${it.n}`, { x: hx, y: it.note.slash || it.rest ? staffY + 20 : staffY + headY(it.dia), up: it.up, w, line: true });
+      drawn.set(`${it.m},${it.n}`, { x: hx, y: it.note.slash || it.rest ? staffY + 20 : staffY + headY(it.dia), yLow: staffY + headY(it.low), up: it.up, w, line: true });
       (it.note.lyrics || []).forEach((t, v) => { if (t) addText(group, hx + w / 2, staffY + h.lyricY + v * 22, t, LYRIC, { 'text-anchor': 'middle' }); });
       const nx = hx - col.left - 4;
       const nw = Math.max(22, (xs[c + 1] ?? x1) - cx - 2);
-      noteBoxes.push({ m: it.m, n: it.n, ...box(nx, staffY - 16, Math.min(nw, 60) + col.left, Math.max(72, h.below - staffY + 12)) });
+      const noteBox = { m: it.m, n: it.n, ...box(nx, staffY - 16, Math.min(nw, 60) + col.left, Math.max(72, h.below - staffY + 12)) };
+      // where each head of a stack is, highest first
+      if (it.heads?.length > 1) {
+        const aside = note.note_heads?.map(o => o.isDisplaced()).reverse() ?? [];
+        noteBox.heads = it.heads.map(({ dia }, k) => box(hx + (aside[k] ? (it.up ? w - 1 : 1 - w) : 0), staffY + headY(dia) - 5, w, 10));
+      }
+      noteBoxes.push(noteBox);
     });
 
     if (!pm.notes.length) {
@@ -441,9 +475,10 @@ function drawLine(VF, ctx, { line, placed, h, spans, curves, x, y, k, opts }) {
 function makeNote(VF, it) {
   const slash = it.note.slash;
   const type = it.rest ? 'r' : slash ? 's' : '';
-  const keys = it.rest ? [it.d === 'w' ? 'd/5' : 'b/4'] : slash ? ['b/4'] : [`${it.note.p.step.toLowerCase()}/${it.note.p.oct}`];
+  const heads = it.rest || slash ? [] : [...it.heads].reverse(); // VexFlow counts from the lowest
+  const keys = it.rest ? [it.d === 'w' ? 'd/5' : 'b/4'] : slash ? ['b/4'] : heads.map(({ p }) => `${p.step.toLowerCase()}/${p.oct}`);
   const note = new VF.StaveNote({ clef: 'treble', keys, duration: DUR[it.d] + type, dots: it.dots, stem_direction: it.up ? 1 : -1 });
-  if (it.acc) note.addModifier(new VF.Accidental(it.acc), 0);
+  heads.forEach(({ acc }, k) => { if (acc) note.addModifier(new VF.Accidental(acc), k); });
   for (let d = 0; d < it.dots; d++) VF.Dot.buildAndAttach([note], { all: true });
   return note;
 }
@@ -477,6 +512,8 @@ export function drawEndings(group, line, placed, spans, y) {
   }
 }
 
+const staffTop = (at, item) => at.y - headY(item.dia);
+
 function drawCurves(group, line, placed, curves, drawn) {
   const inLine = new Set(line.map(({ pm }) => pm.i));
   const startX = placed.bars[0] + line[0].head;
@@ -489,15 +526,34 @@ function drawCurves(group, line, placed, curves, drawn) {
     const ref = pa || pb;
     if (!ref) continue;
     const dir = (pa ? a.up : b.up) ? 1 : -1; // opposite the stem
-    const off = dir * 8;
-    const x1 = pa ? pa.x + pa.w * (tie ? .8 : .5) : startX;
-    const x2 = pb ? pb.x + pb.w * (tie ? .2 : .5) : endX;
-    const y1 = (pa || pb).y + off, y2 = (pb || pa).y + off;
-    const bulge = dir * Math.min(16, 7 + (x2 - x1) * .04);
-    const c1 = x1 + (x2 - x1) * .25, c2 = x1 + (x2 - x1) * .75;
-    el(group, 'path', {
-      d: `M${x1} ${y1} C${c1} ${y1 + bulge} ${c2} ${y2 + bulge} ${x2} ${y2} C${c2} ${y2 + bulge + dir * 3} ${c1} ${y1 + bulge + dir * 3} ${x1} ${y1} Z`,
-      fill: '#000', stroke: '#000', 'stroke-width': .5,
-    });
+    const xa = pa ? pa.x + pa.w * (tie ? .8 : .5) : startX;
+    const xb = pb ? pb.x + pb.w * (tie ? .2 : .5) : endX;
+    // `inner`: between other heads, flat and close to its own, from the side of one head to the side of the other
+    const arc = (dir, ya, yb, inner) => {
+      const [x1, x2] = inner ? [xa + (pa ? pa.w * .25 : 0), xb - (pb ? pb.w * .25 : 0)] : [xa, xb];
+      const c1 = x1 + (x2 - x1) * .25, c2 = x1 + (x2 - x1) * .75, off = dir * (inner ? 2 : 8);
+      const y1 = ya + off, y2 = yb + off, bulge = dir * (inner ? 5 : Math.min(16, 7 + (x2 - x1) * .04));
+      el(group, 'path', {
+        d: `M${x1} ${y1} C${c1} ${y1 + bulge} ${c2} ${y2 + bulge} ${x2} ${y2} C${c2} ${y2 + bulge + dir * 3} ${c1} ${y1 + bulge + dir * 3} ${x1} ${y1} Z`,
+        fill: '#000', stroke: '#000', 'stroke-width': .5,
+      });
+    };
+    const stacked = a.heads?.length > 1 || b.heads?.length > 1;
+    if (!tie || !stacked) {
+      // a slur under a stack starts at its lowest head
+      const side = o => dir > 0 ? o.yLow : o.y;
+      arc(dir, side(pa || pb), side(pb || pa));
+      continue;
+    }
+    // one tie for each pitch both have: the upper half arches up, the lower half down
+    const top = staffTop(ref, pa ? a : b), common = heldPitches(a.note, b.note);
+    const heads = (a.heads.length > 1 ? a : b).heads;
+    for (const { p, dia } of heads) {
+      if (!common.has(midi(p))) continue;
+      const k = heads.findIndex(o => o.p === p), middle = (heads.length - 1) / 2;
+      const other = b.heads.find(o => midi(o.p) === midi(p)) ?? { dia };
+      const ya = top + headY(a.heads.find(o => midi(o.p) === midi(p))?.dia ?? dia), yb = top + headY(other.dia);
+      arc(k < middle ? -1 : k > middle ? 1 : dir, pa ? ya : yb, pb ? yb : ya, k > 0 && k < heads.length - 1);
+    }
   }
 }

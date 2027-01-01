@@ -4,6 +4,7 @@ import { fromReader } from '../core/convert.js';
 import { splitCredits } from '../core/credits.js';
 import { checkBeats, noteBeats, keyAt, timeAt, expectedBeats } from '../core/score.js';
 import { KEYS, midi } from '../core/pitch.js';
+import { mapPitches } from '../core/stack.js';
 import { fromPrinted } from '../core/sections.js';
 import { PAGE_PROMPT, cropPrompt } from './prompt.js';
 
@@ -150,7 +151,7 @@ export function octaveShift(program, ai, pairs) {
   return count > total * .6 ? shift : 0;
 }
 
-const shiftNotes = (notes, semitones) => semitones ? notes.map(n => n.p ? { ...n, p: { ...n.p, oct: n.p.oct + semitones / 12 } } : n) : notes;
+const shiftNotes = (notes, semitones) => semitones ? notes.map(n => mapPitches(n, p => ({ ...p, oct: p.oct + semitones / 12 }))) : notes;
 
 /* ---------- filling what only the model reads ---------- */
 

@@ -1,5 +1,6 @@
 // Pure helpers of the UI (no DOM), tested in test/ui.
 import { KEY_CHOICES, STEPS, midi, keyAlter, interval, transposePitch } from '../core/pitch.js';
+import { mapPitches, pitchesOf } from '../core/stack.js';
 import { noteBeats, checkBeats, newNote, insertMeasure, setMeasure, transposeScore, newId, keyAt } from '../core/score.js';
 import { sectionRanges } from '../view/playback.js';
 
@@ -191,12 +192,17 @@ export function layoutSignature(score) {
   return JSON.stringify([score.key, score.time, score.measures.map((measure, m) => {
     const { id, src, notes, ...rest } = measure;
     const key = keyAt(score, m), written = new Map();
-    return [rest, notes.map(({ id, p, ...note }) => {
+    return [rest, notes.map(({ id, p, lower, ...note }) => {
       if (!p) return [note, null];
-      const at = p.step + p.oct, alter = p.alter || 0;
-      const sign = alter === (written.get(at) ?? keyAlter(key, p.step)) ? '' : alter;
-      written.set(at, alter);
-      return [note, sign];
+      const signs = [p, ...(lower ?? [])].map(({ step, alter = 0, oct }) => {
+        const at = step + oct, sign = alter === (written.get(at) ?? keyAlter(key, step)) ? '' : alter;
+        written.set(at, alter);
+        return sign;
+      });
+      // heads a step apart stand side by side
+      const place = q => q.oct * 7 + STEPS.indexOf(q.step);
+      const wide = (lower ?? []).some((q, i) => place(i ? lower[i - 1] : p) - place(q) < 2);
+      return [note, ...signs, ...(wide ? ['wide'] : [])];
     })];
   })]);
 }
@@ -211,15 +217,19 @@ export const entryNumber = (stamp, last) => stamp ?? last + 1;
 export const VALUE_NAMES = { w: '全', h: '二分', q: '四分', e: '八分', s: '十六分', t: '三十二分' };
 const SIGN = { '-2': '𝄫', '-1': '♭', 0: '', 1: '♯', 2: '𝄪' };
 
+export const pitchName = p => `${p.step}${SIGN[p.alter || 0]}${p.oct}`;
+
 export function noteText(note) {
-  const pitch = note.slash ? '斜線' : note.p ? `${note.p.step}${SIGN[note.p.alter || 0]}${note.p.oct}` : '休止';
+  const pitch = note.slash ? '斜線' : note.p ? pitchesOf(note).map(pitchName).join('+') : '休止';
   const dots = note.dots >= 2 ? '雙附點' : note.dots ? '附點' : '';
   const tuplet = note.tuplet === 3 ? '三連音' : '';
   const marks = [note.tie && '連到下一音', note.slurStart && '圓滑線起', note.slurEnd && '圓滑線止'].filter(Boolean);
   return `${pitch} ${dots}${VALUE_NAMES[note.d]}${tuplet}${marks.length ? `（${marks.join('、')}）` : ''}`;
 }
 
-const sameNote = (a, b) => !!a && !!b && noteText(a) === noteText(b);
+// the AI gives the melody only, so what is stacked under it is no difference
+const melodyText = ({ lower, ...note }) => noteText(note);
+const sameNote = (a, b) => !!a && !!b && melodyText(a) === melodyText(b);
 
 /** Short labels for the two choices of a difference: only the notes that differ. */
 export function diffLabels(program, ai) {
@@ -255,6 +265,8 @@ const WARNINGS = [
   [/key change.*not readable/i, '這裡有轉調，但調號看不清楚，請確認'],
   [/key signature.*differently/i, '這一行的調號讀起來和前面不同，請確認'],
   [/key/i, '調號請確認'],
+  [/tie that only a lower note has/i, '有一條連結線只連到疊音裡下面的音，沒有保留，請確認'],
+  [/a lower note here is uncertain/i, '這裡可能還有一個疊在下面的音，請確認'],
   [/chord:\s*lower notes ignored|chords of notes/i, '這裡有兩個以上的音疊在一起，請確認留下的是主旋律'],
   [/chord/i, '和弦請確認'],
   [/second voice ignored/i, '這裡有第二聲部，只讀了上面的旋律'],
@@ -307,6 +319,24 @@ export function dismissItem(score, item) {
   return { ...score, review: score.review.filter(r => r.id !== item.id) };
 }
 
+/** What is stacked under the melody notes that stay when `next` replaces `old`: index in `next` -> lower pitches. */
+function keptLower(old, next) {
+  const out = new Map();
+  if (!old.some(n => n.lower)) return out;
+  // the longest run of equal melody notes, in order
+  const same = (i, j) => !!old[i].p && !!next[j].p && midi(old[i].p) === midi(next[j].p);
+  const best = Array.from({ length: old.length + 1 }, () => new Array(next.length + 1).fill(0));
+  for (let i = old.length - 1; i >= 0; i--) for (let j = next.length - 1; j >= 0; j--) {
+    best[i][j] = same(i, j) ? best[i + 1][j + 1] + 1 : Math.max(best[i + 1][j], best[i][j + 1]);
+  }
+  for (let i = 0, j = 0; i < old.length && j < next.length;) {
+    if (same(i, j)) { if (old[i].lower) out.set(j, old[i].lower.map(p => ({ ...p }))); i++; j++; }
+    else if (best[i + 1][j] >= best[i][j + 1]) i++;
+    else j++;
+  }
+  return out;
+}
+
 /** Put the AI's notes in (lyrics stay with sung notes). An empty `program` means an extra measure. */
 export function adoptAI(score, item) {
   if (!item.ai) return score;
@@ -349,7 +379,8 @@ export function adoptAI(score, item) {
       entries.push(joined);
     }
     const target = new Map(targets.map((ni, k) => [ni, entries[k] ?? []]));
-    notes = item.ai.map((n, i) => newNote({ ...n, id: undefined, lyrics: target.get(i) ?? [] }));
+    const lower = keptLower(old, item.ai);
+    notes = item.ai.map((n, i) => newNote({ ...n, id: undefined, lyrics: target.get(i) ?? [], ...(lower.has(i) && { lower: lower.get(i) }) }));
   }
   let out = score, m = item.m;
   if (extra) {
@@ -368,7 +399,7 @@ export function transposeReview(before, after) {
   if (!before.review?.length) return after;
   const map = pitchMapper(before, after);
   const at = new Map(before.measures.map((m, i) => [m.id, i]));
-  const move = (list, m) => list && list.map(n => n.p ? { ...n, p: map.to(n.p, m) } : n);
+  const move = (list, m) => list && list.map(n => mapPitches(n, p => map.to(p, m)));
   return {
     ...after,
     review: before.review.map(r => {

@@ -30,6 +30,7 @@ function oval(img, cx, cy, rx, ry, hole = 0) {
 }
 
 const NAMES = ['C4', 'D4', 'E4', 'F4', 'G4', 'A4', 'B4', 'C5'];
+const nameOf = step => 'CDEFGAB'[(step % 7 + 7) % 7] + (4 + Math.floor(step / 7));
 
 /** Anti-aliased rounded stroke from (x0, y0) to (x1, y1) of half-width r. */
 function stroke(img, x0, y0, x1, y1, r, level = 0) {
@@ -306,7 +307,8 @@ function sharp(img, x, y, sp) {
 /**
  * Four staves of five measures; with `naturals`, a natural before every half note. -> { image, measures }
  * Optional staff extensions: `staves`, `perLine`, `time` ('C'|'closedC'|'3/4'), `repeatStart`, `custom`
- * (map of measure index -> { items, triplets, extras }).
+ * (map of measure index -> { items, triplets, extras }). An item may have `stack`: [{ step, acc, column }], more heads
+ * on its stem (`step` itself is the head the stem ends in); seconds go to the other side of the stem.
  */
 export function staffPage({ width = 1654, height = 2339, level = 153, thick = 1.3, naturals = false, staves = 4, perLine = 5, time = null, repeatStart = false, custom = null } = {}) {
   const img = white(width, height), sp = 15.6, left = 93.4, right = width - 93.4, measures = [];
@@ -375,7 +377,8 @@ export function staffPage({ width = 1654, height = 2339, level = 153, thick = 1.
       const beamInfo = new Map();
       for (const [id, grp] of beamGroups) {
         const up = grp[0].stemDir ? grp[0].stemDir === 'up' : grp.reduce((s, p) => s + p.y, 0) / grp.length >= top + 2 * sp;
-        const tipY = up ? Math.min(...grp.map(p => p.y)) - sp * 3.3 : Math.max(...grp.map(p => p.y)) + sp * 3.3;
+        const ys = grp.flatMap(p => [p.step, ...(p.stack ?? []).map(h => h.step)]).map(step => bottom + sp + thick / 2 - step * sp / 2);
+        const tipY = up ? Math.min(...ys) - sp * 3.3 : Math.max(...ys) + sp * 3.3;
         for (const p of grp) p.up = up;
         beamInfo.set(id, { up, tipY, grp });
       }
@@ -388,18 +391,33 @@ export function staffPage({ width = 1654, height = 2339, level = 153, thick = 1.
           continue;
         }
         const half = p.dur === 'h', whole = p.dur === 'w';
+        const ledger = (at, l) => { const ly = bottom + sp + thick / 2 - l * sp / 2; rect(img, at - sp, ly - thick / 2, at + sp, ly + thick / 2, level); };
+        const ledgers = (at, step) => { for (let l = 0; l >= step; l -= 2) ledger(at, l); for (let l = 12; l <= step; l += 2) ledger(at, l); };
         if (p.step === 0) rect(img, p.at - sp, p.y - thick / 2, p.at + sp, p.y + thick / 2, level);
         oval(img, p.at, p.y, sp * .66, sp * .46, half || whole ? .3 : 0);
         if (!whole) {
           const sx = p.up ? p.at + sp * .55 : p.at - sp * .65;
           const b = p.beam !== undefined ? beamInfo.get(p.beam) : null;
-          const tip = b ? b.tipY : (p.up ? p.y - sp * 3.4 : p.y + sp * 3.4);
+          const far = (p.stack ?? []).map(h => bottom + sp + thick / 2 - h.step * sp / 2);
+          const tip = b ? b.tipY : (p.up ? Math.min(p.y, ...far) - sp * 3.4 : Math.max(p.y, ...far) + sp * 3.4);
           p.stemX = sx + .8; p.tipY = tip;
           rect(img, sx, Math.min(p.y, tip), sx + 1.6, Math.max(p.y, tip));
           if (!b && p.dur === 'e') drawFlag(img, sx + 1.6, tip, p.up, sp);
         }
+        if (p.stack) {
+          const sides = new Map([[p.step, 0]]), order = [...p.stack].sort((a, b) => p.up ? a.step - b.step : b.step - a.step);
+          for (const h of [p, ...order]) {
+            if (h === p) { ledgers(p.at, p.step); continue; }
+            const beside = sides.get(h.step + (p.up ? -1 : 1)) === 0, across = beside ? (p.up ? 1 : -1) * sp * (whole ? 1.25 : 1.15) : 0;
+            sides.set(h.step, across);
+            const hy = bottom + sp + thick / 2 - h.step * sp / 2;
+            ledgers(p.at, h.step);
+            oval(img, p.at + across, hy, sp * .66, sp * .46, half || whole ? .3 : 0);
+            if (h.acc) (h.acc === '#' ? sharp : natural)(img, p.at - sp * (1.6 + 1.15 * (h.column ?? 0)) - (p.up ? 0 : sp * (h.clear ?? 0)), hy, sp);
+          }
+        }
         if (p.acc) (p.acc === '#' ? sharp : natural)(img, p.at - sp * (p.accGap ?? 1.6), p.y, sp);
-        const mark = p.mark ?? '', name = NAMES[p.step];
+        const mark = p.mark ?? '', name = nameOf(p.step);
         notes.push(`${name[0]}${p.acc ?? ''}${name.slice(1)}/${p.dur}${p.triplet ? '*3' : ''}${mark}`);
       }
 

@@ -391,6 +391,68 @@ export function chordTop(a, b) {
   return kept;
 }
 
+const LOWER_DOUBT = 'a lower note here is uncertain, check it';
+
+/** Do two heads belong to one place in the music: on one stem, one above the other, or a second side by side? */
+function together(a, b) {
+  if (a.kind !== 'note' || b.kind !== 'note') return false;
+  const dx = Math.abs(a.x - b.x), second = Math.abs(Math.abs(a.y - b.y) - SP / 2) < SP * .2;
+  if (a.stem && a.stem === b.stem || dx < SP * .7) return true;
+  if (!second || a.dur !== b.dur || a.dots !== b.dots) return false;
+  return a.dur === 'w' ? dx < SP * 1.7 : !!a.dir && !!b.dir && a.dir !== b.dir && dx < SP * 1.2;
+}
+
+/**
+ * The heads of one place as one note: the top one, with the others that share its value as `lower` (high to low).
+ * A head on another stem with another value is a second voice. `warn(text)` takes what is to be warned about.
+ */
+export function stackOf(heads, warn) {
+  const kept = heads.reduce(chordTop);
+  if (heads.length < 2) return kept;
+  const value = list => { const o = list.find(o => o.dir) ?? list[0]; return o.dur + Math.max(...list.map(h => h.dots)); };
+  const stems = [...new Set(heads.map(h => h.stem ?? null))].map(stem => heads.filter(h => (h.stem ?? null) === stem));
+  const own = stems.find(list => list.includes(kept)), lower = [];
+  for (const list of stems) {
+    if (list !== own) {
+      // (one stem traced as two strokes is still one)
+      const p = list[0].stem, q = own[0].stem;
+      if (p && q && Math.abs(p.x - q.x) < SP * .25 && p.y0 < q.y1 && q.y0 < p.y1) { lower.push(...list); continue; }
+      if (value(list) !== value(own)) { warn('second voice ignored'); continue; }
+      const dir = l => l.find(h => h.dir)?.dir;
+      if (!dir(list) || !dir(own) || dir(list) === dir(own)) { warn(LOWER_DOUBT); continue; }
+    }
+    lower.push(...list.filter(h => h !== kept));
+  }
+  const steps = new Set([stepOf(kept.y)]);
+  kept.lower = lower.sort((a, b) => a.y - b.y).filter(h => {
+    const step = (BOTTOM - h.y) / (SP / 2);
+    if (steps.has(Math.round(step))) return false;
+    if (Math.abs(step - Math.round(step)) > .38) { warn(LOWER_DOUBT); return false; }
+    return steps.add(Math.round(step));
+  });
+  return kept;
+}
+
+/** Signs before a stack stand in several columns: each goes to the head at its own height. */
+function stackSigns(clean, w, blobs, heads, used, small, inBar) {
+  for (const h of heads) {
+    const stack = heads.filter(o => o === h || h.stem && o.stem === h.stem || h.whole && o.whole && Math.abs(o.x - h.x) < SP * 1.7);
+    if (stack.length < 2) continue;
+    h.left = Math.min(...stack.map(o => o.x));
+    h.stack = stack;
+    if (stack[0] !== h) continue;
+    let edge = h.left - SP * .45;
+    const near = blobs.filter(b => b.x1 <= edge && b.x1 > edge - SP * 4 && stack.some(o => Math.abs(cy(b) - o.y) < SP * 1.1));
+    for (const b of near.sort((p, q) => q.x1 - p.x1)) {
+      if (used.has(b) || inBar(cx(b)) || b.x1 < edge - SP * 1.65) continue;
+      const a = accidental(clean, w, b) || (small && accidental(clean, w, b, .7));
+      if (!a) continue;
+      const to = stack.filter(o => !o.acc && Math.abs(a.y - o.y) < SP * .45).sort((p, q) => Math.abs(a.y - p.y) - Math.abs(a.y - q.y))[0];
+      if (to) { to.acc = a.type; used.add(b); edge = Math.min(edge, b.x0); }
+    }
+  }
+}
+
 /** Read every symbol on one staff. */
 /** `hinted`: the time signature is known from elsewhere, so a page that prints none is to be expected. */
 function readStaffLine(img, staff, first, hinted) {
@@ -417,7 +479,9 @@ function readStaffLine(img, staff, first, hinted) {
 
   // accidentals printed next to notes
   const used = new Set();
+  stackSigns(clean, w, blobs, heads, used, first, inBar);
   for (const h of heads) {
+    if (h.left !== undefined) continue;
     const cands = blobs.filter(b => !used.has(b) && b.x1 <= h.x - SP * .45 && b.x1 > h.x - SP * 2.1 && Math.abs(cy(b) - h.y) < SP * 1.1);
     for (const b of cands.sort((p, q) => q.x1 - p.x1)) {
       // introductions are often printed small
@@ -426,13 +490,34 @@ function readStaffLine(img, staff, first, hinted) {
     }
   }
 
+  // a ledger line joins the sign of a stacked note to its head: look at the sign without the line
+  for (const h of heads) {
+    if (!h.stack || h.acc || h.y > TOP - SP * .8 && h.y < BOTTOM + SP * .8) continue;
+    const x0 = Math.max(0, Math.round(h.left - SP * 2.6)), cw = Math.round(h.left - SP * .62) - x0, crop = new Uint8Array(cw * HEIGHT);
+    for (let y = Math.max(0, Math.round(h.y - SP * 2.2)); y < Math.min(HEIGHT, h.y + SP * 2); y++) for (let x = 0; x < cw; x++) crop[y * cw + x] = clean[y * w + x0 + x];
+    for (let line = h.y < MID ? TOP - SP : BOTTOM + SP; line > SP && line < HEIGHT - SP; line += h.y < MID ? -SP : SP) for (let x = 0; x < cw; x++) {
+      // only the line itself: what crosses it goes on above or below
+      const from = Math.round(line - SP * .25), to = Math.round(line + SP * .25);
+      if (crop[(from - 1) * cw + x] || crop[(to + 1) * cw + x]) continue;
+      for (let y = from; y <= to; y++) crop[y * cw + x] = 0;
+    }
+    for (const b of components({ width: cw, height: HEIGHT, data: crop }).sort((p, q) => q.x1 - p.x1)) {
+      const a = b.area > 6 && accidental(crop, cw, b);
+      if (!a || Math.abs(a.y - h.y) > SP * .4 || h.stack.some(o => Math.abs(a.y - o.y) < Math.abs(a.y - h.y))) continue;
+      if ([...used].some(u => u.x0 < x0 + b.x1 && u.x1 > x0 + b.x0 && u.y0 < b.y1 && u.y1 > b.y0)) continue;
+      h.acc = a.type;
+      break;
+    }
+  }
+
   // an accidental can touch its note or a neighbouring stem, or be small: look for its two upright strokes
   const odd = [];
   // small thin signs in an introduction break up at the normal threshold
   const faint = first ? removeLines({ w, ink: Uint8Array.from(strip.gray, g => g < 190 ? 1 : 0) }, { ...lines, thick: lines.thick + 1 }) : null;
   for (const h of heads) {
-    if (h.acc || h.x - SP * 2 < from) continue;
-    const x0 = Math.round(h.x - SP * 2), y0 = Math.round(h.y - SP * 1.7), cw = Math.round(SP * 1.3), crop = new Uint8Array(cw * HEIGHT);
+    const at = h.left ?? h.x; // before the whole stack
+    if (h.acc || at - SP * 2 < from) continue;
+    const x0 = Math.round(at - SP * 2), y0 = Math.round(h.y - SP * 1.7), cw = Math.round(SP * 1.3), crop = new Uint8Array(cw * HEIGHT);
     for (let y = Math.max(0, y0); y < Math.min(HEIGHT, y0 + SP * 3.4); y++) for (let x = 0; x < cw; x++) crop[y * cw + x] = clean[y * w + x0 + x];
     const v = verticals(crop, cw, SP * (h.size < 1 || first ? 1 : 1.2)).filter(s => s.y1 - s.y0 < SP * 3.1);
     for (let i = v.length - 2; i >= 0 && !h.acc; i--) { // the pair nearest the head first
@@ -442,7 +527,9 @@ function readStaffLine(img, staff, first, hinted) {
       for (let y = top; y < bottom; y++) for (let x = l.xb + 1; x < r.xa; x++) ink += crop[y * cw + x];
       const share = ink / (Math.max(1, gap - 1) * Math.max(1, bottom - top));
       if (gap < 3 || gap > SP * .6 || bottom - top < SP * .7 || Math.abs(mid - h.y) > SP * .4 || share < .15 || share > .8) continue;
-        h.acc = r.y1 - l.y1 > SP * .25 ? 'n' : '#';
+      // (not the sign of another head of the stack)
+      if (h.stack && (h.stack.some(o => Math.abs(mid - o.y) < Math.abs(mid - h.y)) || [...used].some(b => b.x0 < x0 + r.xb && b.x1 > x0 + l.xa && b.y0 < bottom && b.y1 > top))) continue;
+      h.acc = r.y1 - l.y1 > SP * .25 ? 'n' : '#';
     }
     if (h.acc || !faint) continue;
     // a small natural: two strokes about half a space apart, the right one hanging lower, joined by two bars
@@ -455,7 +542,8 @@ function readStaffLine(img, staff, first, hinted) {
   }
   for (const h of heads) {
     if (h.acc) continue;
-    const thing = blobs.find(b => !used.has(b) && b.x1 <= h.x - SP * .55 && b.x1 > h.x - SP * 1.5 && b.y1 - b.y0 > SP * 1.3 && b.y1 - b.y0 < SP * 3.4 &&
+    const at = h.left ?? h.x;
+    const thing = blobs.find(b => !used.has(b) && b.x1 <= at - SP * .55 && b.x1 > at - SP * 1.5 && b.y1 - b.y0 > SP * 1.3 && b.y1 - b.y0 < SP * 3.4 &&
       b.x1 - b.x0 > SP * .3 && b.x1 - b.x0 < SP * 1.3 && Math.abs(cy(b) - h.y) < SP * .8 && !restType(clean, w, b) && !inBar(cx(b)) &&
       !heads.some(o => o.x > b.x0 - SP * .5 && o.x < b.x1 + SP * .5) && !stems.some(s => s.x >= b.x0 - 2 && s.x <= b.x1 + 1 && heads.some(o => o.stem === s)));
     if (thing) odd.push(h.x);
@@ -497,7 +585,7 @@ function readStaffLine(img, staff, first, hinted) {
   }
   events.sort((a, b) => a.x - b.x || a.y - b.y);
   const doubts = found.headless.filter(d => d.x > from).map(d => ({ x: d.x, text: 'a beamed stem has no note head, check this measure' }))
-    .concat(odd.map(x => ({ x, text: 'unidentified sign before a note (accidental?), check it' })));
+    .concat(odd.map(x => ({ x, text: 'unidentified sign before a note (accidental?), check it' })), found.unclear.map(({ x }) => ({ x, text: LOWER_DOUBT })));
 
   // "C" closed up by a small scan looks like a whole note, but nothing can follow a whole note in its measure,
   // and nothing else stands between the key signature and an immediate bar or repeat sign
@@ -659,20 +747,13 @@ function readPage(img, hints) {
       if (timeChange) currentTime = timeChange;
       const close = seg.close;
       const [num, den] = currentTime.split('/').map(Number), expected = num * 4 / den;
-      // chords: notes on one stem (or aligned whole notes) keep only the top head
+      // chords: the heads of one place are one note, the top one, with the others under it
       const out = [], chordWarnings = [];
       const voice = upperVoice(st, seg.xa, seg.xb, inside, expected);
       if (voice) { inside = voice; chordWarnings.push('second voice ignored'); }
-      for (const e of inside) {
-        const prev = out[out.length - 1];
-        if (prev && prev.kind === 'note' && e.kind === 'note' && (e.stem && e.stem === prev.stem || Math.abs(e.x - prev.x) < SP * .7)) {
-          const text = 'chord: lower notes ignored, check that the kept note is the top one';
-          if (!chordWarnings.includes(text)) chordWarnings.push(text);
-          out[out.length - 1] = chordTop(prev, e);
-          continue;
-        }
-        out.push(e);
-      }
+      const places = [];
+      for (const e of inside) if (places.at(-1)?.some(o => together(o, e))) places.at(-1).push(e); else places.push([e]);
+      for (const heads of places) out.push(stackOf(heads, text => chordWarnings.push(text)));
       const triplets = out.length ? findTriplets(st, { from: skip, to: seg.xb, beats: expected, events: out }) : Object.assign([], { doubts: [] });
       for (const t of triplets) {
         for (const e of t.events) e.triplet = true;
@@ -725,7 +806,7 @@ function readPage(img, hints) {
     const { e: a, m: mA } = flat[i];
     if (mA !== accMeasure) { accMeasure = mA; measAccs.clear(); }
     const pA = resolve(flat[i], carriedAcc);
-    if (pA && a.acc) measAccs.set(pA.name, pA.alter);
+    if (pA) for (const h of [a, ...a.lower ?? []]) if (h.acc) measAccs.set(pitchName(stepOf(h.y)), ACC_VAL[h.acc]);
     carriedAcc = null;
     if (i + 1 >= flat.length) break;
     const { e: b, m: mB } = flat[i + 1];
@@ -738,7 +819,13 @@ function readPage(img, hints) {
       const st = read[a.line];
       const skipArc = st.tupletArcs.find(t => t.events.includes(a) && t.events.includes(b));
       const skipSide = skipArc ? (skipArc.above ? -1 : 1) : 0;
-      joinedUp = tied(st, a, b) || same && shortTie(st, a, b) || same && !![[.65, .65], [1.05, 1.05], [1.15, .2]].some(([l, r]) => arcFit(st, a, b, l, r, skipSide));
+      const held = (a, b) => tied(st, a, b) || shortTie(st, a, b) || [[.65, .65], [1.05, 1.05], [1.15, .2]].some(([l, r]) => arcFit(st, a, b, l, r, skipSide));
+      joinedUp = same ? held(a, b) : tied(st, a, b);
+      // the same stack twice: the curve under its lowest notes ties it as well as the one over the top ones
+      const la = a.lower?.at(-1), lb = b.lower?.at(-1);
+      if (same && !joinedUp && la && lb && a.lower.length === b.lower.length && a.lower.every((h, k) => stepOf(h.y) === stepOf(b.lower[k].y) && !b.lower[k].acc)) {
+        joinedUp = held({ ...a, y: la.y }, { ...b, y: lb.y });
+      }
     } else {
       const out = leaves(read[a.line], a), inc = arrives(read[b.line], b);
       joinedUp = same ? out || inc : out && inc;
@@ -784,16 +871,19 @@ function readPage(img, hints) {
     if (m && !m.warnings.includes(text)) m.warnings.push(text);
   }
 
+  const written = h => (p => p[0] + h.acc + p.slice(1))(pitchName(stepOf(h.y)));
   for (const m of measures) {
     const list = flat.filter(f => f.m === m).map(f => f.e);
     let beats = 0;
     const tokens = list.map(e => {
       beats += BEATS[e.dur] * [1, 1.5, 1.75][e.dots] * (e.triplet ? 2 / 3 : 1);
-      const pitch = e.kind === 'rest' ? '0' : e.kind === 'slash' ? 'X' : (p => p[0] + e.acc + p.slice(1))(pitchName(stepOf(e.y)));
+      const pitch = e.kind === 'rest' ? '0' : e.kind === 'slash' ? 'X' : written(e);
       const mark = (e.tie ? '~' : '') + (e.open ? '(' : e.close ? ')' : '');
       return `${pitch}/${e.dur}${'.'.repeat(e.dots)}${e.triplet ? '*3' : ''}${mark}`;
     });
     m.notes = tokens.join(' ');
+    // notes stacked under those of `notes`, as written, high to low; only where there are any
+    if (list.some(e => e.lower?.length)) m.lower = list.map(e => e.lower?.length ? e.lower.map(written) : null);
     m.xs = list.map(e => Math.round(read[e.line].strip.toPage(e.x, MID).x));
     const [num, den] = m.time.split('/').map(Number), full = num * 4 / den;
     if (Math.abs(beats - full) > 1e-6) m.warnings.push(`beats ${+beats.toFixed(3)}, expected ${full}`);
