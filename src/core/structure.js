@@ -1,6 +1,7 @@
 // Which bars begin the verse, the chorus and so on, worked out from the music and the words. Pure.
 // Only what several signs agree on is named: a missing name is quickly added, a wrong one misleads.
 import { KEYS, midi } from './pitch.js';
+import { kindOf } from './sections.js';
 import { noteBeats, measureBeats, expectedBeats, keyAt } from './score.js';
 
 const SLOTS = 4; // steps a beat, for comparing bars
@@ -106,12 +107,13 @@ function repeatsOf(bars) {
 const SURE = 4, CLEAR = 1; // what a chorus has to reach, and the lead it needs over the other part
 
 /**
- * score -> [{ m, tag }], in order; [] where the music does not say. Marks that are there already are not looked at.
+ * score -> [{ m, tag }], in order; [] where the music does not say. Marks that are there already are not looked at;
+ * those in `printed` are taken as true: a chorus among them is the chorus, a pre-chorus comes before it, a bridge after.
  * The verse begins with the words. A chorus needs several signs that agree: the words going from several lines to
  * one, a sign in the print, new music after the verse has come back, music that itself comes back, a higher
  * melody, the words of the title, an even number of phrases. `trace` is told what was weighed.
  */
-export function guessSections(score, trace) {
+export function guessSections(score, printed = [], trace) {
   const bars = barsOf(score), { length } = bars;
   const sung = bars.map(b => b.verses > 0);
   const first = sung.indexOf(true), last = sung.lastIndexOf(true);
@@ -186,25 +188,33 @@ export function guessSections(score, trace) {
     return e;
   };
   trace?.({ candidates, places, verse, again, starts, chorusIsFirst });
+  // what is printed is known: where the chorus is, or what it stands after and before
+  const told = kind => { const s = printed.find(s => kindOf(s.tag) === kind); return s ? startAt.get(s.m + 1)?.from.bar === s.m ? s.m + 1 : s.m : null; };
+  const known = told('C'), lead = told('PC'), end = told('B');
+  const open = places.filter(p => (lead === null || p.b >= lead + LEAST) && (end === null || p.b <= end - LEAST));
   // the first good place. Without a printed sign a better one after it counts more: with a sign, or by a clear
   // lead; when it is only a little better, either could be the chorus
-  let chosen = places[0] ?? null;
-  const near = chosen && !chosen.sign ? places.filter(p => p.b <= chosen.b + 10) : [];
+  let chosen = open[0] ?? null;
+  const near = chosen && !chosen.sign ? open.filter(p => p.b <= chosen.b + 10) : [];
   const better = near.find(p => p.sign && p.score > chosen.score) ?? near.reduce((a, p) => p.score > (a ?? chosen).score ? p : a, null);
   if (better) chosen = better.sign || better.score >= chosen.score + 1.5 ? better : null;
-  let chorus = chosen?.b ?? null;
-  const fine = chorus !== null && bars[chorus - 1].m.end === 'final';
+  let chorus = known ?? chosen?.b ?? null;
+  if (known !== null && known < verse + LEAST) return out; // it opens the song: what follows is anyone's guess
+  const fine = known === null && chorus !== null && bars[chorus - 1].m.end === 'final';
   // the piece ends before this part, which then leads back to the beginning
   if (fine && named(textOf(verse, chorus))) { mark(verse, 'C'); mark(chorus, 'V'); return out; }
   mark(verse, 'V');
   if (chorus === null || fine) return out;
-  const second = places.find(p => p.sign && p.b >= chorus + 6);
+  const verseOver = b => repeats.some(r => r.from <= verse && r.to >= b - 3 && r.to < b + 1);
+  const second = known === null && lead === null && open.find(p => p.sign && p.b >= chorus + 6);
+  const before = known !== null && places.find(p => p.b <= known - LEAST && verseOver(p.b));
+  if (before && chorusIsFirst(before.b, known) <= -CLEAR) mark(before.b, 'PC');
   if (second) {
     const e = chorusIsFirst(chorus, second.b);
     if (Math.abs(e) < CLEAR) return out;
     if (e < 0) {
       // what stands between a verse that is over (played twice) and the chorus
-      if (repeats.some(r => r.from <= verse && r.to >= chorus - 3 && r.to < chorus + 1)) mark(chorus, 'PC');
+      if (verseOver(chorus)) mark(chorus, 'PC');
       chorus = second.b;
     }
   }
@@ -213,7 +223,7 @@ export function guessSections(score, trace) {
   // ---------- after the chorus ----------
   const SAME = 6; // characters in a row that are no accident
   const refrain = textOf(chorus, length).slice(0, 12), later = starts.filter(s => s.sign && s.b >= chorus + 7 && sung[s.b] && !inside(s.b) && !bars[s.b].m.ending && bars[s.b - 1].m.ending !== 1);
-  let bridge = null;
+  let bridge = end !== null && end >= chorus + LEAST ? end : null;
   for (const { b } of later) {
     const text = textOf(b, length).slice(0, 16);
     if (common(text, refrain) >= SAME) {
@@ -230,25 +240,62 @@ export function guessSections(score, trace) {
 }
 
 export const GUESSED = '段落是自動判斷的，請確認';
+export const COMPLETED = '沒有印名稱的段落是自動判斷的，請確認';
 
-/** The score with these section marks in place of those it has, and without the request to check guessed ones. */
+/** The score with these section marks in place of those it has, and without the requests to check guessed ones. */
 export function withSections(score, sections) {
   const tags = new Map(sections.map(s => [s.m, s.tag]));
   return {
     ...score, measures: score.measures.map((m, i) => {
-      const section = tags.get(i) ?? null, asked = m.warnings?.includes(GUESSED);
+      const section = tags.get(i) ?? null, asked = m.warnings?.some(w => w === GUESSED || w === COMPLETED);
       if ((m.section ?? null) === section && !asked) return m;
-      return { ...m, section, ...(asked && { warnings: m.warnings.filter(w => w !== GUESSED) }) };
+      return { ...m, section, ...(asked && { warnings: m.warnings.filter(w => w !== GUESSED && w !== COMPLETED) }) };
     }),
   };
 }
 
-/** After an import: sections for a score on which none was read, with one request to check them. */
+/** The marks a score has: [{ m, tag }]. */
+export const sectionsOf = score => score.measures.flatMap((m, i) => m.section ? [{ m: i, tag: m.section }] : []);
+
+/**
+ * What a guess adds to the marks a score has: [{ m, tag }], of kinds it has nowhere, away from every mark and
+ * only where they make sense beside them. Without any marks the whole guess.
+ */
+export function missingSections(score) {
+  const has = sectionsOf(score);
+  if (!has.length) return guessSections(score);
+  const kinds = new Set(has.map(s => kindOf(s.tag))), out = [];
+  const all = () => [...has, ...out];
+  const first = (...of) => Math.min(...all().filter(s => of.includes(kindOf(s.tag))).map(s => s.m)); // Infinity: none
+  for (const s of guessSections(score, has)) {
+    if (kinds.has(kindOf(s.tag)) || has.some(o => Math.abs(o.m - s.m) < LEAST)) continue;
+    const fits = {
+      I: () => has.every(o => o.m > s.m),
+      V: () => s.m < first('C', 'PC', 'B', 'Tag', 'O'),
+      PC: () => s.m < first('C', 'B') && !(s.m < first('V') && first('V') < Infinity),
+      C: () => s.m < first('B', 'Tag', 'O') && !(s.m < first('V') && first('V') < Infinity) && !(s.m < first('PC') && first('PC') < Infinity),
+      B: () => s.m > first('C'),
+      Tag: () => s.m > first('C'),
+      // played at the end, unless it is the end of something played, or something is printed after it
+      Int: () => has.every(o => o.m < s.m) && !['I', 'Int', 'O'].includes(kindOf(has.at(-1).tag)),
+      O: () => has.every(o => o.m < s.m) && !['I', 'Int', 'O'].includes(kindOf(has.at(-1).tag)),
+    }[s.tag];
+    if (fits()) out.push(s);
+  }
+  return out;
+}
+
+/** The score with these marks beside those it has; those stay as they are. */
+export function addSections(score, sections) {
+  const tags = new Map(sections.map(s => [s.m, s.tag]));
+  return sections.length ? { ...score, measures: score.measures.map((m, i) => tags.has(i) && !m.section ? { ...m, section: tags.get(i) } : m) } : score;
+}
+
+/** After an import: the sections no name was read for, with one request to check them. */
 export function fillSections(score) {
-  if (score.measures.some(m => m.section)) return score;
-  const found = guessSections(score);
+  const found = missingSections(score);
   if (!found.length) return score;
-  const out = withSections(score, found), first = out.measures[found[0].m];
-  first.warnings = [...first.warnings ?? [], GUESSED]; // a copy made just now
+  const out = addSections(score, found), first = out.measures[found[0].m];
+  first.warnings = [...first.warnings ?? [], sectionsOf(score).length ? COMPLETED : GUESSED]; // a copy made just now
   return out;
 }
