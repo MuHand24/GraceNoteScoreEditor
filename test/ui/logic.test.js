@@ -256,3 +256,8 @@ test('a reading with no note in it holds no music', () => {
   assert.equal(L.hasMusic(score([{ notes: [] }, { notes: [{ p: { step: 'C', alter: 0, oct: 4 } }] }])), true);
   assert.equal(L.hasMusic(score([{ notes: [{ p: null, slash: true }] }])), true);
 });
+
+test('triplet reader warnings map to Traditional Chinese', () => {
+  assert.equal(L.warningText('triplet here is uncertain, check it'), '三連音請確認');
+  assert.equal(L.warningText('this measure may contain a triplet, check it'), '這小節可能有三連音，請確認');
+});

@@ -31,6 +31,240 @@ function oval(img, cx, cy, rx, ry, hole = 0) {
 
 const NAMES = ['C4', 'D4', 'E4', 'F4', 'G4', 'A4', 'B4', 'C5'];
 
+/** Anti-aliased rounded stroke from (x0, y0) to (x1, y1) of half-width r. */
+function stroke(img, x0, y0, x1, y1, r, level = 0) {
+  const dx = x1 - x0, dy = y1 - y0, len2 = dx * dx + dy * dy;
+  const xa = Math.max(0, Math.floor(Math.min(x0, x1) - r - 1));
+  const xb = Math.min(img.width - 1, Math.ceil(Math.max(x0, x1) + r + 1));
+  const ya = Math.max(0, Math.floor(Math.min(y0, y1) - r - 1));
+  const yb = Math.min(img.height - 1, Math.ceil(Math.max(y0, y1) + r + 1));
+  for (let y = ya; y <= yb; y++) for (let x = xa; x <= xb; x++) {
+    const px = x + .5 - x0, py = y + .5 - y0;
+    const t = len2 > 0 ? Math.max(0, Math.min(1, (px * dx + py * dy) / len2)) : 0;
+    const d = Math.hypot(px - t * dx, py - t * dy);
+    if (d >= r + .8) continue;
+    const cover = d <= r - .4 ? 1 : Math.max(0, Math.min(1, (r + .8 - d) / 1.2));
+    const k = y * img.width + x;
+    img.data[k] = Math.min(img.data[k], Math.round(255 - (255 - level) * cover));
+  }
+}
+
+/** Anti-aliased polyline with optional horizontal shear (positive slant leans top right). */
+function polyline(img, pts, r, { slant = 0, cy = 0, level = 0 } = {}) {
+  const map = ([x, y]) => [x + slant * (cy - y), y];
+  for (let i = 0; i + 1 < pts.length; i++) {
+    const [x0, y0] = map(pts[i]), [x1, y1] = map(pts[i + 1]);
+    stroke(img, x0, y0, x1, y1, r, level);
+  }
+}
+
+/** Sampled elliptical arc as a polyline. */
+function arcPts(cx, cy, rx, ry, a0, a1, steps = 20) {
+  const pts = [];
+  for (let i = 0; i <= steps; i++) {
+    const a = a0 + (a1 - a0) * i / steps;
+    pts.push([cx + rx * Math.cos(a), cy + ry * Math.sin(a)]);
+  }
+  return pts;
+}
+
+/** Draw a "3" centred at (cx, cy) of height h in two styles: 'serif' (bold serif) or 'sans'. */
+export function drawThree(img, cx, cy, h, { style = 'serif', slant = .25, level = 0 } = {}) {
+  const w = h * .58, r = Math.max(1.1, h * (style === 'serif' ? .085 : .075));
+  const opts = { slant, cy, level };
+  if (style === 'serif') {
+    const topArc = arcPts(cx - w * .04, cy - h * .24, w * .44, h * .23, -Math.PI * .78, Math.PI * .52, 18);
+    const botArc = arcPts(cx - w * .02, cy + h * .23, w * .48, h * .25, -Math.PI * .52, Math.PI * .82, 18);
+    polyline(img, topArc, r, opts);
+    polyline(img, botArc, r * 1.05, opts);
+    // thicker right lobes + ball terminals at top-left and bottom-left
+    polyline(img, arcPts(cx + w * .02, cy - h * .24, w * .38, h * .20, -Math.PI * .35, Math.PI * .35, 10), r * 1.15, opts);
+    polyline(img, arcPts(cx + w * .04, cy + h * .23, w * .42, h * .22, -Math.PI * .35, Math.PI * .35, 10), r * 1.2, opts);
+    polyline(img, [[cx - w * .12, cy - h * .01], [cx + w * .14, cy - h * .01]], r * .9, opts);
+    const [tx, ty] = topArc[0], [bx, by] = botArc[botArc.length - 1];
+    stroke(img, tx + slant * (cy - ty), ty, tx + slant * (cy - ty), ty, r * 1.25, level);
+    stroke(img, bx + slant * (cy - by), by, bx + slant * (cy - by), by, r * 1.3, level);
+  } else {
+    const top = [[cx - w * .42, cy - h * .44], [cx + w * .10, cy - h * .44], ...arcPts(cx + w * .05, cy - h * .23, w * .38, h * .21, -Math.PI * .45, Math.PI * .50, 14)];
+    const mid = [[cx - w * .16, cy - h * .02], [cx + w * .12, cy - h * .02]];
+    const bot = [...arcPts(cx + w * .04, cy + h * .22, w * .42, h * .24, -Math.PI * .50, Math.PI * .78, 16)];
+    polyline(img, top, r, opts);
+    polyline(img, mid, r, opts);
+    polyline(img, bot, r, opts);
+  }
+}
+
+/** Draw a simple digit, letter, flat or punctuation glyph centred at (cx, cy) of height h. */
+export function drawGlyph(img, ch, cx, cy, h, { style = 'sans', slant = 0, weight = 1, level = 0 } = {}) {
+  if (ch === '3') return drawThree(img, cx, cy, h, { style, slant, level });
+  const w = h * .58, r = Math.max(1.1, h * .078 * weight), opts = { slant, cy, level };
+  const x0 = cx - w / 2, x1 = cx + w / 2, y0 = cy - h / 2, y1 = cy + h / 2;
+  if (ch === '2') {
+    polyline(img, arcPts(cx, cy - h * .22, w * .46, h * .26, -Math.PI * .85, Math.PI * .15, 14), r, opts);
+    polyline(img, [[cx + w * .44, cy - h * .14], [x0 + w * .05, y1 - r], [x1, y1 - r]], r, opts);
+  } else if (ch === '5') {
+    polyline(img, [[x1 - w * .05, y0 + r], [x0 + w * .08, y0 + r], [x0 + w * .08, cy - h * .04], ...arcPts(cx, cy + h * .22, w * .46, h * .25, -Math.PI * .65, Math.PI * .82, 16)], r, opts);
+  } else if (ch === '7') {
+    polyline(img, [[x0, y0 + r], [x1, y0 + r], [cx - w * .15, y1 - r]], r, opts);
+  } else if (ch === '8') {
+    polyline(img, arcPts(cx, cy - h * .24, w * .42, h * .24, 0, Math.PI * 2, 20), r, opts);
+    polyline(img, arcPts(cx, cy + h * .23, w * .46, h * .25, 0, Math.PI * 2, 20), r, opts);
+  } else if (ch === '0') {
+    polyline(img, arcPts(cx, cy, w * .45, h * .46, 0, Math.PI * 2, 24), r, opts);
+  } else if (ch === '1') {
+    polyline(img, [[cx - w * .22, y0 + h * .18], [cx, y0 + r], [cx, y1 - r]], r, opts);
+  } else if (ch === '4') {
+    polyline(img, [[cx + w * .18, y1 - r], [cx + w * .18, y0 + r], [x0, cy + h * .12], [x1, cy + h * .12]], r, opts);
+  } else if (ch === '6') {
+    polyline(img, arcPts(cx, cy - h * .04, w * .44, h * .44, -Math.PI * .2, -Math.PI * 1.15, 16), r, opts);
+    polyline(img, arcPts(cx, cy + h * .20, w * .44, h * .26, 0, Math.PI * 2, 20), r, opts);
+  } else if (ch === '9') {
+    polyline(img, arcPts(cx, cy - h * .20, w * .44, h * .26, 0, Math.PI * 2, 20), r, opts);
+    polyline(img, arcPts(cx, cy + h * .04, w * .44, h * .44, -Math.PI * .15, Math.PI * .78, 16), r, opts);
+  } else if (ch === 'C') {
+    polyline(img, arcPts(cx + w * .06, cy, w * .48, h * .46, Math.PI * .26, Math.PI * 1.74, 22), r * 1.1, opts);
+  } else if (ch === 'G') {
+    polyline(img, arcPts(cx + w * .04, cy, w * .48, h * .46, Math.PI * .18, Math.PI * 1.74, 22), r, opts);
+    polyline(img, [[cx + w * .05, cy + h * .04], [x1, cy + h * .04], [x1, cy + h * .38]], r, opts);
+  } else if (ch === 'E') {
+    polyline(img, [[x1, y0 + r], [x0 + r, y0 + r], [x0 + r, y1 - r], [x1, y1 - r]], r, opts);
+    polyline(img, [[x0 + r, cy], [x1 - w * .12, cy]], r, opts);
+  } else if (ch === 'B') {
+    polyline(img, [[x0 + r, y0 + r], [x0 + r, y1 - r]], r, opts);
+    polyline(img, arcPts(cx - w * .06, cy - h * .24, w * .44, h * .23, -Math.PI * .5, Math.PI * .5, 14), r, opts);
+    polyline(img, arcPts(cx - w * .04, cy + h * .23, w * .48, h * .24, -Math.PI * .5, Math.PI * .5, 14), r, opts);
+  } else if (ch === 'S') {
+    polyline(img, arcPts(cx, cy - h * .23, w * .42, h * .23, -Math.PI * .15, -Math.PI * 1.5, 14), r, opts);
+    polyline(img, arcPts(cx, cy + h * .23, w * .42, h * .24, -Math.PI * .5, Math.PI * .85, 14), r, opts);
+  } else if (ch === 'J') {
+    polyline(img, [[x0 + w * .2, y0 + r], [x1 - w * .08, y0 + r], [x1 - w * .12, cy + h * .18], ...arcPts(cx - w * .02, cy + h * .22, w * .42, h * .24, 0, Math.PI * .9, 14)], r, opts);
+  } else if (ch === 'Z') {
+    polyline(img, [[x0, y0 + r], [x1, y0 + r], [x0, y1 - r], [x1, y1 - r]], r, opts);
+  } else if (ch === 'b') {
+    polyline(img, [[x0 + w * .18, y0], [x0 + w * .18, y1]], r, opts);
+    polyline(img, arcPts(x0 + w * .22, cy + h * .20, w * .36, h * .26, -Math.PI * .5, Math.PI * .5, 14), r, opts);
+  } else if (ch === '=') {
+    polyline(img, [[x0, cy - h * .14], [x1, cy - h * .14]], r, opts);
+    polyline(img, [[x0, cy + h * .14], [x1, cy + h * .14]], r, opts);
+  } else if (ch === '.') {
+    stroke(img, cx, y1 - r * 1.3, cx, y1 - r * 1.3, r * 1.2, level);
+  }
+}
+
+/** A simple treble clef spanning the staff. */
+function drawClef(img, x, top, sp) {
+  const r = Math.max(1.2, sp * .09);
+  stroke(img, x + sp * 1.0, top - sp * 1.2, x + sp * 1.0, top + sp * 4.9, r);
+  polyline(img, arcPts(x + sp * 1.0, top - sp * .2, sp * .55, sp * 1.0, -Math.PI * .5, Math.PI * .5, 14), r);
+  polyline(img, arcPts(x + sp * 1.0, top + sp * 2.4, sp * .95, sp * 1.3, Math.PI * .4, Math.PI * 2.1, 20), r);
+}
+
+/** Common-time C centred on line 3 (closed = true closes the right opening to simulate a small scan). */
+function drawCommonC(img, cx, top, sp, closed = false) {
+  const cy = top + 2 * sp, rx = sp * .62, ry = sp * .96, r = Math.max(1.4, sp * .12);
+  if (closed) {
+    oval(img, cx, cy, rx * 1.05, ry * .56, .28);
+  } else {
+    polyline(img, arcPts(cx + sp * .05, cy, rx, ry, Math.PI * .24, Math.PI * 1.76, 24), r);
+    // thicker left spine
+    polyline(img, arcPts(cx + sp * .08, cy, rx * .92, ry * .85, Math.PI * .72, Math.PI * 1.28, 12), r * 1.3);
+  }
+}
+
+/** Repeat start sign: thick bar, thin bar, and two dots. */
+function drawRepeatStart(img, x, top, bottom, sp) {
+  const thickW = sp * .42, thinX = x + thickW + sp * .28, thinW = Math.max(1.6, sp * .12);
+  rect(img, x, top, x + thickW, bottom + 1);
+  rect(img, thinX, top, thinX + thinW, bottom + 1);
+  const dx = thinX + thinW + sp * .52, dr = sp * .18;
+  for (const dy of [1.5, 2.5]) stroke(img, dx, top + dy * sp, dx, top + dy * sp, dr);
+  return dx + sp * .5;
+}
+
+/** Eighth rest centred near (cx, top + 2*sp). */
+function drawEighthRest(img, cx, top, sp) {
+  const y0 = top + sp * 1.15, r = Math.max(1.1, sp * .09);
+  stroke(img, cx - sp * .28, y0 + sp * .22, cx - sp * .22, y0 + sp * .22, sp * .22);
+  polyline(img, [[cx - sp * .25, y0 + sp * .32], [cx + sp * .25, y0 + sp * .22], [cx - sp * .12, y0 + sp * 1.75]], r);
+}
+
+/** Quarter rest centred at (cx, top + 2*sp). */
+function drawQuarterRest(img, cx, top, sp) {
+  const y0 = top + sp * .6, r = Math.max(1.2, sp * .11);
+  polyline(img, [
+    [cx - sp * .15, y0], [cx + sp * .30, y0 + sp * .75],
+    [cx - sp * .28, y0 + sp * 1.45], [cx + sp * .25, y0 + sp * 2.15],
+    [cx - sp * .15, y0 + sp * 2.55], [cx + sp * .08, y0 + sp * 2.9],
+  ], r);
+}
+
+/** Eighth-note flag attached to the right of a stem tip. */
+function drawFlag(img, stemX, tipY, up, sp) {
+  const dir = up ? 1 : -1;
+  for (let i = 0; i <= Math.round(sp * .7); i++) {
+    const u = i / (sp * .7);
+    const y = tipY + dir * (u * sp * 1.1);
+    rect(img, stemX + i, Math.min(y, y + dir * sp * .36), stemX + i + 1.4, Math.max(y, y + dir * sp * .36));
+  }
+}
+
+/** Triplet bracket with outer hooks pointing toward the notes and a "3" (or custom label) in the middle gap. */
+function drawTripletBracket(img, xL, xR, yL, yR, above, sp, { style = 'serif', slant = .25, level = 0, drawLabel = null } = {}) {
+  const r = Math.max(.85, sp * .055), dirY = above ? 1 : -1, hook = sp * .55;
+  const cx = (xL + xR) / 2, cy = (yL + yR) / 2, gap = sp * .62;
+  const slope = (yR - yL) / Math.max(1, xR - xL);
+  const yGapL = cy - slope * gap, yGapR = cy + slope * gap;
+  stroke(img, xL, yL, xL, yL + dirY * hook, r, level);
+  stroke(img, xL, yL, cx - gap, yGapL, r, level);
+  stroke(img, cx + gap, yGapR, xR, yR, r, level);
+  stroke(img, xR, yR, xR, yR + dirY * hook, r, level);
+  if (drawLabel) drawLabel(img, cx, cy, sp * 1.05);
+  else drawThree(img, cx, cy, sp * 1.05, { style, slant, level });
+}
+
+/** Slur-like tuplet arc with a "3" in its gap or just outside it. */
+function drawTupletArc(img, xL, xR, yEnd, above, sp, { gap = true, style = 'serif', slant = .25, level = 0 } = {}) {
+  const r = Math.max(.85, sp * .055), dir = above ? -1 : 1, depth = sp * .75;
+  const cx = (xL + xR) / 2, yPeak = yEnd + dir * depth;
+  const sample = (ua, ub) => {
+    const pts = [];
+    for (let i = 0; i <= 18; i++) {
+      const u = ua + (ub - ua) * i / 18;
+      pts.push([xL + (xR - xL) * u, yEnd + dir * depth * 4 * u * (1 - u)]);
+    }
+    return pts;
+  };
+  if (gap) {
+    const g = Math.min(.22, (sp * .65) / Math.max(1, xR - xL));
+    polyline(img, sample(0, .5 - g), r, { level });
+    polyline(img, sample(.5 + g, 1), r, { level });
+    drawThree(img, cx, yPeak, sp * 1.0, { style, slant, level });
+  } else {
+    polyline(img, sample(0, 1), r, { level });
+    drawThree(img, cx, yPeak + dir * sp * .65, sp * 1.0, { style, slant, level });
+  }
+}
+
+/** Simple tie/slur arc between two note positions. */
+function drawCurve(img, xa, xb, ya, yb, above, sp) {
+  const dir = above ? -1 : 1, depth = sp * .6, r = Math.max(.85, sp * .055);
+  const pts = [];
+  for (let i = 0; i <= 20; i++) {
+    const u = i / 20;
+    pts.push([xa + (xb - xa) * u, ya + (yb - ya) * u + dir * depth * 4 * u * (1 - u)]);
+  }
+  polyline(img, pts, r);
+}
+
+/** Ending (volta) bracket with a continuous horizontal roof and a label inside the top-left corner. */
+function drawEndingBracket(img, x0, x1, y, sp, label = '3') {
+  const r = Math.max(.9, sp * .06);
+  stroke(img, x0, y, x0, y + sp * 1.7, r);
+  stroke(img, x0, y, x1, y, r);
+  drawGlyph(img, label, x0 + sp * .8, y + sp * .85, sp * 1.05, { style: 'sans' });
+  drawGlyph(img, '.', x0 + sp * 1.35, y + sp * .85, sp * 1.05, { style: 'sans' });
+}
+
 /** A natural sign centred on the line or space at y. */
 function natural(img, x, y, sp) {
   rect(img, x, y - sp * 1.35, x + 1.6, y + sp * .7);
@@ -38,28 +272,168 @@ function natural(img, x, y, sp) {
   for (const dy of [-.5, .5]) for (let i = 0; i <= sp * .5; i++) rect(img, x + i, y + dy * sp - i * .25 + 1, x + i + 1.4, y + dy * sp - i * .25 + sp * .28 + 1);
 }
 
-/** Four staves of five measures; with `naturals`, a natural before every half note. -> { image, measures } */
-export function staffPage({ width = 1654, height = 2339, level = 153, thick = 1.3, naturals = false } = {}) {
+/**
+ * Four staves of five measures; with `naturals`, a natural before every half note. -> { image, measures }
+ * Optional staff extensions: `staves`, `perLine`, `time` ('C'|'closedC'|'3/4'), `repeatStart`, `custom`
+ * (map of measure index -> { items, triplets, extras }).
+ */
+export function staffPage({ width = 1654, height = 2339, level = 153, thick = 1.3, naturals = false, staves = 4, perLine = 5, time = null, repeatStart = false, custom = null } = {}) {
   const img = white(width, height), sp = 15.6, left = 93.4, right = width - 93.4, measures = [];
-  for (let s = 0; s < 4; s++) {
+  for (let s = 0; s < staves; s++) {
     const top = 262.3 + s * 179.4, bottom = top + 4 * sp;
     for (let k = 0; k < 5; k++) rect(img, left, top + k * sp, right, top + k * sp + thick, level);
-    const from = left + 70, each = (right - from) / 5;
-    for (let m = 0; m < 5; m++) {
+    let from = left + 70;
+    if (time || repeatStart) {
+      drawClef(img, left + sp * .5, top, sp);
+      from = left + sp * 3.4;
+      if (s === 0 && time) {
+        if (time === 'C' || time === 'closedC') {
+          drawCommonC(img, from + sp * .8, top, sp, time === 'closedC');
+          from += sp * 2.1;
+        } else if (time === '3/4') {
+          drawThree(img, from + sp * .65, top + sp, sp * 1.9, { style: 'sans', slant: 0 });
+          drawGlyph(img, '4', from + sp * .65, top + 3 * sp, sp * 1.9);
+          from += sp * 2.0;
+        }
+      }
+      if (s === 0 && repeatStart) {
+        from = drawRepeatStart(img, from + sp * .3, top, bottom, sp) + sp * .4;
+      }
+    }
+    const each = (right - from) / perLine;
+    for (let m = 0; m < perLine; m++) {
+      const mi = s * perLine + m;
       const x = from + m * each, notes = [];
       rect(img, x + each - thick, top, x + each, bottom + thick, level);
-      for (let n = 0; n < 4; n++) {
-        const half = m === 4 && n > 1;
-        if (half && n === 3) break;
-        const step = (s * 3 + m * 5 + n * 3) % 8, at = x + 30 + n * (each - 40) / 4;
-        const y = bottom + sp + thick / 2 - step * sp / 2; // step 0 is middle C, on its ledger line
-        if (step === 0) rect(img, at - sp, y - thick / 2, at + sp, y + thick / 2, level);
-        oval(img, at, y, sp * .66, sp * .46, half ? .3 : 0);
-        if (half && naturals) natural(img, at - sp * 1.6, y, sp);
-        const up = step < 6;
-        rect(img, up ? at + sp * .55 : at - sp * .65, up ? y - sp * 3.4 : y, up ? at + sp * .55 + 1.6 : at - sp * .65 + 1.6, up ? y : y + sp * 3.4);
-        const name = half && naturals ? `${NAMES[step][0]}n${NAMES[step].slice(1)}` : NAMES[step];
-        notes.push(`${name}/${half ? 'h' : 'q'}`);
+      const spec = custom?.[mi];
+      if (!spec) {
+        for (let n = 0; n < 4; n++) {
+          const half = m === 4 && n > 1;
+          if (half && n === 3) break;
+          const step = (s * 3 + m * 5 + n * 3) % 8, at = x + 30 + n * (each - 40) / 4;
+          const y = bottom + sp + thick / 2 - step * sp / 2; // step 0 is middle C, on its ledger line
+          if (step === 0) rect(img, at - sp, y - thick / 2, at + sp, y + thick / 2, level);
+          oval(img, at, y, sp * .66, sp * .46, half ? .3 : 0);
+          if (half && naturals) natural(img, at - sp * 1.6, y, sp);
+          const up = step < 6;
+          rect(img, up ? at + sp * .55 : at - sp * .65, up ? y - sp * 3.4 : y, up ? at + sp * .55 + 1.6 : at - sp * .65 + 1.6, up ? y : y + sp * 3.4);
+          const name = half && naturals ? `${NAMES[step][0]}n${NAMES[step].slice(1)}` : NAMES[step];
+          notes.push(`${name}/${half ? 'h' : 'q'}`);
+        }
+        measures.push(notes.join(' '));
+        continue;
+      }
+
+      // Custom measure layout (for triplets, rests, curves, and look-alikes).
+      const items = spec.items ?? [];
+      const padL = sp * 1.8, padR = sp * 1.6, usable = each - padL - padR;
+      const placed = items.map((it, idx) => {
+        const at = it.at !== undefined ? x + padL + it.at * usable : x + padL + (idx + .5) * usable / Math.max(1, items.length);
+        const step = it.step ?? 4;
+        const y = it.kind === 'rest' ? top + 2 * sp : bottom + sp + thick / 2 - step * sp / 2;
+        const up = it.stemDir ? it.stemDir === 'up' : step < 6;
+        return { ...it, at, y, up, stemX: null, tipY: null };
+      });
+
+      // Pre-compute shared beam heights for beamed groups.
+      const beamGroups = new Map();
+      for (const p of placed) if (p.beam !== undefined && p.kind !== 'rest') {
+        if (!beamGroups.has(p.beam)) beamGroups.set(p.beam, []);
+        beamGroups.get(p.beam).push(p);
+      }
+      const beamInfo = new Map();
+      for (const [id, grp] of beamGroups) {
+        const up = grp[0].stemDir ? grp[0].stemDir === 'up' : grp.reduce((s, p) => s + p.y, 0) / grp.length >= top + 2 * sp;
+        const tipY = up ? Math.min(...grp.map(p => p.y)) - sp * 3.3 : Math.max(...grp.map(p => p.y)) + sp * 3.3;
+        for (const p of grp) p.up = up;
+        beamInfo.set(id, { up, tipY, grp });
+      }
+
+      for (const p of placed) {
+        if (p.kind === 'rest') {
+          if (p.dur === 'e') drawEighthRest(img, p.at, top, sp);
+          else drawQuarterRest(img, p.at, top, sp);
+          notes.push(`0/${p.dur}${p.triplet ? '*3' : ''}`);
+          continue;
+        }
+        const half = p.dur === 'h', whole = p.dur === 'w';
+        if (p.step === 0) rect(img, p.at - sp, p.y - thick / 2, p.at + sp, p.y + thick / 2, level);
+        oval(img, p.at, p.y, sp * .66, sp * .46, half || whole ? .3 : 0);
+        if (!whole) {
+          const sx = p.up ? p.at + sp * .55 : p.at - sp * .65;
+          const b = p.beam !== undefined ? beamInfo.get(p.beam) : null;
+          const tip = b ? b.tipY : (p.up ? p.y - sp * 3.4 : p.y + sp * 3.4);
+          p.stemX = sx + .8; p.tipY = tip;
+          rect(img, sx, Math.min(p.y, tip), sx + 1.6, Math.max(p.y, tip));
+          if (!b && p.dur === 'e') drawFlag(img, sx + 1.6, tip, p.up, sp);
+        }
+        const mark = p.mark ?? '';
+        notes.push(`${NAMES[p.step]}/${p.dur}${p.triplet ? '*3' : ''}${mark}`);
+      }
+
+      for (const { up, tipY, grp } of beamInfo.values()) {
+        if (grp.length < 2) continue;
+        const x0 = grp[0].stemX - .8, x1 = grp[grp.length - 1].stemX + .8;
+        const hBeam = sp * .42;
+        rect(img, x0, up ? tipY : tipY - hBeam, x1, up ? tipY + hBeam : tipY);
+      }
+
+      for (const p of placed) {
+        if (!p.curveTo) continue;
+        const q = placed[p.curveTo];
+        if (!q) continue;
+        const above = p.curveAbove ?? !p.up;
+        const off = above ? -sp * .7 : sp * .7;
+        drawCurve(img, p.at + sp * .6, q.at - sp * .6, p.y + off, q.y + off, above, sp);
+      }
+
+      for (const tr of spec.triplets ?? []) {
+        const a = placed[tr.from], b = placed[tr.to];
+        const grp = placed.slice(tr.from, tr.to + 1);
+        const above = tr.above ?? true;
+        const style = tr.style ?? 'serif', slant = tr.slant ?? (style === 'serif' ? .26 : 0);
+        const beam = a.beam !== undefined && b.beam === a.beam ? beamInfo.get(a.beam) : null;
+        if (tr.kind === 'bare') {
+          const midX = beam ? (a.stemX + b.stemX) / 2 : (a.at + b.at) / 2;
+          const baseY = beam ? beam.tipY : (above ? Math.min(top, ...grp.map(p => p.tipY ?? p.y)) : Math.max(bottom, ...grp.map(p => p.tipY ?? p.y)));
+          const y3 = above ? Math.min(top - sp * 1.1, baseY - sp * 1.0) : Math.max(bottom + sp * 1.1, baseY + sp * 1.0);
+          if (tr.drawLabel) tr.drawLabel(img, midX, y3, sp * 1.05);
+          else drawThree(img, midX, y3, sp * 1.05, { style, slant });
+        } else if (tr.kind === 'arc' || tr.kind === 'gapArc') {
+          const xL = a.at - sp * .3, xR = b.at + sp * .3;
+          const yEnd = above ? Math.min(top - sp * .8, ...grp.map(p => (p.tipY ?? p.y) - sp * .6))
+            : Math.max(bottom + sp * .8, ...grp.map(p => (p.tipY ?? p.y) + sp * .6));
+          drawTupletArc(img, xL, xR, yEnd, above, sp, { gap: tr.kind === 'gapArc', style, slant });
+        } else {
+          const xL = a.at - sp * .5, xR = b.at + sp * .5;
+          const refY = above ? Math.min(top - sp * 1.5, ...grp.map(p => (p.tipY ?? p.y) - sp * .9))
+            : Math.max(bottom + sp * 1.5, ...grp.map(p => (p.tipY ?? p.y) + sp * .9));
+          const dy = (tr.slope ?? 0) * (xR - xL) / 2;
+          drawTripletBracket(img, xL, xR, refY - dy, refY + dy, above, sp, { style, slant, drawLabel: tr.drawLabel });
+        }
+      }
+
+      for (const ex of spec.extras ?? []) {
+        if (ex.kind === 'chord') {
+          const text = ex.text ?? 'C13', cx0 = x + (ex.at ?? .4) * each, cy = top - sp * (ex.dy ?? 3.2);
+          [...text].forEach((ch, idx) => drawGlyph(img, ch, cx0 + idx * sp * .9, cy, sp * 1.1, { style: 'sans' }));
+        } else if (ex.kind === 'fingering') {
+          const p = placed[ex.note ?? 0];
+          const cy = Math.min(top - sp * 1.2, (p.tipY ?? p.y) - sp * 1.1);
+          drawThree(img, p.at, cy, sp * .95, { style: 'sans', slant: 0 });
+        } else if (ex.kind === 'measureNum') {
+          drawThree(img, left + sp * 1.2, top - sp * 1.8, sp * 1.0, { style: 'sans', slant: 0 });
+        } else if (ex.kind === 'ending3') {
+          drawEndingBracket(img, x, x + each - sp * .5, top - sp * 3.0, sp, '3');
+        } else if (ex.kind === 'verse3') {
+          const vy = bottom + sp * (ex.dy ?? 2.6);
+          drawThree(img, x + sp * 1.0, vy, sp * 1.05, { style: 'sans', slant: 0 });
+          drawGlyph(img, '.', x + sp * 1.6, vy, sp * 1.05);
+          for (let k = 0; k < 3; k++) drawGlyph(img, 'E', x + sp * (2.6 + k * 2.5), vy, sp * 1.05);
+        } else if (ex.kind === 'tempo') {
+          const ty = top - sp * 3.6, tx = x + sp * 1.5;
+          ['=', '1', '3', '2'].forEach((ch, idx) => drawGlyph(img, ch, tx + idx * sp * .85, ty, sp * 1.05));
+        }
       }
       measures.push(notes.join(' '));
     }
