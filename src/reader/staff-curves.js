@@ -90,24 +90,44 @@ function fit(pieces, sums) {
     for (const [x, y, lined] of p.pts) { const off = Math.abs(at(x * 100) - y); sum += lined ? Math.max(0, off - 2) : off; n++; }
     if (sum / n > allowed) return null;
   }
-  return { x0, x1, at, depth, up: q[2] > 0, slope: Math.abs(q[1]) };
+  return { x0, x1, at, depth, up: q[2] > 0, steepest: (Math.abs(q[1]) + 2 * Math.abs(q[2]) * half) / 100 };
+}
+
+/** How far a curve goes on beyond its inked end (dir -1 or 1) as a thin grey line. */
+function fading(st, f, dir) {
+  const { w, strip: { gray }, onLine } = st;
+  let x = dir > 0 ? f.x1 : f.x0, y = Math.round(f.at(x)), end = x;
+  for (let n = 0; n < SP * 1.5; n++) {
+    x += dir;
+    if (x < 1 || x >= w - 1 || y < 8 || y > HEIGHT - 9 || onLine[y]) break;
+    y = [y, y - 1, y + 1].reduce((a, b) => gray[b * w + x] < gray[a * w + x] - 2 ? b : a);
+    const g = gray[y * w + x];
+    if (g > 225 || gray[(y - 7) * w + x] < g + 20 || gray[(y + 7) * w + x] < g + 20) break;
+    end = x;
+  }
+  return end;
 }
 
 /**
  * Thin curves of any slope, widest first: { x0, x1, up (bulging upwards), at: x -> row, near0, near1 }. near0 and
- * near1 are the ends in front of a note head the curve seems to run through there.
+ * near1 are the ends in front of a note head the curve seems to run through there, tip0 and tip1 the ends with the
+ * part too thin and pale to be ink.
  * The pieces a curve is broken into are joined where one parabola runs through them all and everything between
  * them is ink as well.
  */
 export function traceCurves(st) {
   const { w, ink, onLine } = st;
-  const pieces = strokes(st, strokeMask(st)).map(p => measure(p, onLine)).sort((a, b) => a.x0 - b.x0);
+  const signs = st.events.filter(e => e.kind === 'note' && e.acc);
+  const inSign = p => signs.some(e => p.x0 > e.x - SP * 2.2 && p.x1 < e.x - SP * .5 && p.rows.every(([top, bottom]) => top > e.y - SP * 1.7 && bottom < e.y + SP * 1.7));
+  const pieces = strokes(st, strokeMask(st)).filter(p => !inSign(p)).map(p => measure(p, onLine)).sort((a, b) => a.x0 - b.x0);
   const inked = (x, y) => { const r = Math.round(y); return r > 0 && r < HEIGHT - 1 && (ink[r * w + x] || ink[(r - 1) * w + x] || ink[(r + 1) * w + x]); };
+  // a thin line just there is the curve itself, lost to one of the clean-ups before
+  const thin = (x, y) => { let n = 0; for (let v = Math.round(y) - 6; v <= y + 6; v++) n += ink[v * w + x] ?? 0; return n < SP * .4; };
   const bridged = (f, xa, xb) => {
     let blank = 0, blind = 0;
     for (let x = xa; x <= xb; x++) {
       const y = f.at(x);
-      if (!inked(x, y)) blank++; else if (!onLine[Math.round(y)]) blind++;
+      if (!inked(x, y)) blank++; else if (!onLine[Math.round(y)] && !thin(x, y)) blind++;
     }
     return blank <= 1 + (xb - xa) * .08 && blind <= BLIND_GAP;
   };
@@ -141,9 +161,9 @@ export function traceCurves(st) {
     if (set.length < whole) f = fit(set, set.map(p => p.s).reduce(add));
     if (!f) continue;
     const width = f.x1 - f.x0, seen = set.reduce((n, p) => n + p.rows.length, 0);
-    if (width < SP * 1.3 || f.depth < SP * .17 || f.depth > width * .65 || f.slope * .01 > 1.6 || seen < width * .4) continue;
-    // a piece lying on a staff line all the way is what is left of the line
-    if (set.reduce((n, p) => n + p.pts.filter(t => !t[2]).length, 0) < width * .25) continue;
+    if (width < SP * 1.3 || f.depth < SP * .17 || f.depth > width * .65 || f.steepest > 3.2 || seen < width * .4) continue;
+    // a piece lying on a staff line nearly all the way is what is left of the line
+    if (set.reduce((n, p) => n + p.pts.filter(t => !t[2]).length, 0) < width * .12) continue;
     for (const p of set) used.add(p);
     // what goes on behind a head near the end may be part of another sign
     let near0 = f.x0, near1 = f.x1;
@@ -156,7 +176,7 @@ export function traceCurves(st) {
       if (xa < f.x1 && xb > f.x1 - SP * 1.5) near1 = Math.min(near1, xa - 1);
     }
     if (near1 - near0 < SP) { near0 = f.x0; near1 = f.x1; }
-    found.push({ x0: f.x0, x1: f.x1, near0, near1, up: f.up, at: f.at });
+    found.push({ x0: f.x0, x1: f.x1, near0, near1, tip0: fading(st, f, -1), tip1: fading(st, f, 1), up: f.up, at: f.at });
   }
   return found.sort((a, b) => b.x1 - b.x0 - a.x1 + a.x0);
 }

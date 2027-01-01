@@ -256,20 +256,25 @@ function longSlurs(st, flat, line, fewest) {
   // widest first: what a long curve covers is not read again from its parts
   for (const c of traceCurves(st)) {
     if (st.explained.some(([xa, xb]) => Math.min(xb, c.x1) - Math.max(xa, c.x0) > (c.x1 - c.x0) * .5)) continue;
-    // the note at one end: level with it, on the side the curve bulges away from, not far from its head
-    // (anything further off is lettering)
-    const noteAt = (x, y) => {
+    // the note at one end (dir -1 or 1): level with it, on the side the curve bulges away from, not far from its
+    // head or from the tip of its stem (anything further off is lettering)
+    const noteAt = (x, y, dir) => {
       let best = -1, off = SP * 1.6;
       flat.forEach(({ e }, i) => {
-        if (e.line !== line || e.kind !== 'note' || Math.abs(e.x - x) >= off) return;
+        if (e.line !== line || e.kind !== 'note' || Math.abs(e.x - x) >= SP * 1.6) return;
+        // a curve stops short of its last note sooner than it goes on past it
+        const past = (x - e.x) * dir, far = past > 0 ? past * 1.3 : -past * .8;
         const gap = c.up ? e.y - y : y - e.y;
-        if (gap > -SP * .2 && gap < SP * 3.2) { best = i; off = Math.abs(e.x - x); }
+        // how far outside the tip; at a beam or flag clearly so, or it is the edge of the beam
+        const tip = e.stem && e.dir === (c.up ? 'up' : 'down') ? (c.up ? e.stem.y0 - y : y - e.stem.y1) : Infinity;
+        const atTip = tip < SP * 1.2 && tip > SP * (e.dur === 'q' || e.dur === 'h' ? -.3 : .25);
+        if (far < off && (gap > -SP * .2 && gap < SP * 3.2 || atTip)) { best = i; off = far; }
       });
       return best;
     };
-    let a = noteAt(c.x0, c.at(c.x0)), b = noteAt(c.x1, c.at(c.x1));
-    if (a < 0 && c.near0 > c.x0 && (a = noteAt(c.near0, c.at(c.near0))) >= 0) c.x0 = c.near0;
-    if (b < 0 && c.near1 < c.x1 && (b = noteAt(c.near1, c.at(c.near1))) >= 0) c.x1 = c.near1;
+    let a = noteAt(c.tip0, c.at(c.x0), -1), b = noteAt(c.tip1, c.at(c.x1), 1);
+    if (a < 0 && c.near0 > c.x0 && (a = noteAt(c.near0, c.at(c.near0), -1)) >= 0) c.x0 = c.near0;
+    if (b < 0 && c.near1 < c.x1 && (b = noteAt(c.near1, c.at(c.near1), 1)) >= 0) c.x1 = c.near1;
     if (a < 0 !== b < 0) {
       // one end at no note: where the curve goes on past the next note it is reported, and no part of it read
       // (one that stops before that may be half of a tie over the line break)
@@ -277,9 +282,11 @@ function longSlurs(st, flat, line, fewest) {
       if (past) { st.unplaced.push(c); eraseStroke(st, c); }
       continue;
     }
-    if (a < 0 || b - a < fewest) continue;
+    if (a < 0 || b <= a) continue;
+    // whatever joins two notes and is in no tie or slur in the end is reported
+    st.unplaced.push(c);
     // a curve over one pitch only is a tie or a chain of them, which the pairs settle
-    if (onePitch(flat, a, b)) continue;
+    if (b - a < fewest || onePitch(flat, a, b)) continue;
     let from = -1, crosses = false;
     for (let i = 0; i <= b; i++) {
       const { e } = flat[i];
