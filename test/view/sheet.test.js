@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { newMeasure } from '../../src/core/score.js';
 import { renderSheet } from '../../src/view/sheet.js';
+import { renderOverview, sheetOrder } from '../../src/view/pdf.js';
 import { engrave } from '../../src/view/engrave.js';
 import { notes } from './fixtures.js';
 
@@ -183,5 +184,24 @@ test('pagination measures the real header of later pages when order-line wrappin
       checked++;
     }
     assert.equal(checked, 9);
+  });
+});
+
+test('overview and sheet agree on 歌序 when a week item has an empty order', () => {
+  withDom(() => {
+    const base = longScore({ key: 'G', bars: 20 });
+    for (const [label, s, want] of [
+      ['score has its own order', { ...base, order: ['C', 'V1'] }, ['C', 'V1']],
+      ['score has empty order, falls back to printed sections', { ...base, order: [] }, ['V1', 'C']],
+    ]) {
+      const order = sheetOrder([], s);
+      assert.deepEqual(order, want, label);
+      const [cover] = renderOverview({ title: '主日歌單', items: [{ title: s.title, key: s.key, order }] });
+      const [sheet] = renderSheet(s, { order });
+      const coverTags = texts(cover).filter(t => t.y > 110 && want.includes(t.text)).map(t => t.text);
+      const sheetTags = texts(sheet).filter(t => t.y === 36 && !t.anchor).map(t => t.text);
+      assert.deepEqual(coverTags, want, `${label}: overview`);
+      assert.deepEqual(sheetTags, want, `${label}: sheet`);
+    }
   });
 });

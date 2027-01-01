@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { linesOf, turnScroll, sectionTop, weekPlace, isBlank, isGone, shapeKey, capoOptions, capoScore, capoRead, capoWrite } from '../../src/ui/reading.js';
+import { linesOf, turnScroll, canTurn, turnAction, sectionTop, weekPlace, isBlank, isGone, shapeKey, capoOptions, capoScore, capoRead, capoWrite } from '../../src/ui/reading.js';
 import { newMeasure } from '../../src/core/score.js';
 import { blankScore } from '../../src/core/score.js';
 import { notes } from '../view/fixtures.js';
@@ -147,4 +147,41 @@ test('a capo is remembered by song and sounding key, a bounded number of them', 
     assert.equal(capoRead(damaged, 'a', 'Bb'), 0, damaged);
     assert.equal(capoRead(capoWrite(damaged, 'a', 'Bb', 2), 'a', 'Bb'), 2, damaged);
   }
+});
+
+test('turnAction and canTurn: blank song in a week moves to neighbours or reports week ends', () => {
+  const prev = { id: 'a', place: null, title: '第一首' };
+  const next = { id: 'c', place: null, title: '第三首' };
+  const mid = { score: blankScore(), place: { at: 1, count: 3, previous: prev, next } };
+  const first = { score: blankScore(), place: { at: 0, count: 2, previous: null, next } };
+  const last = { score: blankScore(), place: { at: 1, count: 2, previous: prev, next: null } };
+  const alone = { score: blankScore(), place: null };
+
+  // loading / load error / missing / blank without week: keys do nothing
+  assert.equal(canTurn(null, false), false);
+  assert.equal(canTurn({ missing: true }, false), false);
+  assert.equal(canTurn({ missing: true, place: mid.place }, false), false);
+  assert.equal(canTurn(alone, false), false);
+  assert.equal(turnAction(null, null, 1), null);
+  assert.equal(turnAction({ missing: true }, null, 1), null);
+  assert.equal(turnAction({ missing: true, place: mid.place }, null, 1), null);
+  assert.equal(turnAction(alone, null, 1), null);
+  assert.equal(turnAction(alone, null, -1), null);
+
+  // blank song in a week (host is null -> view is null)
+  assert.equal(canTurn(mid, false), true);
+  assert.deepEqual(turnAction(mid, null, 1), { kind: 'open', to: next });
+  assert.deepEqual(turnAction(mid, null, -1), { kind: 'open', to: prev });
+  assert.deepEqual(turnAction(first, null, -1), { kind: 'end', text: '已經是第一首' });
+  assert.deepEqual(turnAction(first, null, 1), { kind: 'open', to: next });
+  assert.deepEqual(turnAction(last, null, 1), { kind: 'end', text: '已經是最後一首' });
+  assert.deepEqual(turnAction(last, null, -1), { kind: 'open', to: prev });
+
+  // normal song with music: scrolls first, then steps in the week
+  assert.equal(canTurn(alone, true), true);
+  assert.deepEqual(turnAction(mid, { lines, ...view(0) }, 1), { kind: 'scroll', y: 320 - 120 - 6 });
+  assert.deepEqual(turnAction(mid, { lines, ...view(700) }, 1), { kind: 'open', to: next });
+  assert.deepEqual(turnAction(last, { lines, ...view(700) }, 1), { kind: 'end', text: '已經是最後一首' });
+  assert.deepEqual(turnAction(first, { lines, ...view(0) }, -1), { kind: 'end', text: '已經是第一首' });
+  assert.equal(turnAction(alone, { lines, ...view(700) }, 1), null);
 });

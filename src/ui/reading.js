@@ -50,6 +50,27 @@ export function turnScroll(lines, { scroll, top, bottom, max }, dir) {
   return Math.max(0, y);
 }
 
+/** Whether a page/song turn key can act on what is on screen. */
+export const canTurn = (song, hasHost) => !!song && !song.missing && (hasHost || !!song.place);
+
+/**
+ * What turning in `dir` (1 forward, -1 back) should do:
+ * - `{ kind: 'scroll', y }` to scroll the drawn sheet
+ * - `{ kind: 'open', to }` to open the next/previous song in the week
+ * - `{ kind: 'end', text }` when past either end of the week
+ * - `null` when nothing can happen (loading, missing, blank without a week, or at an end of a standalone song).
+ */
+export function turnAction(song, view, dir) {
+  if (!song || song.missing || !dir) return null;
+  if (view?.lines.length) {
+    const y = turnScroll(view.lines, view, dir);
+    if (y !== null) return { kind: 'scroll', y };
+  }
+  if (!song.place) return null;
+  const to = dir > 0 ? song.place.next : song.place.previous;
+  return to ? { kind: 'open', to } : { kind: 'end', text: dir > 0 ? '已經是最後一首' : '已經是第一首' };
+}
+
 /** Where to scroll to bring the line holding measure `m` to the top, as a page turn does. Same arguments as turnScroll. */
 export function sectionTop(lines, { top, max }, m) {
   const i = lines.findLastIndex(l => l.m <= m);

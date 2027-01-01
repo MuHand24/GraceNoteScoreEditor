@@ -2,7 +2,7 @@
 import { h, icon, replace } from './dom.js';
 import { button, segmented, select, swipe, orderLine, toast, whenCalm, errorText } from './widgets.js';
 import { orderOf, inWeek } from './logic.js';
-import { linesOf, turnScroll, sectionTop, weekPlace, isBlank, isGone, capoOptions, capoScore, capoRead, capoWrite, shapeKey } from './reading.js';
+import { linesOf, turnAction, canTurn, sectionTop, weekPlace, isBlank, isGone, capoOptions, capoScore, capoRead, capoWrite, shapeKey } from './reading.js';
 import { renderReading } from '../view/reading.js';
 import { sectionRanges, findSection } from '../view/playback.js';
 
@@ -132,6 +132,19 @@ export function show(el, ctx, { id, query }) {
         redraw();
       },
     });
+    // a tap with a finger or mouse gives the focus back to the page, or a pedal's Space would toggle notation again
+    let notationPointed = false;
+    const notationPick = segmented('譜式', NOTATIONS, notation, value => {
+      notation = value;
+      keep(NOTATION, value);
+      if (notationPointed) {
+        notationPointed = false;
+        if (notationPick.contains(document.activeElement)) document.activeElement.blur();
+      }
+      redraw();
+    }, { class: 'small' });
+    notationPick.addEventListener('pointerdown', () => { notationPointed = true; });
+    notationPick.addEventListener('keydown', () => { notationPointed = false; });
     const facts = [score.tempo ? `拍速 ${score.tempo}` : null, score.time].filter(Boolean).join('，');
     headRow(
       h('h1', { title }, title),
@@ -139,11 +152,7 @@ export function show(el, ctx, { id, query }) {
       h('p', { class: 'rmeta' }, h('span', null, facts), original !== score.key ? h('span', { class: 'rorig' }, `原調 ${original}`) : null),
       h('div', { class: 'rorder', role: 'group', 'aria-label': '歌序' }, order.length ? jumps(order, isBlank(score)) : orderLine(order)),
       h('div', { class: 'acts' },
-        segmented('譜式', NOTATIONS, notation, value => {
-          notation = value;
-          keep(NOTATION, value);
-          redraw();
-        }, { class: 'small' }),
+        notationPick,
         h('label', { class: 'rcapo-pick' }, h('span', null, 'Capo'), capoPick),
         h('a', { class: 'btn', href: edit }, '編輯')));
     nameKey();
@@ -297,20 +306,18 @@ export function show(el, ctx, { id, query }) {
   const countText = () => [h('span', null, `第 ${song.place.at + 1} 首，`), h('span', null, `共 ${song.place.count} 首`)];
 
   function turn(dir) {
-    if (!host || !lines.length) return;
-    const v = view();
-    const y = turnScroll(v.lines, v, dir);
-    if (y !== null) {
+    const action = turnAction(song, host && lines.length ? view() : null, dir);
+    if (!action) return;
+    if (action.kind === 'scroll') {
       unmark();
       keep(TURNED, '1');
-      scrollTo({ top: y, behavior: 'instant' });
-    } else if (song.place) {
-      // past either end of the song: its neighbour in the week
-      const to = dir > 0 ? song.place.next : song.place.previous;
-      if (!to) return atEnd(dir > 0 ? '已經是最後一首' : '已經是第一首');
+      scrollTo({ top: action.y, behavior: 'instant' });
+    } else if (action.kind === 'end') {
+      atEnd(action.text);
+    } else {
       keep(TURNED, '1');
-      announce(`${dir > 0 ? '下一首' : '上一首'}：${to.title}`); // to see, the new title is at the top
-      open(to);
+      announce(`${dir > 0 ? '下一首' : '上一首'}：${action.to.title}`); // to see, the new title is at the top
+      open(action.to);
     }
   }
 
@@ -325,7 +332,7 @@ export function show(el, ctx, { id, query }) {
     // Space presses the button or link that has the focus
     if (e.key === ' ' && e.target.closest?.('button, a')) return;
     const dir = e.key === ' ' && e.shiftKey ? -1 : FORWARD.has(e.key) ? 1 : BACK.has(e.key) ? -1 : 0;
-    if (!dir || !host) return;
+    if (!dir || !canTurn(song, !!host)) return;
     e.preventDefault();
     if (!e.repeat) turn(dir);
   }

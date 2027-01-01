@@ -5,7 +5,7 @@ import { attachReview, reviewItems, hasMusic, KIND_NAMES } from './logic.js';
 import { loadFile } from '../import/load.js';
 import { readPages } from '../import/read.js';
 import { runCheck, beatIssues } from '../ai/check.js';
-import { limit, saveNew, atRisk, deviceReadSize } from '../import/queue.js';
+import { limit, saveNew, atRisk, deviceReadSize, uploadOriginals } from '../import/queue.js';
 import { readTextInWorker, closeText } from '../ocr/client.js';
 import { firstUseNote } from '../ocr/reread.js';
 import { applyText } from '../ocr/apply.js';
@@ -33,7 +33,11 @@ export const unsaved = () => jobs.some(atRisk);
 
 /** Stop and forget every job: after signing out nothing of them is for the next person. */
 export function clear() {
-  for (const job of jobs) job.run.abort();
+  for (const job of jobs) {
+    job.run?.abort();
+    job.originalsRun?.abort();
+    job.score = job.pages = job.originals = null;
+  }
   jobs.length = 0;
   redraw();
 }
@@ -51,23 +55,41 @@ function enqueue(ctx, fileList) {
   for (const job of added) start(ctx, job); // in this order they line up
 }
 
+/** Report an expired session only while 匯入 is open, so background jobs never wipe unsaved edits elsewhere. */
+const failAuth = (ctx, e) => { if (e?.code === 'auth' && redraw !== away) ctx.fail(e); };
+
 /** Take a job through its stages; used again for a retry. */
 async function start(ctx, job) {
   const run = new AbortController(), { signal } = run;
-  Object.assign(job, { run, state: 'waiting', note: '', saving: false, aiRun: null });
+  Object.assign(job, { run, state: 'waiting', note: '', saving: false, aiRun: null, originals: null, originalsNote: '', originalsRun: null });
   redraw();
   try {
-    await work(ctx, job, signal);
+    const origError = await work(ctx, job, signal);
     job.state = 'done';
-    // on this screen its card says so, and a toast would cover the cards
-    if (redraw === away) toast(`${job.name} 匯入完成`);
+    if (origError) {
+      if (redraw === away) toast(`${job.name} 已存好，但原圖沒有存到，請到匯入頁重傳`, 'error');
+      else failAuth(ctx, origError);
+    } else if (redraw === away) {
+      // on this screen its card says so, and a toast would cover the cards
+      toast(`${job.name} 匯入完成`);
+    }
   } catch (e) {
     if (signal.aborted) return; // cancel() has said so already, and a retry may be under way
     console.error(e);
     job.state = 'failed';
     job.saving = false;
     job.note = errorText(e?.code ? e : e?.message || e);
+    failAuth(ctx, e);
   }
+  redraw();
+}
+
+function removeJob(job) {
+  job.originalsRun?.abort();
+  job.originalsRun = null;
+  job.score = job.pages = job.originals = null;
+  const i = jobs.indexOf(job);
+  if (i >= 0) jobs.splice(i, 1);
   redraw();
 }
 
@@ -168,20 +190,24 @@ async function work(ctx, job, signal) {
   }
   job.state = 'working';
   step(3, '等待儲存');
+  let origError = null;
   await saving.run(async () => {
     job.saving = job.saveTried = true;
     step(3, '儲存中…');
     const meta = await saveNew(ctx.store, score);
     job.id = meta.id;
     job.name = meta.title;
-    try {
-      for (let i = 0; i < pages.length; i++) {
-        const picture = await jpeg(pages[i].canvas);
-        signal.throwIfAborted(); // signed out meanwhile: the rest is not sent in someone else's name
-        await ctx.store.putOriginal(meta.id, i, picture);
-      }
-    } catch (e) {
-      job.aiNote = `歌已存好，但原圖沒有存到：${errorText(e)}`;
+    const pending = pages.map((p, page) => ({ page, canvas: p.canvas }));
+    const res = await uploadOriginals(pending, async ({ page, canvas }) => {
+      const picture = await jpeg(canvas);
+      signal.throwIfAborted(); // signed out meanwhile: the rest is not sent in someone else's name
+      await ctx.store.putOriginal(meta.id, page, picture);
+    }, { signal });
+    if (res.aborted) return;
+    if (res.error) {
+      job.originals = res.left;
+      job.originalsNote = `歌已存好，但原圖沒有存到：${errorText(res.error)}`;
+      origError = res.error;
     }
   }, { signal });
   signal.throwIfAborted();
@@ -189,6 +215,54 @@ async function work(ctx, job, signal) {
   job.score = job.pages = null;
   job.saving = false;
   step(3);
+  return origError;
+}
+
+/** Upload only the original pages that failed earlier, through the same `saving` limit. */
+async function retryOriginals(ctx, job) {
+  if (job.originalsRun || !job.originals?.length) return;
+  const run = new AbortController(), { signal } = run;
+  job.originalsRun = run;
+  job.originalsNote = '等待重傳原圖…';
+  redraw();
+  let res;
+  try {
+    res = await saving.run(async () => {
+      if (signal.aborted) return { left: job.originals, error: null, aborted: true };
+      const pending = job.originals;
+      const total = pending.length;
+      let done = 0;
+      const say = () => {
+        job.originalsNote = total > 1 ? `正在重傳原圖（第 ${done + 1}／${total} 頁）…` : '正在重傳原圖…';
+        redraw();
+      };
+      say();
+      return uploadOriginals(pending, async ({ page, canvas }) => {
+        const picture = await jpeg(canvas);
+        signal.throwIfAborted(); // signed out or removed meanwhile: do not send under another account
+        await ctx.store.putOriginal(job.id, page, picture);
+        done++;
+        if (!signal.aborted && done < total) say();
+      }, { signal });
+    }, { signal });
+  } catch (e) {
+    if (signal.aborted) return;
+    res = { left: job.originals, error: e, aborted: false };
+  } finally {
+    if (job.originalsRun === run) job.originalsRun = null;
+  }
+  if (signal.aborted || res.aborted) return;
+  if (res.error) {
+    job.originals = res.left;
+    job.originalsNote = `歌已存好，但原圖沒有存到：${errorText(res.error)}`;
+    redraw();
+    if (redraw === away) toast(`${job.name} 已存好，但原圖沒有存到，請到匯入頁重傳`, 'error');
+    else failAuth(ctx, res.error);
+    return;
+  }
+  job.originals = null;
+  job.originalsNote = '';
+  redraw();
 }
 
 /** The printed words and header texts. The import goes on without them when this fails (offline, say). */
@@ -237,16 +311,17 @@ function jobCard(ctx, job) {
   const name = h('strong'), label = h('span', { class: 'quiet' });
   const steps = STEPS.map(() => h('li'));
   const list = h('ol', { class: 'steps' }, steps);
-  const note = h('p'), textNote = h('p'), aiNote = h('p');
+  const note = h('p'), textNote = h('p'), aiNote = h('p'), origNote = h('p');
   const open = primary('開始校對', null, null, { href: '#/import' });
+  const retryOrig = button('重傳原圖', () => retryOriginals(ctx, job));
   const retry = button('再試一次', () => { start(ctx, job); focus(); });
   const skip = button('略過 AI', () => { job.aiRun?.skip(); stop.focus({ preventScroll: true }); });
   const stop = button('取消', () => { cancel(job); focus(); });
-  const remove = h('button', { type: 'button', class: 'link', onclick: () => { jobs.splice(jobs.indexOf(job), 1); redraw(); } }, '移除');
-  const actions = [open, retry, skip, stop, remove];
+  const remove = h('button', { type: 'button', class: 'link', onclick: () => removeJob(job) }, '移除');
+  const actions = [open, retryOrig, retry, skip, stop, remove];
   const card = h('article', { class: 'job' },
     h('div', { class: 'job-line' },
-      h('div', { class: 'job-main' }, name, label, note, textNote, aiNote),
+      h('div', { class: 'job-main' }, name, label, note, textNote, aiNote, origNote),
       h('div', { class: 'job-actions' }, actions)),
     list);
   // the pressed button is gone: go on to the next one, not to the top of the page
@@ -268,8 +343,17 @@ function jobCard(ctx, job) {
     setLine(note, noteOf(job), state === 'failed' ? 'warn small' : 'quiet');
     setLine(textNote, job.textNote, 'warn small');
     setLine(aiNote, job.aiNote, 'quiet');
+    setLine(origNote, job.originalsNote, job.originalsRun ? 'quiet' : 'warn small');
     setShown(open, state === 'done');
     if (state === 'done') open.setAttribute('href', `#/edit/${encodeURIComponent(job.id)}`);
+    const needOrig = state === 'done' && !!job.originals?.length;
+    const hadOrigFocus = document.activeElement === retryOrig;
+    setShown(retryOrig, needOrig);
+    setText(retryOrig, job.originalsRun ? '重傳原圖中…' : '重傳原圖');
+    retryOrig.disabled = !!job.originalsRun;
+    if (job.originalsRun) retryOrig.setAttribute('aria-busy', 'true');
+    else retryOrig.removeAttribute('aria-busy');
+    if (hadOrigFocus && !needOrig) focus();
     setShown(retry, state === 'failed' || state === 'cancelled');
     setShown(skip, state === 'working' && !!job.aiRun);
     setShown(stop, busy(job) && !job.saving);

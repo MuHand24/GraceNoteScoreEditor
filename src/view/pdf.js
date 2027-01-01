@@ -106,6 +106,20 @@ export function renderOverview({ title = '', items = [] }) {
   return pages;
 }
 
+/** Resolve a song's printed 歌序: explicit non-empty order, else the score's own, else its printed sections. */
+export function sheetOrder(order, score) {
+  if (order?.length) return order;
+  if (score?.order?.length) return score.order;
+  return score ? defaultOrder(score) : [];
+}
+
+/** Rasterise finished page SVGs into one PDF Blob without modifying `svgs`. */
+export async function exportPages(svgs, { title = '', raster = rasterise } = {}) {
+  const pages = [];
+  for (const svg of svgs) pages.push(await raster(svg));
+  return new Blob([buildPdf(pages, { title })], { type: 'application/pdf' });
+}
+
 export async function exportPdf(songs, { fileName = '', overview = null } = {}) {
   const svgs = [];
   if (overview) {
@@ -116,16 +130,14 @@ export async function exportPdf(songs, { fileName = '', overview = null } = {}) 
         titleEn: item.titleEn ?? song?.score.titleEn,
         key: item.key ?? song?.score.key,
         originalKey: item.originalKey ?? song?.originalKey ?? song?.score.originalKey,
-        order: item.order?.length ? item.order : song?.order?.length ? song.order : song ? defaultOrder(song.score) : [],
+        order: sheetOrder(item.order?.length ? item.order : song?.order, song?.score),
       };
     });
     svgs.push(...renderOverview({ title: overview.title, items }));
   }
-  for (const { score, ...options } of songs) svgs.push(...renderSheet(score, options));
-  const pages = [];
-  for (const svg of svgs) pages.push(await rasterise(svg));
+  for (const { score, ...options } of songs) svgs.push(...renderSheet(score, { ...options, order: sheetOrder(options.order, score) }));
   const title = overview?.title || fileName.replace(/\.pdf$/i, '') || songs.map(s => s.score.title).join('、');
-  return new Blob([buildPdf(pages, { title })], { type: 'application/pdf' });
+  return exportPages(svgs, { title });
 }
 
 export function downloadBlob(blob, name) {
