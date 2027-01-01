@@ -2,14 +2,23 @@
 import { components, readSharper, clearlyBetter } from './image.js';
 import { SP, MID, HEIGHT, findStaves, solidPage, joined, extractStrip, measureLines, removeLines } from './staff-lines.js';
 import { findHeads, findBeams, beamsAt, dotsAt, accidental, blockRests, isSlash, restType, digit, verticals } from './staff-symbols.js';
+import { findTriplets } from './staff-tuplets.js';
 
 const TOP = MID - 2 * SP, BOTTOM = MID + 2 * SP;
 const SHARP_KEYS = ['C', 'G', 'D', 'A', 'E', 'B', 'F#', 'C#'], FLAT_KEYS = ['C', 'F', 'Bb', 'Eb', 'Ab', 'Db', 'Gb', 'Cb'];
+const STEP_SEMI = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 }, ACC_VAL = { '#': 1, b: -1, n: 0 };
 const BEATS = { w: 4, h: 2, q: 1, e: .5, s: .25, t: .125 };
 const cx = b => (b.x0 + b.x1) / 2, cy = b => (b.y0 + b.y1) / 2;
 
 const stepOf = y => Math.round((BOTTOM - y) / (SP / 2));
 const pitchName = step => { const n = 4 * 7 + 2 + step; return 'CDEFGAB'[((n % 7) + 7) % 7] + Math.floor(n / 7); };
+const sigAlter = (key, step) => {
+  const s = SHARP_KEYS.indexOf(key);
+  if (s > 0) return 'FCGDAEB'.slice(0, s).includes(step) ? 1 : 0;
+  const f = FLAT_KEYS.indexOf(key);
+  if (f > 0) return 'BEADGCF'.slice(0, f).includes(step) ? -1 : 0;
+  return 0;
+};
 
 const valid = (top, bottom) => (bottom === 4 || bottom === 2) && top >= 2 && top <= 6 && top !== 5 || bottom === 8 && (top === 6 || top === 3);
 
@@ -27,12 +36,18 @@ function readTime(clean, w, blobs, x0, x1, allowC) {
       const top = low && digit(clean, w, b), bottom = low && digit(clean, w, low);
       if (low && valid(top, bottom)) return { time: `${top}/${bottom}`, x0: b.x0, x1: Math.max(b.x1, low.x1) };
     }
-    if (allowC && bh > SP * 1.7 && bh < SP * 2.6 && Math.abs(cy(b) - MID) < SP * .3) {
-      // "C": a solid left side in the middle, nothing just right of it
-      const ink = (xa, xb) => { let n = 0; for (let y = MID - 1; y <= MID + 1; y++) for (let x = Math.round(b.x0 + xa * SP); x < b.x0 + xb * SP; x++) n += clean[y * w + x]; return n / (3 * (xb - xa) * SP); };
+    if (allowC && bh > SP * 1.55 && bh < SP * 2.65 && Math.abs(cy(b) - MID) < SP * .4 && !accidental(clean, w, b)) {
+      // "C": a solid left side in the middle, nothing on its right side in the middle (stay inside b so a close barline cannot interfere)
+      const ink = (xa, xb) => {
+        const xStart = Math.round(b.x0 + xa * bw), xEnd = Math.round(b.x0 + xb * bw);
+        if (xEnd <= xStart) return 0;
+        let n = 0;
+        for (let y = MID - 1; y <= MID + 1; y++) for (let x = xStart; x < xEnd; x++) n += clean[y * w + x];
+        return n / (3 * (xEnd - xStart));
+      };
       // a flat also has a solid left side, but that side is one straight stroke
       const straight = verticals(clean, w, SP * 2.15).some(v => v.x >= b.x0 && v.x < b.x1);
-      if (!straight && ink(0, .45) > .35 && ink(.75, 1.25) < .15 && b.area > bw * bh * .2) return { time: '4/4', x0: b.x0, x1: b.x0 + SP * 1.6 };
+      if (!straight && ink(0, .45) > .35 && ink(.65, 1) < .15 && b.area > bw * bh * .2) return { time: '4/4', x0: b.x0, x1: b.x1 };
     }
   }
   return null;
@@ -126,26 +141,29 @@ function curve(clean, w, xa, xb, lo, hi, ya, yb, onLine) {
  * Look for an arc from note a to note b by trying parabolas. Columns where the arc runs along a staff line say
  * nothing either way, so curves lying on or crossing the lines are still found.
  */
-function arcFit(st, a, b, left = .65, right = .65) {
+function arcFit(st, a, b, left = .65, right = .65, skipSide = 0) {
   const { w, ink, lines } = st;
   const xa = Math.round(a.x + SP * (left + (a.dur === 'w' ? .35 : 0))), xb = Math.round(b.x - SP * (right + (b.dur === 'w' ? .35 : 0))), len = xb - xa;
   if (len < SP * .6) return false;
   const onLine = st.onLine;
   const at = (x, y) => y >= 0 && y < HEIGHT && ink[y * w + x];
-  for (const side of [1, -1]) for (let da = .3; da <= 1.3; da += .1) for (let db = .3; db <= 1.3; db += .1) {
-    const ya = a.y + side * da * SP, yb = b.y + side * db * SP;
-    for (let depth = .3; depth <= 1.4; depth += .1) {
-      let seen = 0, hit = 0, miss = 0;
-      const allowed = len * .1 + 1;
-      for (let x = xa; x <= xb && miss <= allowed; x++) {
-        const u = (x - xa) / len, y = Math.round(ya + (yb - ya) * u + side * depth * SP * 4 * u * (1 - u));
-        if (onLine[y]) continue;
-        seen++;
-        // ink on the arc, clear paper a little to both sides of it (unless a staff line runs there)
-        const thin = [-7, 7].every(d => onLine[y + d] || !at(x, y + d));
-        if (thin && (at(x, y) || at(x, y - 1) || at(x, y + 1))) hit++; else miss++;
+  for (const side of [1, -1]) {
+    if (side === skipSide) continue;
+    for (let da = .3; da <= 1.3; da += .1) for (let db = .3; db <= 1.3; db += .1) {
+      const ya = a.y + side * da * SP, yb = b.y + side * db * SP;
+      for (let depth = .3; depth <= 1.4; depth += .1) {
+        let seen = 0, hit = 0, miss = 0;
+        const allowed = len * .1 + 1;
+        for (let x = xa; x <= xb && miss <= allowed; x++) {
+          const u = (x - xa) / len, y = Math.round(ya + (yb - ya) * u + side * depth * SP * 4 * u * (1 - u));
+          if (onLine[y]) continue;
+          seen++;
+          // ink on the arc, clear paper a little to both sides of it (unless a staff line runs there)
+          const thin = [-7, 7].every(d => onLine[y + d] || !at(x, y + d));
+          if (thin && (at(x, y) || at(x, y - 1) || at(x, y + 1))) hit++; else miss++;
+        }
+        if (seen >= len * .35 && seen >= SP * .4 && miss <= allowed && hit >= seen * .9) return { side, ya, yb, depth: depth * SP };
       }
-      if (seen >= len * .35 && seen >= SP * .4 && miss <= allowed && hit >= seen * .9) return { side, ya, yb, depth: depth * SP };
     }
   }
   return false;
@@ -179,10 +197,14 @@ function looseArcs(st) {
 }
 
 /** Is there a first/second ending bracket starting above strip column u? (Searched on the page: it can sit high up.) */
-function bracketAt(img, st, u) {
+function bracketAt(img, st, u, tupletBrackets = []) {
   const { width: W, data } = img, sp = st.staff.sp;
   const at = st.strip.toPage(u, TOP), x = Math.round(at.x), top = Math.round(at.y);
   const dark = (px, py) => px >= 0 && px < W && py >= 0 && data[py * W + px] < 170;
+  const skip = tupletBrackets.filter(b => b.above).map(b => {
+    const p0 = st.strip.toPage(b.xL, b.yMin), p1 = st.strip.toPage(b.xR, b.yMax);
+    return { x0: p0.x - sp, x1: p1.x + sp, y0: p0.y - sp * .6, y1: p1.y + sp * .6 };
+  });
   for (let y = Math.max(0, Math.round(top - sp * 11)); y < top - sp; y++) {
     let run = 0;
     for (let px = Math.max(0, Math.round(x - sp * 1.5)); px < x + sp * 9; px++) {
@@ -190,6 +212,7 @@ function bracketAt(img, st, u) {
       if (run < sp * 6) continue;
       const start = px - run + 1;
       if (Math.abs(start - x) > sp * 1.5) break;
+      if (skip.some(b => start >= b.x0 && start <= b.x1 && y >= b.y0 && y <= b.y1)) break;
       // a bracket has a hook going down at its start and open space below the line (unlike a box or chord diagram)
       let tick = 0, below = 0;
       for (let t = y; t < y + sp * 1.6; t++) if (dark(start, t) || dark(start + 1, t) || dark(start + 2, t)) tick++;
@@ -199,6 +222,37 @@ function bracketAt(img, st, u) {
     }
   }
   return false;
+}
+
+/** Erase a triplet's bracket, arc and "3" from st.arcs so they are never taken for a tie, slur or loose arc. */
+function eraseTripletMarks(st, t) {
+  const { arcs, w } = st;
+  const clear = (x, y) => { if (x >= 0 && x < w && y >= 0 && y < HEIGHT) arcs[y * w + x] = 0; };
+  if (t.blob?.pixels) for (let i = 0; i < t.blob.pixels.length; i++) arcs[t.blob.pixels[i]] = 0;
+  if (t.bracket) {
+    const br = t.bracket;
+    const slope = (br.yR - br.yL) / Math.max(1, br.xR - br.xL);
+    const eraseLine = (xa, xb) => {
+      for (let x = Math.max(0, Math.round(xa)); x <= Math.min(w - 1, Math.round(xb)); x++) {
+        const y = Math.round(br.yL + slope * (x - br.xL));
+        for (let dy = -5; dy <= 5; dy++) clear(x, y + dy);
+      }
+    };
+    eraseLine(br.xL - 3, t.blob.x0 + 2);
+    eraseLine(t.blob.x1 - 2, br.xR + 3);
+    for (const h of [br.hookL, br.hookR]) {
+      const ya = Math.min(h.y, h.tipY) - 2, yb = Math.max(h.y, h.tipY) + 2;
+      for (let y = Math.round(ya); y <= Math.round(yb); y++) for (let dx = -4; dx <= 4; dx++) clear(Math.round(h.x) + dx, y);
+    }
+  }
+  if (t.arc) {
+    for (const part of t.arc.parts) {
+      for (let i = 0; i < part.pixels.length; i++) {
+        const p = part.pixels[i], px = (p % part.cw) + part.ox, py = ((p - (p % part.cw)) / part.cw) + part.oy;
+        for (let dy = -1; dy <= 1; dy++) clear(px, py + dy);
+      }
+    }
+  }
 }
 
 /** Erase the thin borders of rehearsal boxes near the clef, which would otherwise merge with a high sharp. */
@@ -238,7 +292,7 @@ function readStaffLine(img, staff, first) {
   // the lower hook of a quarter rest is as solid as a note head
   const hooks = blobs.filter(b => b.y1 - b.y0 > SP * 2.5 && restType(clean, w, b) === 'q' && !verticals(clean, w, SP * 2.8).some(s => s.x >= b.x0 && s.x < b.x1));
   const heads = found.heads.filter(h => !hooks.some(b => h.x > b.x0 - 2 && h.x < b.x1 + 2 && h.y > b.y0 && h.y < b.y1));
-  const bars = findBars(ink, w, from + SP, heads);
+  const bars = findBars(ink, w, time ? from + 2 : from + SP, heads);
   const inBar = x => bars.some(b => x > b.xa - SP * .3 && x < b.xb + SP * .3);
 
   // accidentals printed next to notes
@@ -318,12 +372,25 @@ function readStaffLine(img, staff, first) {
   const doubts = found.headless.filter(d => d.x > from).map(d => ({ x: d.x, text: 'a beamed stem has no note head, check this measure' }))
     .concat(odd.map(x => ({ x, text: 'unidentified sign before a note (accidental?), check it' })));
 
-  // "C" closed up by a small scan looks like a whole note, but nothing can follow a whole note in its measure
+  // "C" closed up by a small scan looks like a whole note, but nothing can follow a whole note in its measure,
+  // and nothing else stands between the key signature and an immediate bar or repeat sign
   let common = null;
   const e0 = events[0], e1 = events[1];
-  if (first && !time && e0 && e0.kind === 'note' && e0.dur === 'w' && e0.x < from + SP * 3 && e1 && !bars.some(b => b.xa > e0.x && b.xa < e1.x)) {
-    events.shift();
-    common = { time: '4/4' };
+  if (first && !time && e0 && e0.kind === 'note' && e0.dur === 'w' && e0.x < from + SP * 3.5) {
+    const firstBar = bars.find(b => b.xa > e0.x);
+    const followed = e1 && !bars.some(b => b.xa > e0.x && b.xa < e1.x);
+    let repeatAfter = false;
+    if (firstBar) {
+      let end = firstBar.xb;
+      for (const b of bars) if (b.xa > end && b.xa - end < SP * 1.1) end = b.xb;
+      repeatAfter = dotsBeside({ blobs }, end + SP * .6);
+    }
+    const aloneBeforeBar = firstBar && (!e1 || e1.x > firstBar.xa) && Math.abs(e0.y - MID) < SP * .6 && (firstBar.xa - from < SP * 6 || repeatAfter);
+    if (followed || aloneBeforeBar) {
+      events.shift();
+      common = { time: '4/4' };
+      from = Math.max(from, e0.x + SP * .8);
+    }
   }
 
   // beam edges are thin enough to pass for curves: erase the beams before looking for ties and slurs
@@ -336,7 +403,7 @@ function readStaffLine(img, staff, first) {
   const onLine = new Uint8Array(HEIGHT);
   for (const r of lines.rows) for (let y = Math.floor(r - lines.thick / 2 - 1); y <= Math.ceil(r + lines.thick / 2 + 1); y++) onLine[y] = 1;
 
-  return { explained: [], spans: [], onLine, arcs, strip, staff, w, ink, clean, blobs, lines, start: strip.start, end: strip.end, from, clef, key: key.list, time: time ?? common, events, bars, stems, doubts };
+  return { explained: [], spans: [], tupletBrackets: [], tupletArcs: [], onLine, arcs, strip, staff, w, ink, clean, blobs, lines, start: strip.start, end: strip.end, from, clef, key: key.list, time: time ?? common, events, bars, stems, doubts };
 }
 
 /** Is there a pair of repeat dots at column x? */
@@ -422,8 +489,28 @@ function readPage(img, hints) {
       if (change) currentKey = change;
       if (timeChange) currentTime = timeChange;
       const close = seg.close;
+      // chords: notes on one stem (or aligned whole notes) keep only the top head
+      const out = [], chordWarnings = [];
+      for (const e of inside) {
+        const prev = out[out.length - 1];
+        if (prev && prev.kind === 'note' && e.kind === 'note' && (e.stem && e.stem === prev.stem || Math.abs(e.x - prev.x) < SP * .7)) {
+          const text = 'chord: lower notes ignored, check that the kept note is the top one';
+          if (!chordWarnings.includes(text)) chordWarnings.push(text);
+          if (e.y < prev.y) out[out.length - 1] = e;
+          continue;
+        }
+        out.push(e);
+      }
+      const [num, den] = currentTime.split('/').map(Number), expected = num * 4 / den;
+      const triplets = out.length ? findTriplets(st, { from: skip, to: seg.xb, beats: expected, events: out }) : Object.assign([], { doubts: [] });
+      for (const t of triplets) {
+        for (const e of t.events) e.triplet = true;
+        if (t.bracket) st.tupletBrackets.push(t.bracket);
+        if (t.arc || t.bracket) st.tupletArcs.push(t);
+        eraseTripletMarks(st, t);
+      }
       let ending = null;
-      if (bracketAt(img, st, seg.open ? seg.open.xb : seg.xa)) ending = Math.min(2, ++endings);
+      if (bracketAt(img, st, seg.open ? seg.open.xb : seg.xa, st.tupletBrackets)) ending = Math.min(2, ++endings);
       const p0 = st.strip.toPage(seg.xa, TOP - SP * 1.5), p1 = st.strip.toPage(seg.xb, BOTTOM + SP * 1.5);
       const measure = {
         n: measures.length + 1, system: si + 1,
@@ -434,23 +521,14 @@ function readPage(img, hints) {
       };
       pendingKey = null;
       for (const d of st.doubts) if (d.x > seg.xa && d.x < seg.xb && !measure.warnings.includes(d.text)) measure.warnings.push(d.text);
+      for (const d of triplets.doubts) if (!measure.warnings.includes(d.text)) measure.warnings.push(d.text);
       if (doubtful) { measure.warnings.push('key signature on this line reads differently, check it'); doubtful = false; }
-      // chords: notes on one stem (or aligned whole notes) keep only the top head
-      const out = [];
-      for (const e of inside) {
-        const prev = out[out.length - 1];
-        if (prev && prev.kind === 'note' && e.kind === 'note' && (e.stem && e.stem === prev.stem || Math.abs(e.x - prev.x) < SP * .7)) {
-          const text = 'chord: lower notes ignored, check that the kept note is the top one';
-          if (!measure.warnings.includes(text)) measure.warnings.push(text);
-          if (e.y < prev.y) out[out.length - 1] = e;
-          continue;
-        }
-        out.push(e);
-      }
+      for (const text of chordWarnings) if (!measure.warnings.includes(text)) measure.warnings.push(text);
       if (!out.length) { out.push({ kind: 'rest', x: (seg.xa + seg.xb) / 2, y: MID, dur: 'w', dots: 0 }); measure.warnings.push('empty measure'); }
       for (const e of out) { e.line = si; flat.push({ e, m: measure }); }
       st.spans.push({ m: measure, xa: seg.xa, xb: seg.xb });
       measure.time = currentTime;
+      measure.keyInForce = currentKey;
       measures.push(measure);
     }
   });
@@ -458,22 +536,70 @@ function readPage(img, hints) {
   // a lone "first ending" with no repeat anywhere is a rehearsal box, not a bracket
   if (endings === 1 && !measures.some(m => m.end === 'repeat')) for (const m of measures) m.ending = null;
 
-  // ties and slurs
-  for (let i = 0; i + 1 < flat.length; i++) {
-    const a = flat[i].e, b = flat[i + 1].e;
+  // ties and slurs (track sounding pitch so ties only join identical sounding pitches)
+  let accMeasure = null, carriedAcc = null;
+  const measAccs = new Map();
+  const resolve = (item, carried) => {
+    const { e, m } = item;
+    if (e.kind !== 'note') return null;
+    const name = pitchName(stepOf(e.y)), step = name[0], oct = Number(name.slice(1));
+    const alter = e.acc ? ACC_VAL[e.acc]
+      : carried && carried.name === name ? carried.alter
+      : (m === accMeasure ? measAccs.get(name) : undefined) ?? sigAlter(m.keyInForce, step);
+    return { name, alter, midi: 12 * (oct + 1) + STEP_SEMI[step] + alter };
+  };
+  for (let i = 0; i < flat.length; i++) {
+    const { e: a, m: mA } = flat[i];
+    if (mA !== accMeasure) { accMeasure = mA; measAccs.clear(); }
+    const pA = resolve(flat[i], carriedAcc);
+    if (pA && a.acc) measAccs.set(pA.name, pA.alter);
+    carriedAcc = null;
+    if (i + 1 >= flat.length) break;
+    const { e: b, m: mB } = flat[i + 1];
     if (a.kind !== 'note' || b.kind !== 'note') continue;
-    const same = stepOf(a.y) === stepOf(b.y) && (!b.acc || b.acc === a.acc);
+    const pB = resolve(flat[i + 1], pA);
+    const same = pA.midi === pB.midi;
     let joinedUp;
-    if (a.line === b.line) joinedUp = tied(read[a.line], a, b) || same && !![[.65, .65], [1.05, 1.05], [1.15, .2]].some(([l, r]) => arcFit(read[a.line], a, b, l, r));
-    else {
+    if (a.line === b.line) {
+      const st = read[a.line];
+      const skipArc = st.tupletArcs.find(t => t.events.includes(a) && t.events.includes(b));
+      const skipSide = skipArc ? (skipArc.above ? -1 : 1) : 0;
+      joinedUp = tied(st, a, b) || same && !![[.65, .65], [1.05, 1.05], [1.15, .2]].some(([l, r]) => arcFit(st, a, b, l, r, skipSide));
+    } else {
       const out = leaves(read[a.line], a), inc = arrives(read[b.line], b);
       joinedUp = same ? out || inc : out && inc;
     }
     if (!joinedUp) continue;
     if (a.line === b.line) read[a.line].explained.push([a.x, b.x]);
     else { read[a.line].explained.push([a.x, read[a.line].end]); read[b.line].explained.push([0, b.x]); }
-    if (same) a.tie = true; else { a.open = true; b.close = true; }
+    if (same) { a.tie = true; carriedAcc = pA; } else { a.open = true; b.close = true; }
   }
+
+  // Hard limits on curves: rests/slashes never carry marks; ties only to direct same-pitch neighbour;
+  // touching slurs merge ("a( b)( c)" -> "a( b c)"), never overlap or share a note, and are strictly paired.
+  for (let i = 0; i < flat.length; i++) {
+    const e = flat[i].e;
+    if (e.kind !== 'note') { e.tie = false; e.open = false; e.close = false; }
+    if (e.tie && (i + 1 >= flat.length || flat[i + 1].e.kind !== 'note')) e.tie = false;
+    if (e.open && e.close) { e.open = false; e.close = false; }
+  }
+  let slurStart = -1;
+  for (let i = 0; i < flat.length; i++) {
+    const e = flat[i].e;
+    if (e.open) {
+      if (slurStart >= 0) e.open = false;
+      else slurStart = i;
+    } else if (e.close) {
+      if (slurStart < 0) e.close = false;
+      else {
+        let allTied = true;
+        for (let k = slurStart; k < i; k++) if (!flat[k].e.tie) { allTied = false; break; }
+        if (allTied) { flat[slurStart].e.open = false; e.close = false; }
+        slurStart = -1;
+      }
+    }
+  }
+  if (slurStart >= 0) flat[slurStart].e.open = false;
 
   // arcs that ended up in no tie or slur (slurs over several notes, curves lost on a staff line) are reported
   for (const st of read) for (const c of looseArcs(st)) {
@@ -486,17 +612,17 @@ function readPage(img, hints) {
     const list = flat.filter(f => f.m === m).map(f => f.e);
     let beats = 0;
     const tokens = list.map(e => {
-      beats += BEATS[e.dur] * [1, 1.5, 1.75][e.dots];
+      beats += BEATS[e.dur] * [1, 1.5, 1.75][e.dots] * (e.triplet ? 2 / 3 : 1);
       const pitch = e.kind === 'rest' ? '0' : e.kind === 'slash' ? 'X' : (p => p[0] + e.acc + p.slice(1))(pitchName(stepOf(e.y)));
-      // "a) (b" chains are written as one long slur
-      const mark = e.tie ? '~' : e.open && !e.close ? '(' : e.close && !e.open ? ')' : '';
-      return `${pitch}/${e.dur}${'.'.repeat(e.dots)}${mark}`;
+      const mark = (e.tie ? '~' : '') + (e.open ? '(' : e.close ? ')' : '');
+      return `${pitch}/${e.dur}${'.'.repeat(e.dots)}${e.triplet ? '*3' : ''}${mark}`;
     });
     m.notes = tokens.join(' ');
     m.xs = list.map(e => Math.round(read[e.line].strip.toPage(e.x, MID).x));
     const [num, den] = m.time.split('/').map(Number), full = num * 4 / den;
     if (Math.abs(beats - full) > 1e-6) m.warnings.push(`beats ${+beats.toFixed(3)}, expected ${full}`);
     delete m.time;
+    delete m.keyInForce;
   }
   return { notation: 'staff', key, time: time ?? '4/4', measures, warnings };
 }

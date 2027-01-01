@@ -249,6 +249,8 @@ const WARNINGS = [
   [/chord/i, '和弦請確認'],
   [/lyric/i, '歌詞請確認'],
   [/\b(tie|slur)/i, '連結線請確認'],
+  [/may contain a triplet/i, '這小節可能有三連音，請確認'],
+  [/triplet/i, '三連音請確認'],
 ];
 
 /** Whether a reading holds anything at all: not so for a blank page or a picture that is no score. */
