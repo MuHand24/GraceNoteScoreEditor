@@ -9,6 +9,7 @@ import { downloadMusicXML } from './songs.js';
 import { entryIn, fieldChange, saveWeekEntry } from './editor-save.js';
 import { editInMuseScore, deepEqual } from './musescore.js';
 import { transposeScore, setNote, insertNote, deleteNote, insertMeasure, deleteMeasure, setMeasure, setChord, setLyric, newNote, keyAt } from '../core/score.js';
+import { tidyCurves, slurAt, toggleSlur, stretchSlur, toggleTie, toggleTriplet } from '../core/curves.js';
 import { transposeChord, KEY_CHOICES } from '../core/pitch.js';
 import { TAGS } from '../core/sections.js';
 import { renderScore } from '../view/staff-view.js';
@@ -63,7 +64,7 @@ export async function show(el, ctx, { id, query }) {
   remember(id, week?.date ?? null);
 
   let item = week?.items[weekIndex];
-  const history = [{ score: song.score, key: item?.key ?? null, order: item?.order ?? null }];
+  const history = [{ score: tidyCurves(song.score), key: item?.key ?? null, order: item?.order ?? null }];
   let pos = 0, saved = history[0], selected = null, player = null, verse = 0, inline = null, gone = false;
   const now = () => history[pos];
   const score = () => now().score;
@@ -93,7 +94,8 @@ export async function show(el, ctx, { id, query }) {
   const commitTyped = () => { if (typed) commitField(typed); };
 
   function commit(patch) {
-    const next = { ...now(), ...patch };
+    const score = patch.score ? tidyCurves(patch.score) : now().score;
+    const next = { ...now(), ...patch, score };
     if (next.score === now().score && next.key === now().key && next.order === now().order) return;
     history.splice(pos + 1, history.length, next);
     if (history.length > 200) history.shift();
@@ -156,9 +158,18 @@ export async function show(el, ctx, { id, query }) {
     if (!n.p) return toast('休止符沒有升降');
     setPitch({ ...viewNote().p, alter });
   }
-  function toggleTie() {
-    const n = need();
-    if (n) patchNote({ tie: !n.tie });
+  function runCurve(fn) {
+    if (!need()) return;
+    const res = fn(score(), selected.m, selected.n);
+    if (res.error) return toast(res.error);
+    edit(res.score);
+  }
+  const toggleTieTool = () => runCurve(toggleTie);
+  const toggleSlurTool = () => runCurve(toggleSlur);
+  const toggleTripletTool = () => runCurve(toggleTriplet);
+  function stretchSlurTool(by) {
+    if (!need()) return;
+    edit(stretchSlur(score(), selected.m, selected.n, by));
   }
   function move(dir, octave) {
     if (!need()) return;
@@ -237,6 +248,17 @@ export async function show(el, ctx, { id, query }) {
     const { m, n } = selected;
     return n === null ? `第 ${m + 1} 小節` : `第 ${m + 1} 小節，${noteText(view().measures[m].notes[n])}`;
   };
+  function curveItems() {
+    const cur = note();
+    const underSlur = !!cur && !!slurAt(score(), selected.m, selected.n);
+    return [
+      { label: '連結線', checked: !!cur?.tie, run: toggleTieTool },
+      { label: '圓滑線', checked: underSlur, run: toggleSlurTool },
+      underSlur && { label: '圓滑線延長到下一個音', run: () => stretchSlurTool(1) },
+      underSlur && { label: '圓滑線縮短一個音', run: () => stretchSlurTool(-1) },
+      { label: '三連音', checked: cur?.tuplet === 3, run: toggleTripletTool },
+    ];
+  }
   function selectionItems(x, y) {
     const { m, n } = selected;
     const hasNote = n !== null;
@@ -247,6 +269,7 @@ export async function show(el, ctx, { id, query }) {
       '-',
       { label: '加音符', run: addNote },
       hasNote && { label: '改成休止符／音符', run: toggleRest },
+      ...(hasNote ? curveItems() : []),
       hasNote && { label: '刪除音符', danger: true, run: remove },
       '-',
       { label: '在前面插入小節', run: () => addMeasure(m) },
@@ -297,7 +320,7 @@ export async function show(el, ctx, { id, query }) {
       { label: '升', run: () => setAlter(1) },
       { label: '降', run: () => setAlter(-1) },
       { label: '還原', run: () => setAlter(0) },
-      { label: '連結線', checked: !!n?.tie, run: toggleTie },
+      ...curveItems(),
       '-',
       { label: '加音符', run: addNote },
       { label: '刪除', danger: true, run: remove },
@@ -650,7 +673,7 @@ export async function show(el, ctx, { id, query }) {
       rev = fresh.meta.rev;
       const time = fresh.score.time;
       if (![...timeSelect.options].some(o => o.value === time)) timeSelect.append(h('option', { value: time }, time));
-      state = { ...state, score: fresh.score };
+      state = { ...state, score: tidyCurves(fresh.score) };
     }
     if (index >= 0) {
       week = other;
@@ -688,7 +711,9 @@ export async function show(el, ctx, { id, query }) {
     tool('休止符', icon('rest', 26), toggleRest, { title: '休止符（0）' }),
     sep(),
     tool('升', icon('sharp', 24), () => setAlter(1)), tool('降', icon('flat', 24), () => setAlter(-1)), tool('還原', icon('natural', 24), () => setAlter(0)),
-    tool('連結線', icon('tie'), toggleTie),
+    tool('連結線', icon('tie'), toggleTieTool, { 'data-tie': '' }),
+    tool('圓滑線', icon('slur'), toggleSlurTool, { 'data-slur': '' }),
+    tool('三連音', icon('triplet'), toggleTripletTool, { 'data-triplet': '' }),
     sep(),
     tool('和弦', word('C7'), () => openInline('chord')), tool('歌詞', word('詞'), () => openInline('lyric')),
     tool('段落', word('V'), e => { if (!selected) return toast('先點一個小節'); const r = below(e); sectionMenu(selected.m, r.left, r.bottom); }, { 'aria-haspopup': 'menu' }),
@@ -904,8 +929,12 @@ export async function show(el, ctx, { id, query }) {
     undoButton.disabled = undoQuick.disabled = pos === 0;
     redoButton.disabled = redoQuick.disabled = pos === history.length - 1;
     const n = note();
+    const underSlur = !!n && !!slurAt(score(), selected.m, selected.n);
     for (const b of toolbar.querySelectorAll('[data-d]')) b.setAttribute('aria-pressed', String(!!n && n.d === b.dataset.d));
     toolbar.querySelector('[data-dot]').setAttribute('aria-pressed', String(!!n?.dots));
+    toolbar.querySelector('[data-tie]').setAttribute('aria-pressed', String(!!n?.tie));
+    toolbar.querySelector('[data-slur]').setAttribute('aria-pressed', String(underSlur));
+    toolbar.querySelector('[data-triplet]').setAttribute('aria-pressed', String(n?.tuplet === 3));
     drawSave();
     drawOrder();
     drawData();

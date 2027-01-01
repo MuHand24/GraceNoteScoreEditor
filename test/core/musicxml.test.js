@@ -84,3 +84,17 @@ test('creators and rights from other programs', () => {
   const old = read('<creator type="composer">詞：王測試 曲：李範例</creator>');
   assert.deepEqual([old.lyricist, old.composer, old.credits], ['王測試', '李範例', '詞：王測試 曲：李範例']);
 });
+
+test('crossing slurs and bad ties in MusicXML come in valid', () => {
+  const s = fromMusicXML(`<?xml version="1.0"?>
+<score-partwise><part-list/><part id="P1"><measure number="1">
+  <attributes><divisions>1</divisions><key><fifths>0</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time></attributes>
+  <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><tie type="start"/><voice>1</voice><type>quarter</type><notations><slur type="start" number="1"/></notations></note>
+  <note><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><notations><slur type="start" number="2"/></notations></note>
+  <note><pitch><step>E</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><notations><slur type="stop" number="1"/></notations></note>
+  <note><pitch><step>F</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><notations><slur type="stop" number="2"/></notations></note>
+</measure></part></score-partwise>`);
+  assert.deepEqual(s.measures[0].notes.map(x => [x.tie, x.slurStart, x.slurEnd]), [
+    [false, true, false], [false, false, false], [false, false, false], [false, false, true],
+  ]);
+});

@@ -6,6 +6,7 @@ import { escapeXml, parseXml, child, all, textAt } from './xml.js';
 import { splitChord } from './chords.js';
 import { zip } from './zip.js';
 import { zipEntries, decodeText } from '../import/unzip.js';
+import { tidyCurves } from './curves.js';
 
 const BAD_FILE = '這個 MuseScore 檔案不完整或已損壞，請重新匯出後再試';
 const MAX_TIME = 64;
@@ -759,7 +760,7 @@ export function fromMscx(text) {
   score.time ??= '4/4';
   if (!score.measures.length) score.measures.push(newMeasure());
   score.measures[0].warnings.push(...general);
-  return score;
+  return tidyCurves(score);
 }
 
 const isRootMscx = name => /\.mscx$/i.test(name) && !/^META-INF\//i.test(name) && !/(^|\/)excerpts\//i.test(name);
