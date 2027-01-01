@@ -76,6 +76,36 @@ export function sortSongs(songs, by, dir = 1) {
   });
 }
 
+/* picking several songs: `picked` is a Set of ids, `shown` the ids on screen in their order */
+
+/** Without the songs that are no longer there. */
+export const keepPicked = (picked, songs) => new Set(songs.map(s => s.id).filter(id => picked.has(id)));
+
+/** The shown ids from one to the other, both included; only `to` when the first is not on screen. */
+export function pickRange(shown, from, to) {
+  const a = shown.indexOf(from), b = shown.indexOf(to);
+  return a < 0 || b < 0 ? [to] : shown.slice(Math.min(a, b), Math.max(a, b) + 1);
+}
+
+/** {count, hidden: picked but not on screen, all: nothing is left to pick} */
+export function pickState(picked, shown) {
+  const seen = shown.filter(id => picked.has(id)).length;
+  return { count: picked.size, hidden: picked.size - seen, all: picked.size > 0 && seen === shown.length };
+}
+
+/** 全選 adds what is shown to what is picked already; 全部取消 drops everything, the hidden ones too. */
+export const pickAll = (picked, shown) => pickState(picked, shown).all ? new Set() : new Set([...picked, ...shown]);
+
+export function pickText({ count, hidden }) {
+  return `已選 ${count} 首${hidden ? `，${hidden === count ? '都' : `其中 ${hidden} 首`}不在目前的搜尋結果` : ''}`;
+}
+
+/** How many of the songs are in a week from `today` on. */
+export function plannedCount(weeks, ids, today) {
+  const planned = new Set(weeks.filter(w => w.date >= today).flatMap(w => w.items.map(i => i.songId)));
+  return ids.filter(id => planned.has(id)).length;
+}
+
 /** The latest week before `beforeDate` that lists the song: {date, key, order}, or null. What it lacks is '' or []. */
 export function lastUse(weeks, songId, beforeDate) {
   let date = null, item = null;

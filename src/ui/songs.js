@@ -1,9 +1,9 @@
 // Actions on a song, shared by the library and the weekly list.
 import { h } from './dom.js';
-import { toast, confirmDialog, promptDialog, dialog, actions, button, field, select } from './widgets.js';
+import { toast, errorText, confirmDialog, promptDialog, dialog, actions, button, field, select } from './widgets.js';
 import { toMusicXML } from '../core/musicxml.js';
 import { downloadBlob } from '../view/pdf.js';
-import { safeName, orderOf, dateLabel, isoDate, freeSunday, sundayFor, inWeek } from './logic.js';
+import { safeName, orderOf, dateLabel, isoDate, freeSunday, sundayFor, inWeek, plannedCount } from './logic.js';
 
 export function downloadMusicXML(score) {
   downloadBlob(new Blob([toMusicXML(score)], { type: 'application/vnd.recordare.musicxml+xml' }), `${safeName(score.title)}.musicxml`);
@@ -27,15 +27,101 @@ export async function renameSong(ctx, id, title) {
   } catch (e) { ctx.fail(e, '改名失敗'); return false; }
 }
 
+const whereTo = ctx => ctx.store.capabilities.shared ? '檔案會移到雲端硬碟的垃圾桶。' : '這個瀏覽器裡的資料會刪掉，無法復原。';
+
 /** -> true when deleted */
 export async function deleteSong(ctx, id, title) {
-  const where = ctx.store.capabilities.shared ? '檔案會移到雲端硬碟的垃圾桶。' : '這個瀏覽器裡的資料會刪掉，無法復原。';
-  if (!await confirmDialog('刪除這首歌？', `「${title}」會從總庫刪除。${where}`, { ok: '刪除', danger: true })) return false;
+  if (!await confirmDialog('刪除這首歌？', `「${title}」會從總庫刪除。${whereTo(ctx)}`, { ok: '刪除', danger: true })) return false;
   try {
     await ctx.store.deleteSong(id);
     toast('已刪除');
     return true;
   } catch (e) { ctx.fail(e, '刪除失敗'); return false; }
+}
+
+/* ---------- deleting several ---------- */
+
+/**
+ * One after another: the backend locks while it writes. `job.stopped` ends it after the song under way, and so
+ * does another person signing in. One failure leaves the rest to go on, except when nobody is let in any more.
+ * A song that turns out to be gone counts as done.
+ * -> {done: [song], failed: [{song, error}], ended: what ended it early or null}
+ */
+export async function deleteInTurn(ctx, songs, job = {}, { onSong, onDone } = {}) {
+  const who = ctx.user?.email, same = () => ctx.user?.email === who;
+  const done = [];
+  let failed = [], ended = null;
+  const gone = song => { done.push(song); onDone?.(song); };
+  for (const [i, song] of songs.entries()) {
+    if (job.stopped || !same()) break;
+    onSong?.(i + 1);
+    try {
+      await ctx.store.deleteSong(song.id);
+      gone(song);
+    } catch (error) {
+      if (error?.code === 'auth' || error?.code === 'forbidden') { ended = error; break; }
+      failed.push({ song, error });
+    }
+  }
+  if (failed.length && !ended && same()) {
+    // someone else was first, or it went through and only the answer was lost
+    const left = await ctx.store.listSongs({ fresh: true }).catch(() => null);
+    if (left) {
+      const there = new Set(left.map(s => s.id));
+      for (const { song } of failed) if (!there.has(song.id)) gone(song);
+      failed = failed.filter(f => there.has(f.song.id));
+    }
+  }
+  return { done, failed, ended };
+}
+
+let deleting = false; // also while the page that began it is gone
+
+const titleOf = song => song.title || '未命名';
+const titleList = songs => h('ul', { class: 'titles', tabindex: '0', 'aria-label': '歌名' }, songs.map(s => h('li', null, titleOf(s))));
+
+/**
+ * Ask, then delete. `job`: {stopped, left}, set by the page; `left` when it is gone.
+ * -> what deleteInTurn gives, or null when nothing was begun
+ */
+export async function deleteSongs(ctx, songs, job, on) {
+  if (deleting) { toast('上一批還在刪除，請稍候'); return null; }
+  deleting = true;
+  try {
+    let weeks;
+    try { weeks = await ctx.store.listWeeks(); } catch (e) { if (!job.left) ctx.fail(e, '還沒有刪除'); return null; }
+    if (job.left) return null;
+    const planned = plannedCount(weeks, songs.map(s => s.id), isoDate(new Date()));
+    const sure = await dialog(`刪除 ${songs.length} 首歌？`, close => [
+      h('p', null, `這些歌會從總庫刪除。${whereTo(ctx)}`),
+      planned > 0 && h('p', { class: 'warn' }, `其中 ${planned} 首排在今天起的歌單裡，那裡會顯示「這首歌已從總庫刪除」。`),
+      titleList(songs),
+      actions(button('取消', () => close(false), { autofocus: true }), button(`刪除 ${songs.length} 首`, () => close(true), { class: 'danger-fill' })),
+    ]);
+    if (!sure || job.left) return null;
+    return await deleteInTurn(ctx, songs, job, on);
+  } finally { deleting = false; }
+}
+
+/** Say what was done: what failed stays on screen until it is read, if the page is still there. */
+export async function reportDeleted(ctx, songs, { done, failed, ended }, job) {
+  const rest = songs.length - done.length - failed.length;
+  const text = [
+    done.length ? `已刪除 ${done.length} 首` : '沒有刪除任何歌',
+    failed.length && `${failed.length} 首刪除失敗`,
+    rest && `其餘 ${rest} 首沒有刪`,
+  ].filter(Boolean).join('，');
+  // on the way out a lost session is for the next page to find; here it leads to the login page
+  if (ended && !job.left) ctx.fail(ended, '刪除中斷');
+  if (!failed.length || job.left || ended) {
+    if (!job.left || done.length || failed.length) toast(text, failed.length || ended ? 'error' : '');
+    return;
+  }
+  await dialog(`${failed.length} 首刪除失敗`, close => [
+    h('p', null, `${text}。${errorText(failed[0].error)}。這些歌還選著：`),
+    titleList(failed.map(f => f.song)),
+    actions(button('知道了', () => close(), { class: 'main', autofocus: true })),
+  ]);
 }
 
 /** A week item for a song, with its own key and 歌序. */
@@ -96,9 +182,33 @@ async function marked(job, work) {
   }
 }
 
+const LOADS = 4; // songs asked for at the same time
+
+/** The week items of the songs, in their order. The first failure ends it: the error carries the song's id. */
+async function weekItems(ctx, ids) {
+  const who = ctx.user?.email, items = [];
+  let next = 0, failed = false;
+  await Promise.all(Array.from({ length: LOADS }, async () => {
+    while (next < ids.length && !failed) {
+      const i = next++;
+      try {
+        items[i] = await weekItem(ctx, ids[i]);
+        // signed out meanwhile: nothing goes on under another account
+        if (ctx.user?.email !== who) throw { code: 'left' };
+      } catch (e) {
+        failed = true;
+        if (ctx.user && ctx.user.email !== who) throw { code: 'left' };
+        if (e && typeof e === 'object') e.songId = ids[i];
+        throw e;
+      }
+    }
+  }));
+  return items;
+}
+
 /** The slow part first (the songs), then the week as it is by then, without doubles. */
 async function put(ctx, date, ids, options) {
-  const items = await Promise.all(ids.map(id => weekItem(ctx, id)));
+  const items = await weekItems(ctx, ids);
   let added = 0;
   const week = await changeWeek(ctx.store, date, old => {
     const more = items.filter(x => !old.some(y => y.songId === x.songId));
@@ -111,31 +221,46 @@ async function put(ctx, date, ids, options) {
 /** -> { added: how many were not there yet }, or null when the week has been deleted */
 export const addSongsToWeek = (ctx, date, ids, options) => marked({ date, ids }, () => put(ctx, date, ids, options));
 
+export function addedText(date, added, asked) {
+  if (asked === 1) return added ? `已加入 ${dateLabel(date)}` : '這週已經有這首歌';
+  if (!added) return `${dateLabel(date)}已經有這 ${asked} 首歌了`;
+  return `已加入 ${dateLabel(date)}：${added} 首${added < asked ? `，另外 ${asked - added} 首原本就有` : ''}`;
+}
+
 export const gone = date => `${dateLabel(date)}的歌單已經刪除，歌沒有加進去`;
 
 /** 加入歌單: ask which Sunday. */
-export async function addToWeek(ctx, id, title) {
-  if (isAdding(id)) return;
-  const job = { date: null, ids: [id] };
-  await marked(job, async () => {
+export const addToWeek = (ctx, id, title) => addAllToWeek(ctx, [{ id, title }]);
+
+/** The same for several songs [{id, title}], added in this order by one save. -> true when they are in the week */
+export async function addAllToWeek(ctx, songs) {
+  const ids = songs.map(s => s.id), one = songs.length === 1;
+  if (!ids.length || ids.some(isAdding)) return false;
+  const job = { date: null, ids };
+  return marked(job, async () => {
     let weeks;
-    try { weeks = await ctx.store.listWeeks(); } catch (e) { return ctx.fail(e); }
+    try { weeks = await ctx.store.listWeeks(); } catch (e) { ctx.fail(e); return false; }
     const today = isoDate(new Date());
     const dates = weeks.map(w => w.date);
     const upcoming = [...new Set([...dates.filter(d => d >= sundayFor(today)), sundayFor(today), freeSunday(dates, today)])].sort();
     const date = await dialog('加入歌單', close => {
       const pick = select(upcoming.map(d => [d, dateLabel(d) + (dates.includes(d) ? '' : '（新的一週）')]), upcoming[0]);
-      return h('div', null, h('p', null, title), field('哪一個主日', pick),
+      return h('div', null, h('p', null, one ? songs[0].title : `${songs.length} 首歌`), field('哪一個主日', pick),
         actions(button('取消', () => close()), button('加入', () => close(pick.value), { class: 'main' })));
     });
-    if (!date) return;
+    if (!date) return false;
     job.date = date;
     tell();
     try {
       // only a week offered as new is made
-      const done = await put(ctx, date, [id], { create: !dates.includes(date) });
-      if (!done) return toast(gone(date), 'error');
-      toast(done.added ? `已加入 ${dateLabel(date)}` : '這週已經有這首歌');
-    } catch (e) { ctx.fail(e, '加入失敗'); }
+      const done = await put(ctx, date, ids, { create: !dates.includes(date) });
+      if (!done) { toast(gone(date), 'error'); return false; }
+      toast(addedText(date, done.added, ids.length));
+      return true;
+    } catch (e) {
+      const song = !one && songs.find(s => s.id === e?.songId);
+      if (e?.code !== 'left') ctx.fail(e, song ? `都沒有加入，「${titleOf(song)}」讀取失敗` : '加入失敗');
+      return false;
+    }
   });
 }

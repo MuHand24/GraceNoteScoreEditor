@@ -237,6 +237,85 @@ input.search:not([type="checkbox"]):not([type="radio"]) {
   margin-left: auto;
 }
 
+.list-head .btn {
+  margin-left: auto;
+}
+
+.list-head .link:not([hidden]) + .btn {
+  margin-left: 0;
+}
+
+/* picking several: the way out stays at the top of the window, the actions at the bottom */
+.list-head.picking {
+  position: sticky;
+  top: var(--stick);
+  z-index: var(--z-sticky);
+  background: var(--color-paper);
+}
+
+:root:has(.list-head.picking) {
+  scroll-padding-top: calc(var(--bar) + 52px);
+}
+
+:root:has(.pick-bar:not([hidden])) {
+  --dock: 61px;
+}
+
+.pick-bar {
+  position: fixed;
+  inset: auto 0 var(--tabs) 0;
+  z-index: var(--z-sticky);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2xs) var(--space-md);
+  height: var(--dock);
+  padding-inline: max(var(--gutter), (100vw - var(--container)) / 2 + var(--gutter));
+  border-top: 1px solid var(--color-ink);
+  background: var(--color-paper);
+  color: var(--color-ink);
+}
+
+.pick-count {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.pick-acts {
+  display: flex;
+  gap: var(--space-xs);
+}
+
+.pick-bar .btn.danger:not(:disabled, [aria-disabled="true"]) {
+  color: var(--color-error);
+}
+
+.p-library .c-pick {
+  width: 44px;
+}
+
+.c-pick input {
+  display: block;
+}
+
+.picking + .table-wrap tbody tr {
+  cursor: pointer;
+  user-select: none;
+}
+
+/* on the row, not its cells: on phones they are lower than the row */
+.p-library .picking + .table-wrap tbody tr > * {
+  background: none;
+}
+
+.p-library .picking + .table-wrap tbody tr:hover {
+  background: var(--color-paper-2);
+}
+
+.p-library .picking + .table-wrap tbody tr.picked {
+  background: var(--color-paper-3);
+}
+
 .p-library thead th {
   padding-block: 0;
 }
@@ -280,7 +359,8 @@ input.search:not([type="checkbox"]):not([type="radio"]) {
   padding-block: var(--space-2xs);
 }
 
-.c-title a {
+.c-title a,
+.c-title .name {
   display: block;
   padding-block: 7px;
   color: var(--color-ink);
@@ -532,6 +612,30 @@ td.c-key {
     column-gap: var(--space-2xs);
   }
 
+  .picking + .table-wrap tr {
+    grid-template-columns: 32px minmax(0, 1fr) 48px;
+  }
+
+  .p-library .picking + .table-wrap .c-key {
+    grid-column: 3;
+  }
+
+  :root:has(.pick-bar:not([hidden])) {
+    --dock: 93px;
+  }
+
+  .pick-bar {
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: center;
+    white-space: nowrap;
+  }
+
+  .pick-acts .btn {
+    flex: 1;
+    padding-inline: var(--space-2xs);
+  }
+
   .p-library thead tr {
     border-bottom: 1px solid var(--color-ink);
   }
@@ -591,7 +695,8 @@ td.c-key {
   }
 
   /* nine characters of a name fit on a line at 375 */
-  .c-title a {
+  .c-title a,
+  .c-title .name {
     padding-block: 10px;
     font-size: var(--text-md);
     line-height: 1.5;
@@ -661,5 +766,12 @@ td.c-key {
     top: 24px;
     left: 0;
     width: 900px !important;
+  }
+}
+
+/* the longest line of the bar, with two-digit numbers, on the narrowest phones */
+@media (max-width: 22rem) {
+  .pick-count {
+    font-size: var(--text-sm);
   }
 }
