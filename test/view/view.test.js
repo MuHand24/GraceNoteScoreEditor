@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { newMeasure } from '../../src/core/score.js';
 import { playOrder, sectionRanges, findSection, endingSpans, buildEvents } from '../../src/view/playback.js';
-import { buildPdf } from '../../src/view/pdf.js';
+import { buildPdf, sheetOrder, exportPages } from '../../src/view/pdf.js';
 import { notes } from './fixtures.js';
 
 const score = (...measures) => ({ key: 'C', time: '4/4', tempo: null, measures: measures.map(x => newMeasure(x)) });
@@ -98,5 +98,43 @@ test('PDF has a correct xref table and a UTF-16 title', () => {
   assert.equal(rows.length, 9);
   rows.forEach((row, i) => assert.ok(text.slice(+row[1]).startsWith(`${i + 1} 0 obj`)));
   assert.match(text, /\/Title <FEFF6B4C55AE>/);
+  assert.match(text, /\/Count 2 /);
+});
+
+test('sheetOrder: non-empty explicit order wins; empty/missing falls back to score.order then printed sections', () => {
+  const withSections = score({ section: 'V1' }, { section: 'C' });
+  const withOwn = { ...withSections, order: ['C', 'V1'] };
+  const withEmptyOwn = { ...withSections, order: [] };
+  const plain = score({}, {});
+
+  assert.deepEqual(sheetOrder(['B', 'C'], withOwn), ['B', 'C']);
+  assert.deepEqual(sheetOrder([], withOwn), ['C', 'V1']);
+  assert.deepEqual(sheetOrder(null, withOwn), ['C', 'V1']);
+  assert.deepEqual(sheetOrder(undefined, withOwn), ['C', 'V1']);
+  assert.deepEqual(sheetOrder([], withEmptyOwn), ['V1', 'C']);
+  assert.deepEqual(sheetOrder(null, withEmptyOwn), ['V1', 'C']);
+  assert.deepEqual(sheetOrder([], withSections), ['V1', 'C']);
+  assert.deepEqual(sheetOrder([], plain), []);
+});
+
+test('exportPages rasterises finished SVGs in order with title and does not mutate svgs', async () => {
+  const svgs = [
+    Object.freeze({ id: 'p1', attrs: Object.freeze({ width: '595' }) }),
+    Object.freeze({ id: 'p2', attrs: Object.freeze({ width: '595' }) }),
+  ];
+  const snapshot = [...svgs];
+  const seen = [];
+  const blob = await exportPages(svgs, {
+    title: '主日歌單',
+    raster: async svg => {
+      seen.push(svg);
+      return { width: 2, height: 2, filter: 'FlateDecode', data: new Uint8Array([1, 2, 3]) };
+    },
+  });
+  assert.deepEqual(seen, svgs);
+  assert.deepEqual(svgs, snapshot);
+  assert.equal(blob.type, 'application/pdf');
+  const text = Buffer.from(await blob.arrayBuffer()).toString('latin1');
+  assert.match(text, /\/Title <FEFF4E3B65E56B4C55AE>/);
   assert.match(text, /\/Count 2 /);
 });

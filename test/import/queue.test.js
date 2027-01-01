@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { atRisk, limit, readSize, saveNew, sharedLoader } from '../../src/import/queue.js';
+import { atRisk, limit, readSize, saveNew, sharedLoader, uploadOriginals } from '../../src/import/queue.js';
 import { createPool } from '../../src/ocr/pool.js';
 import { StoreError } from '../../src/data/errors.js';
 
@@ -218,12 +218,67 @@ test('sharedLoader: an error reaches every caller and the next call asks again',
   assert.deepEqual(l.asked, ['a', 'b', 'b']);
 });
 
-test('atRisk: under way, or read and not stored', () => {
+test('atRisk: under way, failed after reading, or originals left to upload; cancelled is not at risk', () => {
   assert.equal(atRisk({ state: 'waiting' }), true);
   assert.equal(atRisk({ state: 'working' }), true);
   assert.equal(atRisk({ state: 'failed', score: {} }), true);
-  assert.equal(atRisk({ state: 'cancelled', score: {} }), true);
   assert.equal(atRisk({ state: 'failed' }), false);
+  assert.equal(atRisk({ state: 'cancelled', score: {} }), false);
   assert.equal(atRisk({ state: 'cancelled', score: null }), false);
   assert.equal(atRisk({ state: 'done', score: null }), false);
+  assert.equal(atRisk({ state: 'done', score: null, originals: [] }), false);
+  assert.equal(atRisk({ state: 'done', score: null, originals: [{ page: 1 }] }), true);
+});
+
+test('uploadOriginals: stops on first failure, reports remaining pages, retry sends only the rest', async () => {
+  const pages = [{ page: 0, id: 'p0' }, { page: 1, id: 'p1' }, { page: 2, id: 'p2' }];
+  const sent = [];
+  const err = new StoreError('network', 'down');
+  const first = await uploadOriginals(pages, async item => {
+    sent.push(item.page);
+    if (item.page === 1) throw err;
+  });
+  assert.deepEqual(sent, [0, 1]);
+  assert.equal(first.error, err);
+  assert.equal(first.aborted, false);
+  assert.deepEqual(first.left, [pages[1], pages[2]]);
+  assert.equal(pages.length, 3, 'input list is not mutated');
+
+  sent.length = 0;
+  const retry = await uploadOriginals(first.left, async item => { sent.push(item.page); });
+  assert.deepEqual(sent, [1, 2]);
+  assert.equal(retry.error, null);
+  assert.equal(retry.aborted, false);
+  assert.deepEqual(retry.left, []);
+});
+
+test('uploadOriginals: abort stops between pages and before sending after abort', async () => {
+  const pages = [{ page: 0 }, { page: 1 }, { page: 2 }];
+  const stop = new AbortController();
+  const sent = [];
+  const between = await uploadOriginals(pages, async item => {
+    sent.push(item.page);
+    if (item.page === 0) stop.abort();
+  }, { signal: stop.signal });
+  assert.deepEqual(sent, [0]);
+  assert.equal(between.aborted, true);
+  assert.equal(between.error, null);
+  assert.deepEqual(between.left, [pages[1], pages[2]]);
+
+  // already aborted before starting: sends nothing
+  const sent2 = [];
+  const pre = await uploadOriginals(pages, async item => { sent2.push(item.page); }, { signal: stop.signal });
+  assert.deepEqual(sent2, []);
+  assert.equal(pre.aborted, true);
+  assert.equal(pre.error, null);
+  assert.deepEqual(pre.left, pages);
+
+  // abort while send is awaiting (send throws AbortError)
+  const stop3 = new AbortController();
+  const during = await uploadOriginals(pages, async item => {
+    if (item.page === 1) { stop3.abort(); stop3.signal.throwIfAborted(); }
+  }, { signal: stop3.signal });
+  assert.equal(during.aborted, true);
+  assert.equal(during.error, null);
+  assert.deepEqual(during.left, [pages[1], pages[2]]);
 });

@@ -1,9 +1,9 @@
 // 匯出: pick songs from a week or the library, choose 五線譜 or 簡譜 for each, preview, download or print.
 import { h, replace } from './dom.js';
-import { primary, button, iconButton, segmented, select, empty, busy, toast, orderLine, errorText } from './widgets.js';
-import { dateLabel, isoDate, currentWeek, moveItem, orderOf, safeName, filterSongs, inWeek } from './logic.js';
+import { primary, button, iconButton, segmented, select, empty, busy, toast, orderLine, errorText, whenCalm } from './widgets.js';
+import { dateLabel, isoDate, currentWeek, moveItem, safeName, filterSongs, inWeek } from './logic.js';
 import { renderSheet } from '../view/sheet.js';
-import { renderOverview, exportPdf, downloadBlob, printPages } from '../view/pdf.js';
+import { renderOverview, exportPages, sheetOrder, downloadBlob, printPages } from '../view/pdf.js';
 import { sharedLoader } from '../import/queue.js';
 
 const NOTATIONS = [['staff', '五線譜'], ['jianpu', '簡譜']];
@@ -30,10 +30,9 @@ export async function show(el, ctx, { query }) {
   let weeks, songs;
   const fetchLists = async () => {
     const [w, s] = await Promise.all([ctx.store.listWeeks(), ctx.store.listSongs()]);
-    weeks = [...w].sort((a, b) => a.date.localeCompare(b.date));
-    songs = s;
+    return { weeks: [...w].sort((a, b) => a.date.localeCompare(b.date)), songs: s };
   };
-  await fetchLists();
+  ({ weeks, songs } = await fetchLists());
   // at most 4 scores at once; the store keeps what it has fetched
   const load = sharedLoader(id => ctx.store.getSong(id), 4);
   const jianpu = remembered();
@@ -49,7 +48,7 @@ export async function show(el, ctx, { query }) {
   let rows = [], overview = false, search = '', turn = 0, ready = Promise.resolve(null);
   let moved = false, shownAs = '', gone = false;
   let made = null; // the PDF file made for 分享, until the songs or the options change
-  const build = job => exportPdf(job.songs, { fileName: job.name, overview: job.overview });
+  const build = job => exportPages(job.svgs, { title: job.overview?.title || job.name.replace(/\.pdf$/i, '') || job.songs.map(s => s.score.title).join('、') });
 
   function choose(value) {
     source = value;
@@ -211,8 +210,8 @@ export async function show(el, ctx, { query }) {
     replace(each, picked.map((r, i) => {
       const title = r.title || '未命名';
       const seq = h('div', { class: 'seq' });
-      if (r.order) seq.append(orderLine(r.order));
-      else load(r.id, ticked(r.id)).then(({ score }) => seq.append(orderLine(orderOf(score))), () => {});
+      if (r.order?.length) seq.append(orderLine(r.order));
+      else load(r.id, ticked(r.id)).then(({ score }) => seq.append(orderLine(sheetOrder(r.order, score))), () => {});
       const notation = segmented(`${title} 的譜式`, NOTATIONS, notationOf(r.id), value => {
         setNotation([r.id], value);
         syncEvery(); preview();
@@ -253,7 +252,7 @@ export async function show(el, ctx, { query }) {
       const loaded = await Promise.all(picked.map(r => load(r.id, wanted))).catch(e => { failed = true; throw e; });
       const chosen = picked.map((r, i) => {
         const { score } = loaded[i];
-        return { score: inWeek(score, r), order: r.order ?? orderOf(score), originalKey: score.originalKey ?? score.key, notation: notationOf(r.id) };
+        return { score: inWeek(score, r), order: sheetOrder(r.order, score), originalKey: score.originalKey ?? score.key, notation: notationOf(r.id) };
       });
       const cover = overview ? { title: week ? `${dateLabel(week.date)}主日歌單` : '歌單' } : null;
       const svgs = cover ? renderOverview({ title: cover.title, items: chosen.map(s => ({ title: s.score.title, titleEn: s.score.titleEn, key: s.score.key, originalKey: s.originalKey, order: s.order })) }) : [];
@@ -287,10 +286,12 @@ export async function show(el, ctx, { query }) {
 
   // Fresher lists arrived in the background: rebuild, keeping ticks, order, source and search.
   async function refresh() {
+    const next = await fetchLists();
+    if (gone) return;
+    if (calm.blocked()) return calm.run();
     const before = new Map(rows.map((r, i) => [r.id, { on: r.on, at: i }]));
     const kept = moved;
-    await fetchLists();
-    if (gone) return;
+    ({ weeks, songs } = next);
     const lost = source !== 'library' && !weeks.some(w => w.date === source);
     choose(lost ? 'library' : source);
     if (!lost) {
@@ -306,8 +307,9 @@ export async function show(el, ctx, { query }) {
     drawList();
     if (signature() !== shownAs) preview();
   }
+  const calm = whenCalm(el, () => refresh().catch(e => { if (!gone) ctx.fail(e); }), () => gone);
   const unsubscribe = ctx.store.onChange?.(names => {
-    if (names.includes('songs') || names.includes('weeks')) refresh().catch(e => ctx.fail(e));
+    if (names.includes('songs') || names.includes('weeks')) calm.run();
   });
   const pick = h('section', { class: 'export-pick stack', 'aria-label': '選擇歌曲' },
     h('label', null, h('span', { class: 'lab' }, '歌單'), sourcePick),
@@ -326,5 +328,5 @@ export async function show(el, ctx, { query }) {
     h('div', { class: 'export-columns' }, pick, h('section', { class: 'export-preview', 'aria-label': 'PDF 預覽' }, pages)));
   drawList();
   preview();
-  return { destroy() { turn++; gone = true; unsubscribe?.(); } };
+  return { destroy() { turn++; gone = true; calm.stop(); unsubscribe?.(); } };
 }
