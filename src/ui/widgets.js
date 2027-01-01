@@ -81,7 +81,7 @@ export function openMenu(x, y, title, items, returnTo = document.activeElement) 
     list.map(item => item === '-' ? h('hr') : h('button', {
       type: 'button', role: 'menuitem', class: item.danger ? 'danger' : '', disabled: item.disabled ?? false, 'aria-label': item.swipe ? item.label : null,
       onclick: () => { close(true); item.run(); },
-    }, item.swipe ? swipe(item.swipe) : item.label, item.checked ? h('span', { class: 'tick' }, '✓') : null)));
+    }, item.swipe ? swipe(item.swipe, item.label) : item.label, item.checked ? h('span', { class: 'tick' }, '✓') : null)));
   // inside an open dialog the menu has to live in the dialog, or the dialog covers it
   (document.querySelector('dialog[open]') ?? document.body).append(menu);
   const box = menu.getBoundingClientRect();
@@ -189,9 +189,9 @@ export const promptDialog = (title, label, value = '', { ok = '確定', type = '
 
 /* ---------- 歌序 ---------- */
 
-/** One section tag with its highlighter stroke. */
-export function swipe(tag) {
-  const s = h('span', { class: 'swipe' }, tag);
+/** One section tag, or its name, with its highlighter stroke. */
+export function swipe(tag, text = tag) {
+  const s = h('span', { class: 'swipe' }, text);
   s.style.setProperty('--c', colorOf(tag) ?? 'var(--sec-i)');
   return s;
 }

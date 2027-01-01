@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { combine, sungNotes, alignRow } from '../../src/ocr/lyrics.js';
-import { readHeader, sectionTag } from '../../src/ocr/header.js';
+import { readHeader, sectionTag, sectionIn } from '../../src/ocr/header.js';
 import { rowsOf, phrasesOf, charactersOf, rowsFromText, cropLine, wordsOf } from '../../src/ocr/layout.js';
 import { readText, usableText } from '../../src/ocr/index.js';
 import { applyText } from '../../src/ocr/apply.js';
@@ -166,4 +166,15 @@ test('a doubtful name is listed to be checked', () => {
   const score = { title: '', measures: [{ notes: [] }] };
   const out = applyText(score, { fields: { lyricist: 'Ann A.' }, conf: { lyricist: .7 }, lyrics: [], doubts: [], sections: [], boxes: [null] });
   assert.deepEqual(out.measures[0].warnings, ['作詞者不太確定，請對照原圖']);
+});
+
+test('a section name beside chords is found, a chord or a direction is none', () => {
+  const at = text => { const r = sectionIn([...text].map((c, x) => ({ c, x }))); return r && `${r.tag}@${r.x0}-${r.x1}`; };
+  assert.equal(at('【Chorus】'), 'C@1-6');
+  assert.equal(at('A 【Chorus】'), 'C@3-8');
+  assert.equal(at('Intro|Bb/D'), 'I@0-4');
+  assert.equal(at('F Bb/C |Verse 1'), 'V1@8-14');
+  assert.equal(at('G 間奏'), 'Int@2-3');
+  assert.equal(at('Pre Chorus'), 'PC@0-9');
+  for (const text of ['C11', 'B7', 'F Bb/C', 'To Chorus', 'A To Chorus or End', 'Chorus A Verse', '副歌升調', '', 'Fine']) assert.equal(at(text), null, text);
 });

@@ -11,6 +11,7 @@ import { firstUseNote } from '../ocr/reread.js';
 import { applyText } from '../ocr/apply.js';
 import { fromMusicXML } from '../core/musicxml.js';
 import { newId } from '../core/score.js';
+import { fillSections } from '../core/structure.js';
 
 const STEPS = ['程式讀譜', '讀文字', 'AI 對照', '人工校對'];
 const DOING = ['正在讀譜', '正在讀歌詞與和弦']; // said under the name; the later steps have words of their own
@@ -184,7 +185,10 @@ async function work(ctx, job, signal) {
       }
     }
     // an import is always a new song, also when the file is a copy of one in the library
-    score = attachReview({ ...score, id: newId(), title: score.title?.trim() || job.name }, issues);
+    score = { ...score, id: newId(), title: score.title?.trim() || job.name };
+    // names printed on the page, read by the program or by the AI, come first; a file says itself what it has
+    if (!musicxml) score = fillSections(score);
+    score = attachReview(score, issues);
     job.score = score;
     job.pages = pages;
   }

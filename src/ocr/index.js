@@ -3,7 +3,7 @@
 import { loadEngine } from './engine.js';
 import { systemsOf, textComponents, rowsOf, phrasesOf, charactersOf, mayBeChinese, wordsOf, cropLine, rowsFromText } from './layout.js';
 import { combine, pairUp, needsSecondLook, sungNotes, alignRow } from './lyrics.js';
-import { readHeader, sectionTag } from './header.js';
+import { readHeader, sectionIn } from './header.js';
 import { chordTokens, withSigns, withRaised, mainChords, placeChords, inKey, lostSign, oddSpelling } from './chords.js';
 import { isHan, isLetter, usual, isTraditional, toTraditional } from './chars.js';
 
@@ -414,10 +414,10 @@ export async function readText(pages, readings, { onProgress, onDownload } = {})
       for (const phrase of row.phrases) {
         outside.push(phrase);
         if (p === 0 && next === systems[0]) head.push(phrase);
-        const tag = next && next.y0 - phrase.y1 < next.unit * 3 ? sectionTag(phrase.text) : null;
-        if (!tag) continue;
-        const x = (phrase.x0 + phrase.x1) / 2;
-        sections.push({ m: (next.measures.find(q => x < q.box.x1) ?? next.measures.at(-1)).index, tag });
+        const name = next && next.y0 - phrase.y1 < next.unit * 3 ? sectionIn(phrase.chars.map(o => ({ c: usual(o.c), x: o.x }))) : null;
+        if (!name) continue;
+        const x = (name.x0 + name.x1) / 2;
+        sections.push({ m: (next.measures.find(q => x < q.box.x1) ?? next.measures.at(-1)).index, tag: name.tag });
       }
     }
   }

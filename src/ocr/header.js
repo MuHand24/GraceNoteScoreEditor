@@ -11,10 +11,32 @@ const CREDIT = /[詞词曲譯译]\s*[:：]|[詞词曲譯译]\s*(\d{4})?$|transla
 const CHORD = /^\(?[A-G][#b♯♭]?(maj|min|m|sus|dim|aug|add)?\d*(\/[A-G][#b♯♭]?)?\)?$/;
 const COPYRIGHT = /^\s*(copyright\b|©|ⓒ|[(（]c[)）])/i;
 
-/** 'Verse 1' in a box above the music → 'V1'. Single letters are chords, not names. */
+/** 'Verse 1' in a box above the music → 'V1'. Letters that could be a chord (C, B7, C11) are no names; V1 and PC are. */
 export function sectionTag(text) {
-  const t = String(text).replace(/^[^\p{L}]+|[^\p{L}\p{N}]+$/gu, '');
-  return t.length >= 3 || isHan(t[0]) && t.length >= 2 ? fromPrinted(t) : null;
+  const t = String(text).replace(/^[^\p{L}]+|[^\p{L}\p{N}]+$/gu, '').replace(/^([間间])[賽赛]$/, '$1奏'); // the recogniser's slip
+  if (/^[A-G]\d*$/.test(t)) return null;
+  return t.length >= 3 || isHan(t[0]) && t.length >= 2 || /^(V\d|PC)$/.test(t) ? fromPrinted(t) : null;
+}
+
+/**
+ * The section name in a phrase, alone or beside chords on the same row ('F 【Chorus】', 'Intro|Bb/D').
+ * chars: [{ c, x }] → { tag, x0, x1 } (the middles of its first and last letter), or null. Next to other words
+ * ('To Chorus') it is no name.
+ */
+export function sectionIn(chars) {
+  const words = [];
+  let word = null;
+  for (const o of chars) {
+    if (/[\s|｜[\]【】「」]/.test(o.c)) { word = null; continue; }
+    if (!word) words.push(word = { text: '', x0: o.x });
+    word.text += o.c;
+    word.x1 = o.x;
+  }
+  const rest = words.filter(w => !CHORD.test(w.text));
+  // names stand together, not with a chord between them
+  if (!rest.length || words.indexOf(rest.at(-1)) - words.indexOf(rest[0]) !== rest.length - 1) return null;
+  const tag = sectionTag(rest.map(w => w.text).join(' '));
+  return tag && { tag, x0: rest[0].x0, x1: rest.at(-1).x1 };
 }
 
 /** The copyright line exactly as printed, with its continuation lines. */

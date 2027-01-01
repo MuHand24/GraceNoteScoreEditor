@@ -73,3 +73,9 @@ test('fromPrinted returns null for non-section text', () => {
     assert.equal(fromPrinted(text), null, String(text));
   }
 });
+
+test('fromPrinted: short and simplified forms', () => {
+  assert.deepEqual(['Pre-C', 'Pre Ch.', 'Chor.', 'Vs 2', 'Instrumental', 'Inter.', '导歌', '前副歌', '桥段', '间奏', '過門', '尾声'].map(fromPrinted),
+    ['PC', 'PC', 'C', 'V2', 'Int', 'Int', 'PC', 'PC', 'B', 'Int', 'Int', 'O']);
+  for (const word of ['Choral', 'Interest', 'Brother', 'Versus', 'Present', '橋上']) assert.equal(fromPrinted(word), null, word);
+});

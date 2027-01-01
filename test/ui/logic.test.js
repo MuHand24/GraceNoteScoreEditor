@@ -521,3 +521,16 @@ test('adoptAI never loses a syllable across random ties and verses (fixed seed)'
   }
   assert.ok(withSung > 200 && withoutSung > 0);
 });
+
+test('barLabel counts as the numbers on the score do', () => {
+  const s = blankScore({ measures: 3 });
+  assert.deepEqual([0, 1, 2].map(m => L.barLabel(s, m)), ['第 1 小節', '第 2 小節', '第 3 小節']);
+  const pickup = setMeasure(s, 0, { notes: [newNote({ p: { step: 'G', alter: 0, oct: 4 } })] });
+  assert.deepEqual([0, 1, 2].map(m => L.barLabel(pickup, m)), ['弱起小節', '第 1 小節', '第 2 小節']);
+});
+
+test('sectionChoices: full names, one verse whatever its number, and a mark of another kind is kept', () => {
+  const checked = tag => L.sectionChoices(tag).filter(c => c.checked).map(c => c.name);
+  assert.deepEqual(L.sectionChoices(null).map(c => c.name), ['Intro', 'Verse', 'Pre-Chorus', 'Chorus', 'Chorus 1', 'Chorus 2', 'Bridge', 'Interlude', 'Tag', 'Outro']);
+  assert.deepEqual([null, 'V', 'V2', 'C', 'C2', 'B2'].map(checked), [[], ['Verse'], ['Verse'], ['Chorus'], ['Chorus 2'], ['Bridge 2']]);
+});
