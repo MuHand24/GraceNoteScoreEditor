@@ -7,6 +7,7 @@ import { splitChord } from './chords.js';
 import { zip } from './zip.js';
 import { zipEntries, decodeText } from '../import/unzip.js';
 import { tidyCurves } from './curves.js';
+import { heldPitches, pitchesOf, withPitches } from './stack.js';
 
 const BAD_FILE = '這個 MuseScore 檔案不完整或已損壞，請重新匯出後再試';
 const MAX_TIME = 64;
@@ -107,8 +108,9 @@ function plainText(el) {
   return out;
 }
 
-function locationXml(dm, df) {
-  const parts = (dm ? `<measures>${dm}</measures>` : '') + (df[0] ? `<fractions>${fStr(df)}</fractions>` : '');
+/** `dn`: how many places further up its chord the other note is, counted from the lowest. */
+function locationXml(dm, df, dn = 0) {
+  const parts = (dm ? `<measures>${dm}</measures>` : '') + (df[0] ? `<fractions>${fStr(df)}</fractions>` : '') + (dn ? `<notes>${dn}</notes>` : '');
   return `<location>${parts}</location>`;
 }
 
@@ -198,8 +200,15 @@ export function toMscx(score) {
     const cur = flat[i], nxt = flat[i + 1];
     if (cur.note.tie && cur.note.p && nxt?.note.p) {
       const dm = nxt.mi - cur.mi, df = fSub(nxt.pos, cur.pos);
-      tieNext.set(i, `<Spanner type="Tie"><Tie></Tie><next>${locationXml(dm, df)}</next></Spanner>`);
-      tiePrev.set(i + 1, `<Spanner type="Tie"><prev>${locationXml(-dm, [-df[0], df[1]])}</prev></Spanner>`);
+      const place = (note, v) => pitchesOf(note).reverse().findIndex(p => midi(p) === v);
+      const from = new Map(), to = new Map(); // midi -> spanner
+      for (const v of heldPitches(cur.note, nxt.note)) {
+        const dn = place(nxt.note, v) - place(cur.note, v);
+        from.set(v, `<Spanner type="Tie"><Tie></Tie><next>${locationXml(dm, df, dn)}</next></Spanner>`);
+        to.set(v, `<Spanner type="Tie"><prev>${locationXml(-dm, [-df[0], df[1]], -dn)}</prev></Spanner>`);
+      }
+      tieNext.set(i, from);
+      tiePrev.set(i + 1, to);
     }
     const isChord = Boolean(cur.note.p || cur.note.slash);
     if (isChord && cur.note.slurEnd && openSlurs.length) {
@@ -309,8 +318,11 @@ export function toMscx(score) {
       const lyrics = (n.lyrics ?? []).map((t, v) => t ? `<Lyrics>${v ? `<no>${v}</no>` : ''}<text>${escapeXml(t)}</text></Lyrics>` : '').join('');
 
       if (n.p) {
-        const ties = (tieNext.get(fi) ?? '') + (tiePrev.get(fi) ?? '');
-        voice += `<Chord>${dots}${dur}${lyrics}${slurs}<Note>${ties}<pitch>${midi(n.p)}</pitch><tpc>${tpcOf(n.p.step, n.p.alter || 0)}</tpc></Note></Chord>`;
+        const heads = pitchesOf(n).reverse().map(p => {
+          const ties = (tieNext.get(fi)?.get(midi(p)) ?? '') + (tiePrev.get(fi)?.get(midi(p)) ?? '');
+          return `<Note>${ties}<pitch>${midi(p)}</pitch><tpc>${tpcOf(p.step, p.alter || 0)}</tpc></Note>`;
+        });
+        voice += `<Chord>${dots}${dur}${lyrics}${slurs}${heads.join('')}</Chord>`;
       } else if (n.slash) {
         voice += `<Chord>${dots}${dur}<noStem>1</noStem>${lyrics}${slurs}<Note><pitch>71</pitch><tpc>19</tpc><fixed>1</fixed><fixedLine>4</fixedLine><head>slash</head></Note></Chord>`;
       } else {
@@ -633,7 +645,6 @@ export function fromMscx(text) {
             if (durFrac[0] <= 0 || durFrac[0] / durFrac[1] > MAX_WHOLE) bad('chord duration exceeds maximum');
 
             const noteEls = all(el, 'Note');
-            if (noteEls.length > 1) warn('chords of notes: only the top note was kept');
             let topPitch = null, topTie = false, topEid = '', isSlash = false;
             const pitched = [];
             for (const ne of noteEls) {
@@ -681,7 +692,8 @@ export function fromMscx(text) {
               warn('an unsupported note value was approximated');
               values = valuesFor(fBeats(durFrac));
             }
-            const notes = values.map(v => newNote({ ...v, p: topPitch && { ...topPitch }, slash: isSlash, tie: !!topPitch }));
+            const notes = values.map(v => newNote({ ...v, p: topPitch && { ...topPitch }, slash: isSlash, tie: !!topPitch }))
+              .map(n => pitched.length > 1 ? withPitches(n, pitched.map(o => ({ ...o.p }))) : n);
             if (notes.length) {
               notes.at(-1).tie = topTie;
               notes[0].slurStart = slurStart;
@@ -798,6 +810,7 @@ const normChord = text => String(text ?? '').replace(/♯/g, '#').replace(/♭/g
 const notesKey = notes => JSON.stringify(notes.map(n => [
   n.p ? [n.p.step, n.p.alter || 0, n.p.oct] : null,
   n.d, n.dots || 0, n.tuplet ?? null, !!n.tie, !!n.slurStart, !!n.slurEnd, !!n.slash, n.lyrics ?? [],
+  ...pitchesOf(n).slice(1).map(p => [p.step, p.alter || 0, p.oct]),
 ]));
 
 const chordsKey = chords => JSON.stringify(chords.map(c => [Math.round(c.at * 1e4), normChord(c.text)]));
@@ -857,6 +870,7 @@ function alignMeasures(B, A) {
 const cloneNote = (n, id = n.id) => ({
   ...n, id,
   p: n.p ? { ...n.p } : null,
+  ...(n.lower && { lower: n.lower.map(p => ({ ...p })) }),
   lyrics: [...(n.lyrics ?? [])],
 });
 

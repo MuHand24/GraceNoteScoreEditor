@@ -2,7 +2,7 @@
 import { h, replace, icon, noteIcon } from './dom.js';
 import { button, primary, iconButton, segmented, field, select, openMenu, attachMenu, dialog, actions, orderEditor, empty, toast, whenCalm } from './widgets.js';
 import {
-  orderOf, printedOrder, keyStep, pitchMapper, stepPitch, nearestPitch, onsetOf, neighbour, noteText, diffLabels,
+  orderOf, printedOrder, keyStep, pitchMapper, stepPitch, nearestPitch, onsetOf, neighbour, noteText, pitchName, diffLabels,
   reviewItems, dismissItem, adoptAI, transposeReview, dateLabel, inWeek, lastSong, whereLabel, withLineBreaks, layoutSignature,
 } from './logic.js';
 import { downloadMusicXML } from './songs.js';
@@ -10,7 +10,8 @@ import { entryIn, fieldChange, saveWeekEntry } from './editor-save.js';
 import { editInMuseScore, deepEqual } from './musescore.js';
 import { transposeScore, setNote, insertNote, deleteNote, insertMeasure, deleteMeasure, setMeasure, setChord, setLyric, newNote, keyAt } from '../core/score.js';
 import { tidyCurves, slurAt, toggleSlur, stretchSlur, toggleTie, toggleTriplet } from '../core/curves.js';
-import { transposeChord, KEY_CHOICES } from '../core/pitch.js';
+import { midi, transposeChord, KEY_CHOICES } from '../core/pitch.js';
+import { mapPitches, pitchesOf, withPitches } from '../core/stack.js';
 import { TAGS } from '../core/sections.js';
 import { renderScore } from '../view/staff-view.js';
 import { readingLayout } from '../view/reading.js';
@@ -119,7 +120,10 @@ export async function show(el, ctx, { id, query }) {
     if (!selected) return;
     const m = Math.min(selected.m, score().measures.length - 1);
     const count = score().measures[m].notes.length;
-    selected = { m, n: selected.n === null || !count ? null : Math.min(selected.n, count - 1) };
+    const n = selected.n === null || !count ? null : Math.min(selected.n, count - 1);
+    // `h`: the head of a stack that is being edited, counted from the top one; only there when it is another
+    const h = n === null || n !== selected.n || m !== selected.m ? 0 : Math.min(selected.h ?? 0, Math.max(0, pitchesOf(score().measures[m].notes[n]).length - 1));
+    selected = { m, n, ...(h && { h }) };
   }
 
   /* ---------- note edits ---------- */
@@ -134,8 +138,12 @@ export async function show(el, ctx, { id, query }) {
   const viewNote = () => view().measures[selected.m].notes[selected.n];
   const viewKey = () => keyAt(view(), selected.m);
 
+  const viewPitch = () => pitchesOf(viewNote())[selected.h ?? 0] ?? null;
+
   /** The pitch at or before the selection, in the key on screen. */
   function reference() {
+    const own = selected?.n != null && viewPitch();
+    if (own) return own;
     for (let at = selected; at; at = neighbour(view(), at, -1)) {
       const n = at.n === null ? null : view().measures[at.m].notes[at.n];
       if (n?.p) return n.p;
@@ -143,20 +151,46 @@ export async function show(el, ctx, { id, query }) {
     return null;
   }
 
-  const setPitch = p => patchNote({ p: mapper().back(p, selected.m), slash: false });
+  const replaceNote = next => {
+    const { m, n } = selected, measure = score().measures[m];
+    edit(setMeasure(score(), m, { notes: measure.notes.map((old, i) => i === n ? next : old) }));
+  };
+  /** Another pitch for the selected head, which stays selected wherever it then is in its stack. */
+  function setPitch(p) {
+    const n = note(), own = mapper().back(p, selected.m), h = selected.h ?? 0, list = pitchesOf(n);
+    if (list.some((q, i) => i !== h && midi(q) === midi(own))) return toast('這個音已經疊在這裡了');
+    list[h] = own;
+    const next = withPitches({ ...n, slash: false }, list);
+    selected = { ...selected, h: pitchesOf(next).findIndex(q => midi(q) === midi(own)) };
+    replaceNote(next);
+  }
+  /** One more note under the lowest: a third below it, in the key on screen. */
+  function addBelow() {
+    const n = need();
+    if (!n) return;
+    if (!n.p || n.slash) return toast('休止符下面不能疊音');
+    const key = viewKey(), low = pitchesOf(viewNote()).at(-1);
+    const next = withPitches(n, [...pitchesOf(n), mapper().back(stepPitch(stepPitch(low, -1, key), -1, key), selected.m)]);
+    selected = { ...selected, h: pitchesOf(next).length - 1 };
+    replaceNote(next);
+  }
+  function keepTop() {
+    selected = { m: selected.m, n: selected.n };
+    replaceNote(withPitches(note(), [note().p]));
+  }
   const setValue = d => need() && patchNote({ d, dots: 0 });
   const toggleDot = () => need() && patchNote({ dots: note().dots ? 0 : 1 });
   function toggleRest() {
     const n = need();
     if (!n) return;
-    if (n.p || n.slash) patchNote({ p: null, tie: false, slash: false });
+    if (n.p || n.slash) replaceNote({ ...withPitches(n, []), tie: false, slash: false });
     else setPitch(nearestPitch('B', reference(), viewKey()));
   }
   function setAlter(alter) {
     const n = need();
     if (!n) return;
     if (!n.p) return toast('休止符沒有升降');
-    setPitch({ ...viewNote().p, alter });
+    setPitch({ ...viewPitch(), alter });
   }
   function runCurve(fn) {
     if (!need()) return;
@@ -173,15 +207,22 @@ export async function show(el, ctx, { id, query }) {
   }
   function move(dir, octave) {
     if (!need()) return;
-    const p = viewNote().p;
+    const p = viewPitch();
     if (!p) return setPitch(nearestPitch('B', reference(), viewKey()));
-    setPitch(octave ? { ...p, oct: p.oct + dir } : stepPitch(p, dir, viewKey()));
+    if (octave) return setPitch({ ...p, oct: p.oct + dir });
+    // past the other heads of its stack
+    const others = pitchesOf(viewNote()).filter(q => q !== p).map(midi);
+    let next = stepPitch(p, dir, viewKey());
+    while (others.includes(midi(next))) next = stepPitch(next, dir, viewKey());
+    setPitch(next);
   }
   const setLetter = step => need() && setPitch(nearestPitch(step, reference(), viewKey()));
 
   function remove() {
     if (!selected) return toast('先點一個音符或小節');
     if (selected.n === null) return removeMeasure(selected.m);
+    const heads = pitchesOf(note());
+    if (heads.length > 1) return replaceNote(withPitches(note(), heads.filter((_, i) => i !== (selected.h ?? 0))));
     const next = deleteNote(score(), selected.m, selected.n);
     const count = next.measures[selected.m].notes.length;
     selected = { m: selected.m, n: count ? Math.min(selected.n, count - 1) : null };
@@ -248,6 +289,12 @@ export async function show(el, ctx, { id, query }) {
     const { m, n } = selected;
     return n === null ? `第 ${m + 1} 小節` : `第 ${m + 1} 小節，${noteText(view().measures[m].notes[n])}`;
   };
+  const stacked = () => pitchesOf(note()).length > 1;
+  const stackItems = () => [
+    pitchesOf(note()).length > 0 && { label: '加一個疊音', run: addBelow },
+    stacked() && { label: '只留最高音', run: keepTop },
+  ];
+  const removeLabel = () => stacked() ? `刪除 ${pitchName(viewPitch())}` : null;
   function curveItems() {
     const cur = note();
     const underSlur = !!cur && !!slurAt(score(), selected.m, selected.n);
@@ -268,9 +315,10 @@ export async function show(el, ctx, { id, query }) {
       { label: '加歌詞', run: () => openInline('lyric') },
       '-',
       { label: '加音符', run: addNote },
+      ...stackItems(),
       hasNote && { label: '改成休止符／音符', run: toggleRest },
       ...(hasNote ? curveItems() : []),
-      hasNote && { label: '刪除音符', danger: true, run: remove },
+      hasNote && { label: removeLabel() ?? '刪除音符', danger: true, run: remove },
       '-',
       { label: '在前面插入小節', run: () => addMeasure(m) },
       { label: '在後面插入小節', run: () => addMeasure(m + 1) },
@@ -323,7 +371,8 @@ export async function show(el, ctx, { id, query }) {
       ...curveItems(),
       '-',
       { label: '加音符', run: addNote },
-      { label: '刪除', danger: true, run: remove },
+      ...stackItems(),
+      { label: removeLabel() ?? '刪除', danger: true, run: remove },
     ], from);
   }
 
@@ -439,7 +488,7 @@ export async function show(el, ctx, { id, query }) {
     // the page follows only when the selection moved: a change of key must not scroll away from the stepper
     if (box) (at === shownAt ? intoView(scoreScroll, box) : reveal(box));
     shownAt = at;
-    status.textContent = !selected ? '' : `第 ${selected.m + 1} 小節${selected.n === null ? '' : `，第 ${selected.n + 1} 個音：${noteText(shown.measures[selected.m].notes[selected.n])}`}`;
+    status.textContent = !selected ? '' : `第 ${selected.m + 1} 小節${selected.n === null ? '' : `，第 ${selected.n + 1} 個音：${noteText(shown.measures[selected.m].notes[selected.n])}${stacked() ? `，選到 ${pitchName(viewPitch())}` : ''}`}`;
   }
 
   /* ---------- chord and lyric typing on the score ---------- */
@@ -797,7 +846,7 @@ export async function show(el, ctx, { id, query }) {
   /** One thing to look at; `after` follows a choice. */
   function issueCard(it, after = () => {}) {
     const map = mapper();
-    const shown = (list, m) => list.map(n => n.p ? { ...n, p: map.to(n.p, m) } : n);
+    const shown = (list, m) => list.map(n => mapPitches(n, p => map.to(p, m)));
     const choice = (top, bottom, run) => h('button', { type: 'button', class: 'choice', onclick: () => { run(); after(); } }, h('strong', null, top), h('span', null, bottom));
     const head = h('button', { type: 'button', class: 'link measure-link', onclick: () => goTo(it.m) }, `第 ${it.m + 1} 小節`);
     let choices;
@@ -972,7 +1021,7 @@ export async function show(el, ctx, { id, query }) {
     const hit = target.closest?.('[data-m]');
     if (hit) {
       closeInline(true);
-      selected = { m: Number(hit.dataset.m), n: hit.dataset.n === '' ? null : Number(hit.dataset.n) };
+      selected = hit.pick?.({ clientX: x, clientY: y }) ?? { m: Number(hit.dataset.m), n: hit.dataset.n === '' ? null : Number(hit.dataset.n) };
       draw();
     }
     scoreMenu(x, y, scoreScroll);

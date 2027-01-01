@@ -3,6 +3,7 @@
 // this is their inverse. Units are those of engrave.js; y = 0 is the baseline of the digits.
 import { noteBeats, keyAt, expectedBeats } from '../core/score.js';
 import { STEPS, keyAlter } from '../core/pitch.js';
+import { pitchesOf } from '../core/stack.js';
 import { tonicMidi, staffShift } from '../core/convert.js';
 import { colorOf } from '../core/sections.js';
 import { endingSpans } from './playback.js';
@@ -57,10 +58,11 @@ function baseShift(degrees, pitches) {
  * What to print for every note, measure by measure:
  * [[{ digit:'0'..'7'|'X', octave, accidental:null|'n'|'#'|'b'|'##'|'bb', underlines, dots, dashes, repeat }]].
  * Long rests and slashes are not held with dashes: the sign is repeated `repeat` times, a beat each.
+ * A stack has the melody in the item itself and `lower`: [{ digit, octave, accidental }], highest first.
  */
 export function jianpuNotes(score) {
-  let tonic = tonicMidi(score.key), key = score.key, carried = null;
-  const degrees = [], pitches = [];
+  let tonic = tonicMidi(score.key), key = score.key, carried = new Map(); // a tie's "F4" -> alter
+  const degrees = [], pitches = [], under = [];
   const out = score.measures.map((measure, i) => {
     const now = keyAt(score, i);
     if (now !== key) { key = now; tonic = tonicMidi(key, tonic); }
@@ -69,20 +71,24 @@ export function jianpuNotes(score) {
       const item = { digit: '0', octave: 0, accidental: null, ...noteValue(note), repeat: 1 };
       if (note.slash) item.digit = 'X';
       else if (validPitch(note.p)) {
-        const { step, oct } = note.p, alter = note.p.alter || 0, at = step + oct, own = keyAlter(key, step);
-        const current = carried?.at === at && carried.alter === alter ? alter : accidentals.get(at) ?? own;
-        if (alter !== current) {
-          const by = alter - own;
-          item.accidental = by ? (by > 0 ? '#' : 'b').repeat(Math.min(2, Math.abs(by))) : 'n';
-          accidentals.set(at, alter);
-        }
-        const d = degreeOf(note.p, key, tonic);
-        item.digit = String(d.digit);
-        item.octave = d.octave;
+        const signs = pitchesOf(note).map(p => {
+          const { step, oct } = p, alter = p.alter || 0, at = step + oct, own = keyAlter(key, step);
+          const current = carried.get(at) === alter ? alter : accidentals.get(at) ?? own;
+          let accidental = null;
+          if (alter !== current) {
+            const by = alter - own;
+            accidental = by ? (by > 0 ? '#' : 'b').repeat(Math.min(2, Math.abs(by))) : 'n';
+            accidentals.set(at, alter);
+          }
+          const d = degreeOf(p, key, tonic);
+          return { digit: String(d.digit), octave: d.octave, accidental };
+        });
+        Object.assign(item, signs[0]);
+        if (signs.length > 1) under.push(...(item.lower = signs.slice(1)));
         degrees.push(item);
         pitches.push(note.p);
       }
-      carried = note.tie && !note.slash && validPitch(note.p) ? { at: note.p.step + note.p.oct, alter: note.p.alter || 0 } : null;
+      carried = new Map(note.tie ? pitchesOf(note).filter(validPitch).map(p => [p.step + p.oct, p.alter || 0]) : []);
       if ((item.digit === '0' || item.digit === 'X') && item.dashes) {
         item.repeat += item.dashes;
         item.dashes = 0;
@@ -91,7 +97,7 @@ export function jianpuNotes(score) {
     });
   });
   const shift = baseShift(degrees, pitches);
-  for (const d of degrees) d.octave -= shift;
+  for (const d of [...degrees, ...under]) d.octave -= shift;
   return out;
 }
 
@@ -100,6 +106,19 @@ function syllable(text) {
   const core = text.replace(/[\s,.;:!?、，。；：！？」』）)…—-]+$/u, '') || text;
   const w = textWidth(core, LYRIC);
   return { text, core: w, w: w + (textWidth(text, LYRIC) - w) * 1.6 };
+}
+
+/*
+ * The digits of a note with the height of each above the line, highest first: a stack stands on its lowest
+ * digit, so that underlines, dashes and dots stay where they are for one note, and the melody is on top.
+ */
+function stackSigns(item) {
+  const signs = [item, ...(item.lower ?? [])].map(({ digit, octave, accidental }) => ({ digit, octave, accidental, up: 0 }));
+  for (let k = signs.length - 2; k >= 0; k--) {
+    const below = signs[k + 1], dots = Math.max(0, below.octave) + Math.max(0, -signs[k].octave);
+    signs[k].up = below.up + H + 5 + (dots && dots * 8 + 3);
+  }
+  return signs;
 }
 
 // Everything about a measure that does not depend on where it lands on the page.
@@ -113,6 +132,7 @@ function prepare(score, firstKey) {
     const notes = measure.notes.map((note, n) => {
       const item = { note, m: i, n, at, beats: noteBeats(note) || 0, ...written[i][n], d: note.d in WRITTEN ? note.d : 'q' };
       item.rest = item.digit === '0';
+      item.signs = stackSigns(item);
       item.value = written[i][n];
       at += item.beats;
       return item;
@@ -161,7 +181,7 @@ function prepare(score, firstKey) {
       // a little more room where one beat's underline ends and the next begins
       const apart = c.group && next?.group && next.group !== c.group ? 7 : 0;
       c.nat = 13 + 28 * dt ** .65 + apart;
-      c.left = c.kind !== 'digit' || !c.first || !it?.accidental ? 0 : 11 * it.accidental.replace('n', '#').length;
+      c.left = c.kind !== 'digit' || !c.first || !it ? 0 : 11 * Math.max(...it.signs.map(s => (s.accidental ?? '').length));
       c.right = 19 + apart + (c.kind === 'digit' && c.last && it?.dots ? it.dots * 10 : 0);
       c.words = c.kind === 'digit' && c.first ? (it?.note.lyrics || []).map(t => t ? syllable(t) : null) : [];
       c.lyrics = Array.from(c.words, s => s?.w ?? 0);
@@ -184,11 +204,14 @@ function topOf(it) {
   let top = -H;
   if (it.octave > 0) top = -H - 3 - it.octave * 8;
   if (it.accidental) top = Math.min(top, -H - 6);
-  return top;
+  return top - it.signs[0].up;
 }
 
 const lowDotY = underlines => underlines ? 5 * underlines + 7 : 9;
-const bottomOf = it => it.octave < 0 ? lowDotY(it.underlines) + (-it.octave - 1) * 8 + 3 : it.underlines ? 5 * it.underlines + 1 : 6;
+const bottomOf = it => {
+  const { octave } = it.signs.at(-1);
+  return octave < 0 ? lowDotY(it.underlines) + (-octave - 1) * 8 + 3 : it.underlines ? 5 * it.underlines + 1 : 6;
+};
 
 // Curves and triplet marks of one line: how high each sits; `tops` is how far up each note is occupied.
 function arcsOf(line, curves, order) {
@@ -289,16 +312,18 @@ function accidentalSign(g, kind, x, y) {
 function drawSign(g, c, x, y) {
   const it = c.note;
   if (c.kind === 'dash') { rect(g, x - 8, y - 12.4, 16, 2.6); return; }
-  const digit = it?.digit ?? '0';
-  if (digit === 'X') stroke(g, `M${x - 7} ${y - H + 2} L${x + 7} ${y - 1} M${x + 7} ${y - H + 2} L${x - 7} ${y - 1}`, 2.3);
-  else addText(g, x, y, digit, DIGIT, { 'text-anchor': 'middle' });
-  if (!it) return;
-  for (let k = 0; k < it.octave; k++) dot(g, x, y - H - 6 - k * 8);
-  for (let k = 0; k < -it.octave; k++) dot(g, x, y + lowDotY(it.underlines) + k * 8);
-  if (c.last) for (let k = 0; k < it.dots; k++) dot(g, x + 16 + k * 9, y - 9);
-  if (c.first && it.accidental) {
-    const signs = it.accidental === 'n' ? ['n'] : [...it.accidental];
-    signs.forEach((s, k) => accidentalSign(g, s, x - HALF - 10 * (signs.length - k), y - H - 5));
+  for (const { digit, octave, accidental, up } of it?.signs ?? [{ digit: '0', octave: 0, accidental: null, up: 0 }]) {
+    const at = y - up;
+    if (digit === 'X') stroke(g, `M${x - 7} ${at - H + 2} L${x + 7} ${at - 1} M${x + 7} ${at - H + 2} L${x - 7} ${at - 1}`, 2.3);
+    else addText(g, x, at, digit, DIGIT, { 'text-anchor': 'middle' });
+    for (let k = 0; k < octave; k++) dot(g, x, at - H - 6 - k * 8);
+    // the underlines are below the lowest digit only
+    for (let k = 0; k < -octave; k++) dot(g, x, at + lowDotY(up ? 0 : it.underlines) + k * 8);
+    if (c.last && !up) for (let k = 0; k < it.dots; k++) dot(g, x + 16 + k * 9, at - 9);
+    if (c.first && accidental) {
+      const marks = accidental === 'n' ? ['n'] : [...accidental];
+      marks.forEach((s, k) => accidentalSign(g, s, x - HALF - 10 * (marks.length - k), at - H - 5));
+    }
   }
 }
 
@@ -374,7 +399,8 @@ function drawLine(ctx, { line, placed, h, spans, extra, x, y, k }) {
       c.words?.forEach((s, v) => { if (s) addText(group, cx - s.core / 2, base + h.lyricY + v * VERSE, s.text, LYRIC); });
       if (c.note && c.first) {
         drawn.set(c.note.note, cx);
-        noteBoxes.push({ m: c.note.m, n: c.note.n, ...box(cx - 14, base - H - 12, 28, H + 30) });
+        const up = c.note.signs[0].up;
+        noteBoxes.push({ m: c.note.m, n: c.note.n, ...box(cx - 14, base - H - 12 - up, 28, H + 30 + up) });
       }
     });
     drawUnderlines(group, pm.columns, xs, base);

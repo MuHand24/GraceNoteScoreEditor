@@ -6,6 +6,7 @@ import { parseCredits, splitCredits } from './credits.js';
 import { escapeXml, parseXml, child, all, textAt } from './xml.js';
 import { harmonyXml, harmonyText } from './chords.js';
 import { tidyCurves } from './curves.js';
+import { heldPitches, pitchesOf, withPitches } from './stack.js';
 
 const DIVISIONS = 96; // holds double-dotted and triplet 32nds
 const TYPES = { w: 'whole', h: 'half', q: 'quarter', e: 'eighth', s: '16th', t: '32nd' };
@@ -50,10 +51,11 @@ function tupletEnds(notes) {
 }
 
 function noteXml(n, ctx) {
-  const { state, tiedIn, beam, tuplet, key } = ctx;
+  const { state, held, beam, tuplet, key, p = n.p, chord = false } = ctx; // chord: a lower note of a stack
+  const tiedIn = !!p && held.has(midi(p)), tiedOut = n.tie && (!chord || heldPitches(n, ctx.following).has(midi(p)));
   let head = '', accidental = '';
-  if (n.p) {
-    const { step, alter, oct } = n.p;
+  if (p) {
+    const { step, alter, oct } = p;
     head = `<pitch><step>${step}</step>${alter ? `<alter>${alter}</alter>` : ''}<octave>${oct}</octave></pitch>`;
     const at = step + oct;
     if (!tiedIn) {
@@ -61,25 +63,26 @@ function noteXml(n, ctx) {
       state.set(at, alter);
     }
   } else head = n.slash ? '<unpitched><display-step>B</display-step><display-octave>4</display-octave></unpitched>' : '<rest/>';
-  const ties = [tiedIn && 'stop', n.tie && 'start'].filter(Boolean);
+  const ties = [tiedIn && 'stop', tiedOut && 'start'].filter(Boolean);
   const notations = ties.map(t => `<tied type="${t}"/>`).join('')
-    + (n.slurEnd ? '<slur type="stop" number="1"/>' : '') + (n.slurStart ? '<slur type="start" number="1"/>' : '')
-    + tuplet.map(t => `<tuplet type="${t}"/>`).join('');
-  return `<note>${head}<duration>${units(noteBeats(n))}</duration>`
+    + (chord ? '' : (n.slurEnd ? '<slur type="stop" number="1"/>' : '') + (n.slurStart ? '<slur type="start" number="1"/>' : '')
+    + tuplet.map(t => `<tuplet type="${t}"/>`).join(''));
+  return `<note>${chord ? '<chord/>' : ''}${head}<duration>${units(noteBeats(n))}</duration>`
     + ties.map(t => `<tie type="${t}"/>`).join('')
     + `<voice>1</voice><type>${TYPES[n.d]}</type>${'<dot/>'.repeat(n.dots)}${accidental}`
     + (n.tuplet === 3 ? '<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>' : '')
-    + (n.slash ? '<notehead>slash</notehead>' : '') + beam
+    + (n.slash ? '<notehead>slash</notehead>' : '') + (chord ? '' : beam)
     + (notations ? `<notations>${notations}</notations>` : '')
-    + n.lyrics.map((t, v) => t ? `<lyric number="${v + 1}"><syllabic>single</syllabic>${tag('text', t)}</lyric>` : '').join('')
-    + '</note>';
+    + (chord ? [] : n.lyrics).map((t, v) => t ? `<lyric number="${v + 1}"><syllabic>single</syllabic>${tag('text', t)}</lyric>` : '').join('')
+    + '</note>'
+    + (chord ? '' : pitchesOf(n).slice(1).map(q => noteXml(n, { ...ctx, p: q, chord: true })).join(''));
 }
 
 const direction = (body, extra = '') => `<direction placement="above"><direction-type>${body}</direction-type>${extra}</direction>`;
 
 export function toMusicXML(score) {
   const out = [];
-  let key = score.key, time = score.time, tiedIn = false, number = 0;
+  let key = score.key, time = score.time, held = new Set(), number = 0;
   score.measures.forEach((m, i) => {
     const changedKey = m.key && (i === 0 || m.key !== key), changedTime = m.time && (i === 0 || m.time !== time);
     key = m.key ?? key; time = m.time ?? time;
@@ -114,8 +117,9 @@ export function toMusicXML(score) {
     m.notes.forEach((n, k) => {
       const end = at + noteBeats(n);
       for (; next < chords.length && chords[next].at < end - 1e-4; next++) xml += harmonyXml(chords[next].text, units(chords[next].at - at));
-      xml += noteXml(n, { state, tiedIn, beam: beam[k], tuplet: tuplets[k], key });
-      tiedIn = n.tie;
+      const following = m.notes[k + 1] ?? score.measures.slice(i + 1).find(o => o.notes.length)?.notes[0];
+      xml += noteXml(n, { state, held, following, beam: beam[k], tuplet: tuplets[k], key });
+      held = heldPitches(n, following);
       at = end;
     });
     for (; next < chords.length; next++) xml += harmonyXml(chords[next].text, units(chords[next].at - at));
@@ -308,9 +312,11 @@ export function fromMusicXML(text) {
           }
           const tie = all(el, 'tie').some(t => t.attrs.type === 'start') || marked('tied', 'start');
           if (isChord && previous) {
-            warn('chords of notes: only the top note was kept');
-            const top = previous.notes[0];
-            if (p && (!top.p || midi(p) > midi(top.p))) { top.p = p; previous.notes.at(-1).p = p; previous.notes.at(-1).tie = tie; }
+            if (!p || previous.notes[0].slash) break;
+            const last = previous.notes.length - 1, top = previous.notes[0].p;
+            previous.notes = previous.notes.map(n => withPitches(n, [...pitchesOf(n), { ...p }]));
+            // the tie of a stack is that of its top note
+            if (!top || midi(p) > midi(top)) previous.notes[last].tie = tie;
             break;
           }
           if (child(el, 'cue')) break;
