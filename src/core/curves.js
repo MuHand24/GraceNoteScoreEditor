@@ -207,6 +207,11 @@ export function toggleTriplet(score, mi, ni) {
     for (let k = span.first; k <= span.last; k++) addPatch(byMeasure, mi, k, { tuplet: null });
     return { score: patchNotes(score, byMeasure), error: null };
   }
+  const beforeSpans = tupletSpans(measure.notes);
+  if (ni > 0 && measure.notes[ni - 1].tuplet === 3) {
+    const prev = beforeSpans.find(sp => sp.last === ni - 1);
+    if (prev && !isTripletLen(prev.written)) return { score, error: TRIPLET_ERR };
+  }
   let written = 0, end = -1;
   const limit = Math.min(measure.notes.length, ni + 6);
   for (let k = ni; k < limit; k++) {
@@ -217,5 +222,13 @@ export function toggleTriplet(score, mi, ni) {
   }
   if (end < 0) return { score, error: TRIPLET_ERR };
   for (let k = ni; k <= end; k++) addPatch(byMeasure, mi, k, { tuplet: 3 });
-  return { score: patchNotes(score, byMeasure), error: null };
+  const next = patchNotes(score, byMeasure);
+  const afterSpans = tupletSpans(next.measures[mi].notes);
+  const exact = afterSpans.some(sp => sp.first === ni && sp.last === end && isTripletLen(sp.written));
+  const rest = afterSpans.filter(sp => sp.first !== ni || sp.last !== end);
+  if (!exact || rest.length !== beforeSpans.length
+    || rest.some((sp, i) => sp.first !== beforeSpans[i].first || sp.last !== beforeSpans[i].last)) {
+    return { score, error: TRIPLET_ERR };
+  }
+  return { score: next, error: null };
 }

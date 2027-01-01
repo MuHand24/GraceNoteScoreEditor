@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createStore, StoreError } from '../../src/data/store.js';
-import { blankScore } from '../../src/core/score.js';
+import { blankScore, newMeasure, newNote } from '../../src/core/score.js';
 import { createBackend, OWNER, CLIENT_ID } from './gas.js';
 
 function memoryDb() {
@@ -71,6 +71,27 @@ for (const [name, make] of [['local', async () => createStore({ apiUrl: '', clie
     await store.deleteSong(score.id);
     assert.deepEqual(await store.listSongs(), []);
     await rejects(store.saveSong(score, { rev: 3 }), 'conflict');
+  });
+
+  test(`${name}: getSong tidies invalid curves on load`, async () => {
+    const store = await make();
+    const dirty = {
+      ...tune(),
+      measures: [newMeasure({
+        notes: [
+          newNote({ p: { step: 'C', alter: 0, oct: 4 }, d: 'q', tie: true, slurStart: true }),
+          newNote({ p: { step: 'D', alter: 0, oct: 4 }, d: 'q' }),
+          newNote({ p: null, d: 'q', slurEnd: true }),
+        ],
+      })],
+    };
+    await store.saveSong(dirty);
+    const loaded = (await store.getSong(dirty.id, { fresh: true })).score;
+    assert.deepEqual(loaded.measures[0].notes.map(n => [n.tie, n.slurStart, n.slurEnd]), [
+      [false, true, false],
+      [false, false, true],
+      [false, false, false],
+    ]);
   });
 }
 

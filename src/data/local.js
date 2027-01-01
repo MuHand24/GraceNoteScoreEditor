@@ -2,6 +2,7 @@
 // Behaves like the remote store, including revision conflicts.
 import { StoreError } from './errors.js';
 import { upgradeScore } from '../core/credits.js';
+import { tidyCurves } from '../core/curves.js';
 
 const DB = 'grace-note', STORES = ['songs', 'weeks', 'originals'];
 
@@ -91,7 +92,7 @@ export function createLocalStore(deps = {}) {
     async restore() { return user; },
     async signOut() {},
     async listSongs() { return (await db.all('songs')).map(r => r.meta); },
-    async getSong(id) { const r = await record(id); return { score: upgradeScore(r.score), meta: r.meta }; },
+    async getSong(id) { const r = await record(id); return { score: tidyCurves(upgradeScore(r.score)), meta: r.meta }; },
     saveSong,
     async renameSong(id, title) {
       const { score, meta } = await record(id);
