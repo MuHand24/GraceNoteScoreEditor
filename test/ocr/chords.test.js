@@ -99,3 +99,10 @@ test('the ring of a diminished chord stays when its raised figure is put back', 
   const chars = withRaised(line('C°'), [{ c: '7', x: 20, conf: .99 }], 16);
   assert.equal(chars.map(o => o.c).join(''), 'C°7');
 });
+
+test('masculine ordinal º in a diminished chord normalises to ° through withRaised and chordTokens', () => {
+  const read = (text, x) => chordTokens(withRaised(line(text), [{ c: '7', x, conf: .99 }], 16)).map(t => t.text);
+  assert.deepEqual(read('Cº', 20), ['C°7']);
+  assert.deepEqual(read('C°', 20), ['C°7']);
+  assert.deepEqual(read('F#º', 30), ['F#°7']);
+});
