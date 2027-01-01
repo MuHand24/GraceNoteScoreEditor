@@ -414,7 +414,20 @@ export function staffPage({ width = 1654, height = 2339, level = 153, thick = 1.
       }
 
       for (const ex of spec.extras ?? []) {
-        if (ex.kind === 'chord') {
+        if (ex.kind === 'voiceRests') { // a quarter rest above and below the staff, as two voices print them
+          const at = x + ex.at * each;
+          drawQuarterRest(img, at, top - sp * 3.4, sp);
+          drawQuarterRest(img, at, top + sp * 3.4, sp);
+        } else if (ex.kind === 'head') { // one more head, e.g. a chord note along a stem
+          const p = placed[ex.note];
+          oval(img, p.at, bottom + sp + thick / 2 - ex.step * sp / 2, sp * .66, sp * .46);
+        } else if (ex.kind === 'cap') { // the short tie of two close notes: a small curve midway under them
+          const p = placed[ex.note], q = placed[ex.note + 1], mid = (p.at + q.at) / 2;
+          drawCurve(img, mid - sp * .55, mid + sp * .55, p.y + sp * .75, p.y + sp * .75, false, sp * .6);
+        } else if (ex.kind === 'cut') { // a symbol broken where a line was taken out of it
+          const p = placed[ex.note];
+          for (let v = Math.round(top + sp * 2.45); v < top + sp * 2.75; v++) for (let u = Math.round(p.at - sp * .6); u < p.at + sp * .6; u++) img.data[v * img.width + u] = 255;
+        } else if (ex.kind === 'chord') {
           const text = ex.text ?? 'C13', cx0 = x + (ex.at ?? .4) * each, cy = top - sp * (ex.dy ?? 3.2);
           [...text].forEach((ch, idx) => drawGlyph(img, ch, cx0 + idx * sp * .9, cy, sp * 1.1, { style: 'sans' }));
         } else if (ex.kind === 'fingering') {
@@ -542,6 +555,37 @@ export function jianpuDoubtPage({ width = 2339, height = 400, slant = .45 } = {}
     glyph(img, DIGITS[3][0], x(i + 1) + 3, y - 29, 17, slant);
   }
   return { image: img, measures: ['5/q*3 3/q*3 5/q*3 4/q 2/q', '5/q 3/q 5/q 4/q'] };
+}
+
+/** A small raised sharp, as printed before a figure h pixels tall at (x, y). */
+function raisedSharp(img, x, y, h) {
+  for (const dx of [.08, .24]) rect(img, x + dx * h, y - h * .2, x + dx * h + 2, y + h * .42);
+  for (const dy of [.02, .2]) rect(img, x, y + dy * h, x + h * .38, y + dy * h + 3);
+}
+
+/**
+ * Rows of figures ('5', '#4', '-' a dash, '|' a barline). curves: [row, from, to] by place in the row, with an
+ * optional fourth value that puts a 3 on the curve, slanted that much. -> the image
+ */
+export function jianpuSheet(rows, curves = [], { width = 2339, step = 132 } = {}) {
+  const h = 34, img = white(width, 200 + 220 * rows.length), x = i => 190 + i * step, top = r => 180 + r * 220;
+  rows.forEach((row, r) => {
+    const y = top(r);
+    rect(img, 120, y - 14, 123, y + h + 14);
+    row.forEach((what, i) => {
+      if (what === '|') rect(img, x(i), y - 14, x(i) + 3, y + h + 14);
+      else if (what === '-') rect(img, x(i), y + h / 2 - 2, x(i) + 28, y + h / 2 + 2);
+      else {
+        if (what.startsWith('#')) raisedSharp(img, x(i) - 15, y, h);
+        glyph(img, DIGITS[what.at(-1)][0], x(i), y, h);
+      }
+    });
+  });
+  for (const [r, from, to, slant] of curves) {
+    curve(img, x(from) + 12, x(to) + 12, top(r) - 6, 14, slant === undefined ? 0 : 14);
+    if (slant !== undefined) glyph(img, DIGITS[3][0], Math.round((x(from) + x(to)) / 2) + 3, top(r) - 29, 17, slant);
+  }
+  return img;
 }
 
 /** A page of one row under a header "Key: X", the word drawn as plain strokes. `more`: letters run on after X. */

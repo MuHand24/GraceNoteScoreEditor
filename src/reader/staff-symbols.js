@@ -176,7 +176,7 @@ function stemFor(head, stems, size, slack = .55) {
 
 /** Stem that passes through a head of a chord (the head is not at the stem end). */
 function chordStem(head, stems) {
-  return stems.find(s => { const dx = Math.abs(s.x - head.x); return dx > SP * .35 && dx < SP * .9 && s.y0 < head.y - SP * .3 && s.y1 > head.y + SP * .3 && s.y1 - s.y0 > SP * 2.5; });
+  return stems.find(s => { const dx = Math.abs(s.x - head.x); return dx >= SP * .3 && dx < SP * .9 && s.y0 < head.y - SP * .3 && s.y1 > head.y + SP * .3 && s.y1 - s.y0 > SP * 2.5; });
 }
 
 function ledgersOk(ink, w, head) {
@@ -251,6 +251,7 @@ export function findHeads(ink, w, from, lines, clean, gray) {
   const inRange = h => !inBeam(h) && !inBeams(beams, h) && h.x > from && h.y > TOP - SP * 3.6 && h.y < BOTTOM + SP * 3.6 && ledgersOk(ink, w, h);
   const add = (h, props) => heads.push({ x: h.x, y: h.y, size: 1, ...props });
 
+  const members = []; // heads met along a stem: taken after every head that ends one
   for (const h of headBlobs(erode(ink, w, ellipse(.43, .29, -22), 2), w, 1.15, .8)) {
     if (!inRange(h) || near(h)) continue;
     // a head is about a space tall; a single beam is only half that
@@ -259,8 +260,9 @@ export function findHeads(ink, w, from, lines, clean, gray) {
     if (height < SP * .5 || height < SP * .75 && Math.max(span(h.x, h.y - 3), span(h.x, h.y + 3)) > SP * 1.5) continue;
     const a = stemFor(h, stems, 1, .72);
     if (a) add(h, { ...a, filled: true });
-    else { const s = chordStem(h, stems); if (s) add(h, { stem: s, dir: null, filled: true }); }
+    else { const s = chordStem(h, stems); if (s) members.push([h, { stem: s, dir: null, filled: true }]); }
   }
+  for (const [h, props] of members) if (!near(h)) add(h, props);
 
   // thin outlines of hollow heads fade out on small scans too: close them with the lighter mask
   const { filled, ovals, holes } = fillHoles(light, w);
@@ -322,12 +324,15 @@ export function findHeads(ink, w, from, lines, clean, gray) {
   const owns = s => heads.some(h => h.stem && Math.abs(h.stem.x - s.x) < 4);
   const reported = headless.filter(d => beams.some(({ a, b }) => (a.stem === d.stem && owns(b.stem)) || (b.stem === d.stem && owns(a.stem))));
   // A stem carries heads at one end only. What looks like a head at the other end is a flag or the beam.
-  const solid = heads.filter(h => h.filled && h.size === 1 && h.stem);
+  // (a head met along a stem, not at its end, is a chord member: it rules nothing out)
+  const solid = heads.filter(h => h.filled && h.size === 1 && h.stem && h.dir);
   const width = h => Math.min(span(h.x, h.y - 4), span(h.x, h.y + 4));
   const real = heads.filter(h => {
     if (!h.stem) return true;
     const others = solid.filter(o => o !== h && Math.abs(o.stem.x - h.stem.x) < 4 && Math.abs(o.y - h.y) > SP * (h.filled ? 1.1 : .6) && o.stem.y0 < h.stem.y1 && h.stem.y0 < o.stem.y1);
     if (!others.length) return true;
+    // a head along the stem, well short of its tip, is a note of the chord and no flag or beam
+    if (!h.dir && h.filled && others.every(o => Math.abs(h.y - (o.dir === 'up' ? h.stem.y0 : h.stem.y1)) > SP * 1.7)) return true;
     if (!h.filled || h.size < 1) return false;
     return others.every(o => width(h) <= width(o));
   });
@@ -461,32 +466,69 @@ export function isSlash(clean, w, b) {
   return centres.length > SP && centres[k] - centres[centres.length - 1 - k] > bw * .25 && centres[centres.length >> 1] > centres[centres.length - 1 - k] && b.area > bw * bh * .2 && b.area < bw * bh * .55;
 }
 
-/** Quarter, eighth or sixteenth rest from a component's shape. */
-export function restType(clean, w, b) {
+const widestRun = (clean, w, b, y) => { let run = 0, best = 0; for (let x = b.x0; x < b.x1; x++) { run = clean[y * w + x] ? run + 1 : 0; best = Math.max(best, run); } return best; };
+
+/** How many thick knobs stand one above another: the two hooks of a sixteenth rest. */
+function heavyParts(clean, w, b) {
+  let parts = 0, rows = 0;
+  for (let y = b.y0; y <= b.y1; y++) {
+    if (y < b.y1 && widestRun(clean, w, b, y) >= SP * .45) rows++; else { if (rows >= SP * .2) parts++; rows = 0; }
+  }
+  return parts;
+}
+
+/** Quarter, eighth or sixteenth rest from a component's shape, standing about height `mid`. */
+export function restType(clean, w, b, mid = MID) {
   const bw = b.x1 - b.x0, bh = b.y1 - b.y0, cy = (b.y0 + b.y1) / 2;
-  if (bw < SP * .5 || bw > SP * 1.5 || bh < SP * 1.25 || bh > SP * 3.5 || Math.abs(cy - MID) > SP * 1.1) return null;
+  if (bw < SP * .5 || bw > SP * 1.5 || bh < SP * 1.25 || bh > SP * 3.5 || Math.abs(cy - mid) > SP * 1.1) return null;
   const fill = b.area / (bw * bh);
   if (fill < .18 || fill > .65) return null;
   const at = (xa, xb, ya, yb) => count(clean, w, b.x0 + xa * bw, b.x0 + xb * bw, b.y0 + ya * bh, b.y0 + yb * bh);
   if (bh < SP * 2.2) {
     // eighth rest: blob top-left, thin tail going down-left
-    if (at(0, .45, 0, .35) > .4 && at(.7, 1, .65, 1) < .2 && at(0, 1, .65, 1) > .08 && b.y0 > MID - SP * 1.4) return 'e';
+    if (at(0, .45, 0, .35) > .4 && at(.7, 1, .65, 1) < .2 && at(0, 1, .65, 1) > .08 && b.y0 > mid - SP * 1.4) return 'e';
     // quarter rest printed cue size: narrow zigzag, centred, with ink along its whole height
-    return bh > SP * 1.75 && bw < SP * .95 && Math.abs(cy - MID) < SP * .4 && at(0, 1, .4, .6) > .25 && at(0, 1, .8, 1) > .15 ? 'q' : null;
+    return bh > SP * 1.75 && bw < SP * .95 && Math.abs(cy - mid) < SP * .4 && at(0, 1, .4, .6) > .25 && at(0, 1, .8, 1) > .15 ? 'q' : null;
   }
   // sixteenth rest: two separate dots on the left, then only the thin tail
-  const widest = y => { let run = 0, best = 0; for (let x = b.x0; x < b.x1; x++) { run = clean[y * w + x] ? run + 1 : 0; best = Math.max(best, run); } return best; };
-  let dots = 0, rows = 0;
-  for (let y = b.y0; y <= b.y1; y++) {
-    if (y < b.y1 && widest(y) >= SP * .45) rows++; else { if (rows >= SP * .2) dots++; rows = 0; }
-  }
+  const dots = heavyParts(clean, w, b), widest = y => widestRun(clean, w, b, y);
   let tail = 0;
   for (let y = Math.round(b.y1 - bh * .22); y < b.y1; y++) tail = Math.max(tail, widest(y));
   if (dots === 2 && tail < SP * .35) return 's';
   // an eighth rest of a face with a long tail: as tall as a sixteenth, with a single dot
-  if (dots === 1 && tail < SP * .35 && bh < SP * 2.6 && fill < .32 && b.y0 > MID - SP * 1.4 && at(0, .45, 0, .35) > .3 && at(.7, 1, .65, 1) < .2) return 'e';
+  if (dots === 1 && tail < SP * .35 && bh < SP * 2.6 && fill < .32 && b.y0 > mid - SP * 1.4 && at(0, .45, 0, .35) > .3 && at(.7, 1, .65, 1) < .2) return 'e';
   if (bh > SP * 2.5 && at(.0, 1, .4, .6) > .25 && at(0, 1, .8, 1) > .12) return 'q';
   return null;
+}
+
+/** Pieces standing one over another, put together again: a thin symbol comes apart where lines are taken out. */
+export function joinPieces(blobs) {
+  const out = [];
+  for (const b of [...blobs].sort((a, b) => a.y0 - b.y0)) {
+    const a = out.find(a => b.y0 - a.y1 >= 0 && b.y0 - a.y1 <= SP * .5 && b.x0 < a.x1 && a.x0 < b.x1 && Math.max(a.x1, b.x1) - Math.min(a.x0, b.x0) < SP * 1.5);
+    if (a) Object.assign(a, { x0: Math.min(a.x0, b.x0), x1: Math.max(a.x1, b.x1), y1: b.y1, area: a.area + b.area, pieces: a.pieces + 1 });
+    else out.push({ x0: b.x0, x1: b.x1, y0: b.y0, y1: b.y1, area: b.area, pieces: 1 });
+  }
+  return out;
+}
+
+/**
+ * Rests moved off the staff, as the two voices of one staff have them: [{ x, dur, dots, above }]. Half and
+ * whole rests sit on or hang from a ledger line of their own.
+ */
+export function voiceRests(clean, w, blobs, from) {
+  return joinPieces(blobs.filter(b => b.x0 >= from)).flatMap(b => {
+    const y = (b.y0 + b.y1) / 2, bw = b.x1 - b.x0, bh = b.y1 - b.y0;
+    if (y > TOP && y < BOTTOM || y < TOP - SP * 3.5 || y > BOTTOM + SP * 3.5) return [];
+    let dur = restType(clean, w, b, y);
+    // (small print: shorter than a sixteenth rest of full size)
+    if (!dur && bh > SP * 1.6 && bh < SP * 2.6 && bw < SP * 1.2 && heavyParts(clean, w, b) === 2) dur = 's';
+    if (!dur && bw >= SP * .9 && bw <= SP * 2.4 && bh >= SP * .3 && bh <= SP * .8 && b.area > bw * bh * .55) {
+      const rows = (ya, yb) => count(clean, w, b.x0, b.x1, ya, yb);
+      dur = rows(b.y1 - 2, b.y1) > rows(b.y0, b.y0 + 2) ? 'h' : 'w';
+    }
+    return dur ? [{ kind: 'rest', x: (b.x0 + b.x1) / 2, y, dur, dots: 0, above: y < MID }] : [];
+  });
 }
 
 /** Digit of a time signature. */

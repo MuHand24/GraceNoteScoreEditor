@@ -94,3 +94,8 @@ test('a chord over the note after a triplet lands on the third beat', () => {
   const at = placeChords([{ x0: 35, x1: 60, text: 'C' }, { x0: 255, x1: 280, text: 'F' }], measures, 20);
   assert.deepEqual(at.map(c => [c.text, c.at]), [['C', 0], ['F', 2]]);
 });
+
+test('the ring of a diminished chord stays when its raised figure is put back', () => {
+  const chars = withRaised(line('C°'), [{ c: '7', x: 20, conf: .99 }], 16);
+  assert.equal(chars.map(o => o.c).join(''), 'C°7');
+});

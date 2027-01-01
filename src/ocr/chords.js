@@ -123,7 +123,8 @@ export function withRaised(chars, raised, h) {
     const near = o => Math.abs(o.x - digit.x);
     if (out.some(o => o.c === digit.c && near(o) < h * .8)) continue;
     // what was made of it in the line is replaced; else it goes after everything to its left
-    const junk = out.findIndex(o => /^['’‘"“”`^?*°º{}!]$/.test(o.c) && near(o) < h * .7);
+    // (a ring right after a root is the diminished sign, as in C°7, not a tick)
+    const junk = out.findIndex((o, i) => /^['’‘"“”`^?*°º{}!]$/.test(o.c) && near(o) < h * .7 && !(/^[°º]$/.test(o.c) && /^[A-G#b♯♭]$/.test(out[i - 1]?.c ?? '')));
     if (junk >= 0) out.splice(junk, 1, digit);
     else out.splice(out.reduce((after, o, i) => o.x < digit.x ? i + 1 : after, 0), 0, digit);
   }

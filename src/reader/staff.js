@@ -1,7 +1,7 @@
 // Pure-code reader for printed treble-staff lead sheets. Runs in the browser; no dependencies.
 import { components, readSharper, clearlyBetter } from './image.js';
 import { SP, MID, HEIGHT, findStaves, solidPage, joined, extractStrip, measureLines, removeLines } from './staff-lines.js';
-import { findHeads, findBeams, beamsAt, dotsAt, accidental, blockRests, isSlash, restType, digit, verticals } from './staff-symbols.js';
+import { findHeads, findBeams, beamsAt, dotsAt, accidental, blockRests, voiceRests, joinPieces, isSlash, restType, digit, verticals } from './staff-symbols.js';
 import { findTriplets } from './staff-tuplets.js';
 
 const TOP = MID - 2 * SP, BOTTOM = MID + 2 * SP;
@@ -180,20 +180,103 @@ const leaves = (st, a) => st.end - a.x > SP * 1.6 && [[SP * .15, SP * 2.3, .6], 
 const arrives = (st, b) => [[SP * .15, SP * 2, .6], [-SP * 2, -SP * .15, -.6]].some(([p, q, o]) =>
   curve(st.arcs, st.w, b.x - SP * 1.9, b.x - SP * .55, b.y + p, b.y + q, null, b.y + o * SP, st.onLine));
 
-/** Centre columns of thin curved strokes that no tie or slur accounts for. */
-function looseArcs(st) {
-  const out = [];
-  for (const b of components({ width: st.w, height: HEIGHT, data: st.arcs })) {
+/** Thin curved strokes in the strip, at least minWidth wide: components with `up`, whether their middle is the higher part. */
+function curvedStrokes(st, minWidth, minBulge = SP * .2) {
+  return components({ width: st.w, height: HEIGHT, data: st.arcs }).filter(b => {
     const bw = b.x1 - b.x0, bh = b.y1 - b.y0;
-    if (b.x0 < st.from || bw < SP * 1.5 || bh < SP * .3 || bh > SP * 1.8 || b.area > bw * SP * .4 || b.y0 < TOP - SP * 2 || b.y1 > BOTTOM + SP * 3) continue;
+    if (b.x0 < st.from || bw < minWidth || bh < SP * .3 || bh > SP * 1.8 || b.area > bw * SP * .4 || b.y0 < TOP - SP * 2 || b.y1 > BOTTOM + SP * 3) return false;
     // curved: the middle lies clearly above or below both ends
     const mean = (xa, xb) => { let n = 0, sum = 0; for (const p of b.pixels) { const x = p % st.w; if (x >= xa && x < xb) { sum += (p - x) / st.w; n++; } } return n ? sum / n : null; };
     const l = mean(b.x0, b.x0 + bw * .2), m = mean(b.x0 + bw * .4, b.x0 + bw * .6), r = mean(b.x1 - bw * .2, b.x1);
-    if (l === null || m === null || r === null || (m - l) * (m - r) <= 0 || Math.abs(m - (l + r) / 2) < SP * .2) continue;
-    const covered = Math.max(0, ...st.explained.map(([xa, xb]) => Math.min(xb, b.x1) - Math.max(xa, b.x0)));
-    if (covered < bw * .5) out.push((b.x0 + b.x1) / 2);
+    b.up = m < l;
+    return l !== null && m !== null && r !== null && (m - l) * (m - r) > 0 && Math.abs(m - (l + r) / 2) >= minBulge;
+  });
+}
+
+/**
+ * The tie of two close notes of one pitch can be a short cap between them that reaches neither head: a
+ * small curve over them bulging up, or under them bulging down.
+ */
+function shortTie(st, a, b) {
+  if (b.x - a.x > SP * 5 || Math.abs(a.y - b.y) > SP * .2) return false;
+  st.strokes ??= curvedStrokes(st, SP * .7, SP * .1);
+  return st.strokes.some(c => c.x0 > a.x + SP * .4 && c.x1 < b.x + SP * .4 && (c.up ? c.y1 < a.y && a.y - c.y1 < SP : c.y0 > a.y && c.y0 - a.y < SP));
+}
+
+/**
+ * Long curves cross barlines and stems, which makes one piece of ink of them all. With every upright stroke
+ * taken out, the parts of a curve are joined again where one goes on from the next. -> like curvedStrokes
+ */
+function longStrokes(st) {
+  const { w } = st, mask = Uint8Array.from(st.arcs);
+  for (let x = 0; x < w; x++) for (let y = 0; y < HEIGHT; y++) {
+    let end = y;
+    while (end < HEIGHT && mask[end * w + x]) end++;
+    if (end - y > SP * .7) for (let v = y; v < end; v++) mask[v * w + x] = 0;
+    y = end;
   }
-  return out;
+  const meanY = (pixels, xa, xb) => { let n = 0, sum = 0; for (const p of pixels) { const x = p % w; if (x >= xa && x < xb) { sum += (p - x) / w; n++; } } return n ? sum / n : null; };
+  const joined = [];
+  const pieces = components({ width: w, height: HEIGHT, data: mask }).filter(c => c.x0 >= st.from && c.area < (c.x1 - c.x0) * SP * .4 && c.area > 4);
+  for (const c of pieces.sort((a, b) => a.x0 - b.x0)) {
+    const left = meanY(c.pixels, c.x0, c.x0 + 3), right = meanY(c.pixels, c.x1 - 3, c.x1);
+    const before = joined.find(a => c.x0 - a.x1 >= -2 && c.x0 - a.x1 < SP * .6 && Math.abs(a.right - left) < SP * .4);
+    if (before) Object.assign(before, { x1: c.x1, right, y0: Math.min(before.y0, c.y0), y1: Math.max(before.y1, c.y1), pixels: [...before.pixels, ...c.pixels] });
+    else joined.push({ x0: c.x0, x1: c.x1, y0: c.y0, y1: c.y1, left, right, pixels: [...c.pixels] });
+  }
+  return joined.filter(c => {
+    const bw = c.x1 - c.x0, m = meanY(c.pixels, c.x0 + bw * .4, c.x0 + bw * .6);
+    c.up = m < c.left;
+    return bw >= SP * 1.5 && c.y1 - c.y0 < SP * 5 && m !== null && (m - c.left) * (m - c.right) > 0 && Math.abs(m - (c.left + c.right) / 2) >= SP * .25;
+  });
+}
+
+/** Thin curved strokes that no tie or slur accounts for. */
+function looseArcs(st) {
+  return curvedStrokes(st, SP * 1.5).filter(b => {
+    const covered = Math.max(0, ...st.explained.map(([xa, xb]) => Math.min(xb, b.x1) - Math.max(xa, b.x0)));
+    return covered < (b.x1 - b.x0) * .5;
+  });
+}
+
+/**
+ * A curve over several notes, or one too deep to be found between two: its two ends name the first and the
+ * last note. Taken only where both ends are at a note and it crosses no slur already read.
+ * flat: every event of the page, in order; line: the number of this staff; fewest: how many notes on from
+ * the first the last must be. The events under a slur are marked (e.slurred) for the pairs looked at later.
+ */
+function longSlurs(st, flat, line, fewest) {
+  // widest first: what a long curve covers is not read again from its parts
+  for (const c of longStrokes(st).sort((a, b) => b.x1 - b.x0 - a.x1 + a.x0)) {
+    if (st.explained.some(([xa, xb]) => Math.min(xb, c.x1) - Math.max(xa, c.x0) > (c.x1 - c.x0) * .5)) continue;
+    // the note at one end: level with it, on the side the curve bulges away from, not far from its head
+    // (anything further off is lettering)
+    const noteAt = (x, y) => {
+      let best = -1, off = SP * 1.6;
+      flat.forEach(({ e }, i) => {
+        if (e.line !== line || e.kind !== 'note' || Math.abs(e.x - x) >= off) return;
+        const gap = c.up ? e.y - y : y - e.y;
+        if (gap > -SP * .2 && gap < SP * 3.2) { best = i; off = Math.abs(e.x - x); }
+      });
+      return best;
+    };
+    const a = noteAt(c.x0, c.left), b = noteAt(c.x1, c.right);
+    if (a < 0 || b - a < fewest) continue;
+    // a curve over one pitch only is a tie or a chain of them, which the pairs settle
+    if (flat.slice(a, b + 1).every(f => f.e.kind === 'note' && stepOf(f.e.y) === stepOf(flat[a].e.y))) continue;
+    let from = -1, crosses = false;
+    for (let i = 0; i <= b; i++) {
+      const { e } = flat[i];
+      if (e.open) from = i;
+      if ((e.close || e.open) && i >= a) crosses = true;
+      if (e.close) from = -1;
+    }
+    if (crosses || from >= 0) continue;
+    flat[a].e.open = true;
+    flat[b].e.close = true;
+    for (let i = a; i <= b; i++) flat[i].e.slurred = flat[a].e;
+    st.explained.push([c.x0, c.x1]);
+  }
 }
 
 /** Is there a first/second ending bracket starting above strip column u? (Searched on the page: it can sit high up.) */
@@ -273,7 +356,8 @@ function dropRules(clean, w, limit) {
 }
 
 /** Read every symbol on one staff. */
-function readStaffLine(img, staff, first) {
+/** `hinted`: the time signature is known from elsewhere, so a page that prints none is to be expected. */
+function readStaffLine(img, staff, first, hinted) {
   const strip = extractStrip(img, staff), { w, ink } = strip;
   const lines = measureLines(strip), clean = removeLines(strip, lines);
   dropRules(clean, w, strip.start + SP * 14);
@@ -348,7 +432,7 @@ function readStaffLine(img, staff, first) {
     if (h.whole) dur = 'w';
     else if (!h.filled) dur = 'h';
     else if (h.dir) dur = ['q', 'e', 's', 't'][beamsAt(clean, w, h, heads)];
-    events.push({ kind: 'note', x: h.x, y: h.y, dur, stem: h.stem, size: h.size, acc: h.acc ?? '', dots: dotsAt(blobs, h.x, h.y) });
+    events.push({ kind: 'note', x: h.x, y: h.y, dur, stem: h.stem, dir: h.dir, size: h.size, acc: h.acc ?? '', dots: dotsAt(blobs, h.x, h.y) });
   }
   // notes without their own stem end take the value of the chord's other head
   for (const e of events) if (e.stem) {
@@ -364,6 +448,13 @@ function readStaffLine(img, staff, first) {
     const r = restType(clean, w, b);
     if (r) events.push({ kind: 'rest', x: cx(b), y: cy(b), dur: r, dots: dotsAt(blobs, b.x1 - SP * .5, MID - SP * .3) });
   }
+  // an eighth rest with a faint tail comes apart where the staff lines were taken out
+  for (const b of joinPieces(blobs.filter(b => b.x0 >= from && !taken(b) && !inBar(cx(b)) && b.y0 > TOP - SP * .3 && b.y1 < BOTTOM + SP * .3))) {
+    // (the broken stem of an unread note is no rest)
+    if (b.pieces < 2 || events.some(e => Math.abs(e.x - cx(b)) < SP) || stems.some(s => s.x > b.x0 - 3 && s.x < b.x1 + 3 && s.y1 - s.y0 > SP * 2.5)
+      || restType(clean, w, b) !== 'e') continue;
+    events.push({ kind: 'rest', x: cx(b), y: cy(b), dur: 'e', dots: dotsAt(blobs, b.x1 - SP * .5, MID - SP * .3) });
+  }
   for (const r of blockRests(ink, w, lines, from)) {
     if (inBar(r.x) || heads.some(h => Math.abs(h.x - r.x) < SP * 1.2)) continue;
     events.push({ kind: 'rest', x: r.x, y: r.y, dur: r.type, dots: dotsAt(blobs, r.x, r.y) });
@@ -376,7 +467,7 @@ function readStaffLine(img, staff, first) {
   // and nothing else stands between the key signature and an immediate bar or repeat sign
   let common = null;
   const e0 = events[0], e1 = events[1];
-  if (first && !time && e0 && e0.kind === 'note' && e0.dur === 'w' && e0.x < from + SP * 3.5) {
+  if (first && !time && !hinted && e0 && e0.kind === 'note' && e0.dur === 'w' && e0.x < from + SP * 3.5) {
     const firstBar = bars.find(b => b.xa > e0.x);
     const followed = e1 && !bars.some(b => b.xa > e0.x && b.xa < e1.x);
     let repeatAfter = false;
@@ -395,7 +486,8 @@ function readStaffLine(img, staff, first) {
 
   // beam edges are thin enough to pass for curves: erase the beams before looking for ties and slurs
   const arcs = Uint8Array.from(clean);
-  for (const { a, b, into } of findBeams(clean, w, stems)) for (let x = Math.round(a.x); x <= b.x; x++) {
+  const beams = findBeams(clean, w, stems);
+  for (const { a, b, into } of beams) for (let x = Math.round(a.x); x <= b.x; x++) {
     const tip = a.y + (b.y - a.y) * (x - a.x) / Math.max(1, b.x - a.x);
     for (let d = -SP * .2; d < SP * 1.1; d++) { const y = Math.round(tip + into * d); if (y >= 0 && y < HEIGHT) arcs[y * w + x] = 0; }
   }
@@ -403,12 +495,29 @@ function readStaffLine(img, staff, first) {
   const onLine = new Uint8Array(HEIGHT);
   for (const r of lines.rows) for (let y = Math.floor(r - lines.thick / 2 - 1); y <= Math.ceil(r + lines.thick / 2 + 1); y++) onLine[y] = 1;
 
-  return { explained: [], spans: [], tupletBrackets: [], tupletArcs: [], onLine, arcs, strip, staff, w, ink, clean, blobs, lines, start: strip.start, end: strip.end, from, clef, key: key.list, time: time ?? common, events, bars, stems, doubts };
+  return { explained: [], spans: [], tupletBrackets: [], tupletArcs: [], onLine, arcs, strip, staff, w, ink, clean, blobs, lines, beams, voiceRests: voiceRests(clean, w, blobs, from), start: strip.start, end: strip.end, from, clef, key: key.list, time: time ?? common, events, bars, stems, doubts };
 }
 
 /** Is there a pair of repeat dots at column x? */
 function dotsBeside(st, x) {
   return [MID - SP / 2, MID + SP / 2].every(y => st.blobs.some(b => Math.abs(cx(b) - x) < SP * .4 && Math.abs(cy(b) - y) < SP * .3 && b.x1 - b.x0 < SP * .65 && b.y1 - b.y0 < SP * .65 && b.x1 - b.x0 > SP * .2));
+}
+
+/**
+ * Two voices on one staff, told by a rest printed both above and below it: the upper voice (stems up, and
+ * the rests above), if that alone fills the measure; else null.
+ */
+function upperVoice(st, xa, xb, inside, beats) {
+  const rests = st.voiceRests.filter(r => r.x > xa && r.x < xb);
+  if (!rests.some(a => a.above && rests.some(b => !b.above && b.dur === a.dur && Math.abs(a.x - b.x) < SP))) return null;
+  const up = e => e.kind !== 'note' || e.dur === 'w' || !!e.stem && inside.some(o => o.stem === e.stem && o.dir === 'up');
+  const upper = [...inside.filter(up), ...rests.filter(r => r.above)].sort((a, b) => a.x - b.x);
+  let sum = 0, stem = null;
+  for (const e of upper) {
+    if (!e.stem || e.stem !== stem) sum += BEATS[e.dur] * [1, 1.5, 1.75][e.dots];
+    stem = e.stem ?? null;
+  }
+  return Math.abs(sum - beats) < 1e-6 ? upper : null;
 }
 
 /** Split a staff into measure segments. */
@@ -453,7 +562,7 @@ function readPage(img, hints) {
   staves = staves.filter((_, i) => !lower.has(i));
   if (!staves.length) return { notation: 'staff', key: null, time: '4/4', measures: [], warnings: ['no staff found'] };
 
-  const read = staves.map((s, i) => readStaffLine(img, s, i === 0));
+  const read = staves.map((s, i) => readStaffLine(img, s, i === 0, !!hints.time));
   const printed = read[0].time?.time, time = printed ?? hints.time;
   if (!time) warnings.push('time signature not read, assuming 4/4');
   // key: from the first staff, confirmed by the next ones
@@ -489,19 +598,24 @@ function readPage(img, hints) {
       if (change) currentKey = change;
       if (timeChange) currentTime = timeChange;
       const close = seg.close;
+      const [num, den] = currentTime.split('/').map(Number), expected = num * 4 / den;
       // chords: notes on one stem (or aligned whole notes) keep only the top head
       const out = [], chordWarnings = [];
+      const voice = upperVoice(st, seg.xa, seg.xb, inside, expected);
+      if (voice) { inside = voice; chordWarnings.push('second voice ignored'); }
       for (const e of inside) {
         const prev = out[out.length - 1];
         if (prev && prev.kind === 'note' && e.kind === 'note' && (e.stem && e.stem === prev.stem || Math.abs(e.x - prev.x) < SP * .7)) {
           const text = 'chord: lower notes ignored, check that the kept note is the top one';
           if (!chordWarnings.includes(text)) chordWarnings.push(text);
           if (e.y < prev.y) out[out.length - 1] = e;
+          // the value is told at the end of the stem, not by a head met along it
+          const ending = [prev, e].find(o => o.dir), kept = out[out.length - 1];
+          if (ending && !kept.dir) Object.assign(kept, { dur: ending.dur, dots: ending.dots });
           continue;
         }
         out.push(e);
       }
-      const [num, den] = currentTime.split('/').map(Number), expected = num * 4 / den;
       const triplets = out.length ? findTriplets(st, { from: skip, to: seg.xb, beats: expected, events: out }) : Object.assign([], { doubts: [] });
       for (const t of triplets) {
         for (const e of t.events) e.triplet = true;
@@ -548,6 +662,8 @@ function readPage(img, hints) {
       : (m === accMeasure ? measAccs.get(name) : undefined) ?? sigAlter(m.keyInForce, step);
     return { name, alter, midi: 12 * (oct + 1) + STEP_SEMI[step] + alter };
   };
+  // curves over three notes and more first: a part of one between two neighbours is no slur of its own
+  read.forEach((st, line) => longSlurs(st, flat, line, 2));
   for (let i = 0; i < flat.length; i++) {
     const { e: a, m: mA } = flat[i];
     if (mA !== accMeasure) { accMeasure = mA; measAccs.clear(); }
@@ -559,12 +675,13 @@ function readPage(img, hints) {
     if (a.kind !== 'note' || b.kind !== 'note') continue;
     const pB = resolve(flat[i + 1], pA);
     const same = pA.midi === pB.midi;
+    if (!same && (a.slurred || b.slurred)) continue;
     let joinedUp;
     if (a.line === b.line) {
       const st = read[a.line];
       const skipArc = st.tupletArcs.find(t => t.events.includes(a) && t.events.includes(b));
       const skipSide = skipArc ? (skipArc.above ? -1 : 1) : 0;
-      joinedUp = tied(st, a, b) || same && !![[.65, .65], [1.05, 1.05], [1.15, .2]].some(([l, r]) => arcFit(st, a, b, l, r, skipSide));
+      joinedUp = tied(st, a, b) || same && shortTie(st, a, b) || same && !![[.65, .65], [1.05, 1.05], [1.15, .2]].some(([l, r]) => arcFit(st, a, b, l, r, skipSide));
     } else {
       const out = leaves(read[a.line], a), inc = arrives(read[b.line], b);
       joinedUp = same ? out || inc : out && inc;
@@ -574,6 +691,7 @@ function readPage(img, hints) {
     else { read[a.line].explained.push([a.x, read[a.line].end]); read[b.line].explained.push([0, b.x]); }
     if (same) { a.tie = true; carriedAcc = pA; } else { a.open = true; b.close = true; }
   }
+  read.forEach((st, line) => longSlurs(st, flat, line, 1));
 
   // Hard limits on curves: rests/slashes never carry marks; ties only to direct same-pitch neighbour;
   // touching slurs merge ("a( b)( c)" -> "a( b c)"), never overlap or share a note, and are strictly paired.
@@ -602,7 +720,8 @@ function readPage(img, hints) {
   if (slurStart >= 0) flat[slurStart].e.open = false;
 
   // arcs that ended up in no tie or slur (slurs over several notes, curves lost on a staff line) are reported
-  for (const st of read) for (const c of looseArcs(st)) {
+  for (const st of read) for (const arc of looseArcs(st)) {
+    const c = (arc.x0 + arc.x1) / 2;
     const m = measures.find(m => st.spans.some(p => p.m === m && c >= p.xa && c <= p.xb));
     const text = 'a curve here is in no tie or slur, check it';
     if (m && !m.warnings.includes(text)) m.warnings.push(text);

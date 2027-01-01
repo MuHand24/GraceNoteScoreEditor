@@ -1,8 +1,8 @@
 // The jianpu reader on made-up pages drawn in code.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readJianpu } from '../../src/reader/jianpu.js';
-import { jianpuPage, jianpuMarksPage, jianpuDoubtPage, jianpuKeyPage } from '../../tools/drawn.js';
+import { readJianpu, upright } from '../../src/reader/jianpu.js';
+import { jianpuPage, jianpuMarksPage, jianpuDoubtPage, jianpuKeyPage, jianpuSheet } from '../../tools/drawn.js';
 
 const { image, measures } = jianpuMarksPage();
 const read = readJianpu(image);
@@ -41,4 +41,34 @@ test('figures of a face the reader knows less well are not doubted when the page
   const right = read.measures.filter((m, i) => m.notes === page.measures[i]);
   assert.ok(right.length >= 15);
   assert.deepEqual(right.filter(m => m.warnings.includes('low digit confidence')), []);
+});
+
+const notesOf = image => readJianpu(image).measures.map(m => m.notes);
+const plain = ['1', '2', '3', '4', '|']; // enough bars of four to fix the time
+
+test('a doubtful 3 that overlaps a sure triplet undoes nothing of it', () => {
+  const image = jianpuSheet([['5', '3', '5', '4', '2', '|', ...plain, ...plain]], [[0, 0, 1.9, 0], [0, 2.1, 4, .45]]);
+  assert.equal(notesOf(image)[0], '5/q*3 3/q*3 5/q*3 4/q 2/q');
+});
+
+test('dashes before and after a barline at the start of a row all hold the note on', () => {
+  const image = jianpuSheet([['1', '2', '3', '4', '|', ...plain], ['-', '-', '|', '-', '4', '4', '4', '|', ...plain]]);
+  assert.deepEqual(notesOf(image).slice(1, 4), ['1/q 2/q 3/q 4/q~', '4/h~', '4/q 4/q 4/q 4/q']);
+});
+
+test('a held note takes no accidental with it into the next bar', () => {
+  const image = jianpuSheet([['1', '2', '3', '#4', '|'], ['-', '-', '4', '4', '|', ...plain]]);
+  assert.deepEqual(notesOf(image).slice(0, 2), ['1/q 2/q 3/q #4/q~', '4/h 4/q 4/q']);
+});
+
+test('4 and #4 under one curve are a slur, not a chain of ties', () => {
+  const image = jianpuSheet([['4', '#4', '4', '5', '|', ...plain, ...plain]], [[0, 0, 2]]);
+  assert.equal(notesOf(image)[0], '4/q( #4/q 4/q) 5/q');
+});
+
+test('a figure leaning over the edge of the picture does not wrap into the next row', () => {
+  const W = 20, c = { x0: 17, x1: 20, y0: 0, y1: 10, pixels: Array.from({ length: 10 }, (_, y) => y * W + 19) };
+  const u = upright(c, W, .5);
+  assert.ok(u.pixels.every(p => p % W >= u.x0 && p % W < u.x1));
+  assert.deepEqual([...u.pixels].map(p => (p / W) | 0), [...Array(10).keys()]);
 });

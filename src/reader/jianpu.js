@@ -208,12 +208,13 @@ function findBrackets(mask, top, dh) {
 }
 
 /** The component leaning back upright by k (columns per row), to read a slanted figure. */
-function upright(c, W, k) {
+export function upright(c, W, k) {
   const mid = (c.y0 + c.y1) / 2;
   const xy = Array.from(c.pixels, p => { const y = (p / W) | 0; return [p % W + Math.round(k * (y - mid)), y]; });
   let x0 = Infinity, x1 = -Infinity;
   for (const [x] of xy) { x0 = Math.min(x0, x); x1 = Math.max(x1, x + 1); }
-  return { x0, x1, y0: c.y0, y1: c.y1, pixels: xy.map(([x, y]) => y * W + x) };
+  // counted from its own left edge: a column outside the picture would wrap into the next row
+  return { x0: 0, x1: x1 - x0, y0: c.y0, y1: c.y1, pixels: xy.map(([x, y]) => y * W + x - x0) };
 }
 
 /** Components close enough to be pieces of one broken figure. */
@@ -505,7 +506,10 @@ function readRow(mask, faint, comps, row, dh, upscaled) {
   return { row, notes, dashes, signs, arcs, endings, lines, changes, unread };
 }
 
-const samePitch = (a, b) => a.digit === b.digit && a.up === b.up && a.down === b.down && (a.accidental === b.accidental || !a.accidental || !b.accidental);
+const SIGNS = { '#': 1, b: -1 };
+// a sign printed on the later note is another pitch if it changes the one in force on the earlier; without
+// one the later note has that pitch already, from the measure or carried by the tie
+const samePitch = (a, b) => a.digit === b.digit && a.up === b.up && a.down === b.down && (!b.accidental || SIGNS[b.accidental] === a.alter);
 
 const complain = (n, text) => { if (n && !n.warnings.includes(text)) n.warnings.push(text); };
 
@@ -518,6 +522,14 @@ const ELSEWHERE = 'a curve to or from another place (repeat or jump) is not reco
 function applyArcs(rows, dh) {
   const all = rows.flatMap(r => r.notes);
   all.forEach((n, i) => n.index = i);
+  // the accidental in force on each note: a printed one lasts to the end of its measure, a held note keeps it
+  let measure, inForce;
+  for (const [i, n] of all.entries()) {
+    if (n.measure !== measure) { measure = n.measure; inForce = new Map(); }
+    const name = n.digit + "'".repeat(n.up) + ','.repeat(n.down);
+    if (n.accidental) inForce.set(name, SIGNS[n.accidental]);
+    n.alter = n.held ? all[i - 1]?.alter ?? 0 : inForce.get(name) ?? 0;
+  }
   const links = [];
   const link = (a, b) => {
     if (!a || !b || a === b) return complain(a ?? b, 'a curve here could not be read');
@@ -711,18 +723,26 @@ function readPage(img) {
     }
     running = r.endings.find(e => e.num && !e.hookRight && r.notes.length && e.x1 > r.notes.at(-1).cx)?.num ?? null;
     // dashes that open a row hold on the note that ended the row before, unless a figure that could not
-    // be read stands in front of them
-    const opening = r.dashes.filter(d => !r.notes.length || midX(d) < r.notes[0].cx).sort((a, b) => a.x0 - b.x0);
-    const previous = rows[system - 1]?.notes.at(-1);
-    let held = null;
-    if (opening.length && previous && !r.unread) {
-      held = { ...previous, c: opening[0], cx: midX(opening[0]), under: 0, aug: 0, dashes: opening.length - 1, triplet: false, maybe: null, tie: false, open: 0, close: 0, second: false, warnings: [] };
-      if (held.digit !== '0') previous.tie = true;
-      r.notes.unshift(held);
+    // be read stands in front of them; those behind a barline hold it on once more
+    const leading = r.dashes.filter(d => !r.notes.length || midX(d) < r.notes[0].cx).sort((a, b) => a.x0 - b.x0);
+    let previous = rows[system - 1]?.notes.at(-1);
+    const carried = !!previous && !r.unread && leading.length > 0;
+    if (carried) {
+      const parts = [];
+      for (const d of leading) {
+        const bars = signs.filter(s => s.x0 < midX(d)).length;
+        if (parts.at(-1)?.bars === bars) parts.at(-1).dashes.push(d);
+        else parts.push({ bars, dashes: [d] });
+      }
+      r.notes.unshift(...parts.map(({ dashes }) => {
+        const held = { ...previous, held: true, accidental: '', c: dashes[0], cx: midX(dashes[0]), under: 0, aug: 0, dashes: dashes.length - 1, triplet: false, maybe: null, tie: false, open: 0, close: 0, second: false, warnings: [] };
+        if (held.digit !== '0') previous.tie = true;
+        return previous = held;
+      }));
     }
     const events = [
       ...r.notes.map(n => ({ x: n.cx, n })),
-      ...r.dashes.filter(d => !held || !opening.includes(d)).map(d => ({ x: midX(d), dash: true })),
+      ...r.dashes.filter(d => !carried || !leading.includes(d)).map(d => ({ x: midX(d), dash: true })),
       ...r.changes.map(c => ({ x: c.x0, change: c })),
       ...signs.map(s => ({ x: (s.x0 + s.x1) / 2, sign: s })),
     ].sort((a, b) => a.x - b.x);
@@ -768,7 +788,9 @@ function readPage(img) {
   const [num, den] = time.split('/').map(Number), full = num * 4 / den;
   // a doubtful "3" counts where the measure is exactly right with it and not without
   for (const m of measures) {
-    for (const group of new Set(m.list.map(n => n.maybe).filter(g => g && !g[0].triplet))) {
+    // (all of it in this measure, and no note of it in a triplet already: undoing it must undo nothing else)
+    for (const group of new Set(m.list.map(n => n.maybe).filter(Boolean))) {
+      if (!group.every(n => !n.triplet && m.list.includes(n))) continue;
       const before = m.beats;
       for (const n of group) n.triplet = true;
       m.beats = sum(m);

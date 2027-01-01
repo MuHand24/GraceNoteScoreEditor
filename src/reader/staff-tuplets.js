@@ -473,7 +473,7 @@ function isTextLookalike(st, b, above, hasBracket, underBeam) {
 
 /** Group beamed stems in `events` into connected beam groups. */
 function beamGroups(st, events) {
-  const beams = findBeams(st.clean, st.w, st.stems ?? []);
+  const beams = st.beams ?? findBeams(st.clean, st.w, st.stems ?? []);
   const byStem = new Map();
   for (const e of events) if (e.stem) byStem.set(e.stem, e);
   const segs = beams.filter(({ a, b }) => byStem.has(a.stem) || byStem.has(b.stem));
@@ -665,11 +665,9 @@ export function findTriplets(st, { from, to, beats, events: given } = {}) {
     if (isEndingNumber(st, b)) continue;
 
     const strict = isThree(st.clean, st.w, b);
-    if (!strict && !isNearThree(st.clean, st.w, b)) continue;
-
     const bracket = findBracket(st, b, above);
     // A candidate that fails isThree narrowly is only considered with a hooked bracket around it.
-    if (!strict && !bracket) continue;
+    if (!strict && (!bracket || !isNearThree(st.clean, st.w, b))) continue;
     const beamEvt = !bracket ? matchBeamGroup(groups, b, above) : null;
     if (isTextLookalike(st, b, above, !!bracket, !!beamEvt)) continue;
 
