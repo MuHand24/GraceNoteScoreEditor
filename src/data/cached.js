@@ -1,6 +1,7 @@
 // Memory cache over the remote store: pages show what is here at once and are told when the server differs.
 // Nothing is written to the device (access is limited to the member list); it all goes on sign-out and on a refusal.
 import { upgradeScore } from '../core/credits.js';
+import { tidyCurves } from '../core/curves.js';
 
 const TTL = 20_000, SONGS = 60, ORIGINALS = 4, PREFETCH = 2;
 const LISTS = { songs: 'listSongs', weeks: 'listWeeks', members: 'listMembers' };
@@ -262,7 +263,7 @@ export function createCachedStore(remote, deps = {}) {
       const sent = copy(score); // the server answers with the meta only
       return write(() => remote.saveSong(score, options), meta => {
         scores.delete(meta.id);
-        touch(scores, meta.id, { value: { score: upgradeScore(sent), meta } }, SONGS);
+        touch(scores, meta.id, { value: { score: tidyCurves(upgradeScore(sent)), meta } }, SONGS);
         apply('songs', upsert('id', meta));
       }, songFailed(score.id));
     },

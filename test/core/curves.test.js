@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { newNote, newMeasure, blankScore } from '../../src/core/score.js';
+import { newNote, newMeasure, blankScore, tupletSpans } from '../../src/core/score.js';
 import { midi } from '../../src/core/pitch.js';
 import { tidyCurves, slurAt, toggleSlur, stretchSlur, toggleTie, toggleTriplet } from '../../src/core/curves.js';
 import { fromReader } from '../../src/core/convert.js';
@@ -361,6 +361,28 @@ test('toggleTriplet marks valid 2..6 note groups, clears whole group, and refuse
   const bad3 = toggleTriplet(seven, 0, 0);
   assert.equal(bad3.error, ERR);
   assert.equal(bad3.score, seven);
+
+  // Refuses right after an incomplete triplet group so it cannot merge with it
+  const afterIncomplete = mkScore([e('C', { tuplet: 3 }), e('D', { tuplet: 3 }), e('E'), e('F'), e('G')]);
+  const bad4 = toggleTriplet(afterIncomplete, 0, 2);
+  assert.equal(bad4.error, ERR);
+  assert.equal(bad4.score, afterIncomplete);
+
+  // Refuses when the new group would split or merge wrongly with a following triplet group
+  const joinNext = mkScore([e('C', { dots: 1 }), q('D'), q('E'), s16('F'), e('G', { tuplet: 3 })]);
+  const bad5 = toggleTriplet(joinNext, 0, 0);
+  assert.equal(bad5.error, ERR);
+  assert.equal(bad5.score, joinNext);
+  const dottedPair = mkScore([q('C', { dots: 1 }), q('D', { dots: 1 })]);
+  const bad6 = toggleTriplet(dottedPair, 0, 0);
+  assert.equal(bad6.error, ERR);
+  assert.equal(bad6.score, dottedPair);
+
+  // Succeeds right before an incomplete triplet group when tupletSpans gives the exact intended group
+  const beforeIncomplete = mkScore([e('C'), e('D'), e('E'), e('F', { tuplet: 3 }), e('G', { tuplet: 3 })]);
+  const okBefore = toggleTriplet(beforeIncomplete, 0, 0);
+  assert.equal(okBefore.error, null);
+  assert.deepEqual(tupletSpans(okBefore.score.measures[0].notes).map(sp => [sp.first, sp.last]), [[0, 2], [3, 4]]);
 });
 
 test('random flags always come out valid and tidyCurves is idempotent (fixed seed)', () => {

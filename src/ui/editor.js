@@ -64,7 +64,7 @@ export async function show(el, ctx, { id, query }) {
   remember(id, week?.date ?? null);
 
   let item = week?.items[weekIndex];
-  const history = [{ score: tidyCurves(song.score), key: item?.key ?? null, order: item?.order ?? null }];
+  const history = [{ score: song.score, key: item?.key ?? null, order: item?.order ?? null }];
   let pos = 0, saved = history[0], selected = null, player = null, verse = 0, inline = null, gone = false;
   const now = () => history[pos];
   const score = () => now().score;
@@ -673,7 +673,7 @@ export async function show(el, ctx, { id, query }) {
       rev = fresh.meta.rev;
       const time = fresh.score.time;
       if (![...timeSelect.options].some(o => o.value === time)) timeSelect.append(h('option', { value: time }, time));
-      state = { ...state, score: tidyCurves(fresh.score) };
+      state = { ...state, score: fresh.score };
     }
     if (index >= 0) {
       week = other;

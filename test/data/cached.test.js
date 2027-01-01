@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createStore, StoreError } from '../../src/data/store.js';
-import { blankScore } from '../../src/core/score.js';
+import { blankScore, newMeasure, newNote } from '../../src/core/score.js';
 import { createBackend, OWNER, CLIENT_ID } from './gas.js';
 
 const config = { apiUrl: 'https://script.example.com/exec', clientId: CLIENT_ID };
@@ -235,4 +235,25 @@ test('originals are kept for a few songs and dropped when written', async () => 
   await a.store.getOriginals(score.id);
   assert.equal((await a.store.getOriginals(score.id)).length, 1);
   assert.equal(a.count('getOriginals'), 2);
+});
+
+test('cached saveSong and remote getSong both return tidied curves', async () => {
+  const w = world(), a = await w.device(), b = await w.device();
+  const dirty = {
+    ...tune(),
+    measures: [newMeasure({
+      notes: [
+        newNote({ p: { step: 'C', alter: 0, oct: 4 }, d: 'q', tie: true, slurStart: true }),
+        newNote({ p: { step: 'C', alter: 0, oct: 4 }, d: 'q', slurEnd: true }),
+        newNote({ p: { step: 'E', alter: 0, oct: 4 }, d: 'q', tie: true }),
+      ],
+    })],
+  };
+  await a.store.saveSong(dirty);
+  const fromCache = (await a.store.getSong(dirty.id)).score;
+  assert.equal(a.count('getSong'), 0);
+  const fromServer = (await b.store.getSong(dirty.id)).score;
+  const flags = s => s.measures[0].notes.map(n => [n.tie, n.slurStart, n.slurEnd]);
+  assert.deepEqual(flags(fromCache), [[true, false, false], [false, false, false], [false, false, false]]);
+  assert.deepEqual(flags(fromServer), flags(fromCache));
 });
