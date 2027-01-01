@@ -133,7 +133,7 @@
   align-items: center;
   justify-content: center;
   gap: 3px;
-  width: 46px;
+  width: 44px;
   min-height: 56px;
   padding: 0;
   border: 0;
@@ -173,7 +173,7 @@
   flex: none;
   width: 1px;
   height: 32px;
-  margin-inline: var(--space-2xs);
+  margin-inline: var(--space-3xs);
   background: var(--color-rule);
 }
 
@@ -441,13 +441,17 @@
 }
 
 /* a small desktop or a tablet on its side: narrower edges and tools keep the toolbar to one row */
-@media (min-width: 60.0625rem) and (max-width: 75rem) {
+@media (min-width: 60.0625rem) and (max-width: 79rem) {
   body.editing {
     --gutter: 24px;
   }
 
+  .toolbar {
+    gap: 0;
+  }
+
   .tool {
-    width: 40px;
+    width: 37px;
   }
 
   .tool-sep {

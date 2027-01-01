@@ -5,6 +5,7 @@ import { fromPrinted } from './sections.js';
 import { parseCredits, splitCredits } from './credits.js';
 import { escapeXml, parseXml, child, all, textAt } from './xml.js';
 import { harmonyXml, harmonyText } from './chords.js';
+import { tidyCurves } from './curves.js';
 
 const DIVISIONS = 96; // holds double-dotted and triplet 32nds
 const TYPES = { w: 'whole', h: 'half', q: 'quarter', e: 'eighth', s: '16th', t: '32nd' };
@@ -355,5 +356,5 @@ export function fromMusicXML(text) {
   if (!score.measures.length) score.measures.push(newMeasure());
   score.measures[0].warnings.push(...general);
   // our own files say what was already split; old and foreign ones do not
-  return misc['gn-credits'] === undefined ? splitCredits(score) : score;
+  return tidyCurves(misc['gn-credits'] === undefined ? splitCredits(score) : score);
 }

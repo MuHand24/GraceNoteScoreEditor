@@ -1,6 +1,7 @@
 // Reader output (src/reader) -> Score. Pitches become sounding pitches here.
 import { KEYS, STEPS, midi, keyAlter } from './pitch.js';
 import { newId, newMeasure, newNote } from './score.js';
+import { tidyCurves } from './curves.js';
 
 const TOKEN = /^([^/]+)\/([whqest])(\.{0,2})(\*3)?([~()]*)$/;
 const ACCIDENTAL = { '#': 1, b: -1, n: 0 };
@@ -107,12 +108,12 @@ export function fromReader(pages, meta = {}) {
 
   if (jianpuPages) shiftIntoStaff(placed);
   if (!measures.length) measures.push(newMeasure());
-  return {
+  return tidyCurves({
     id: meta.id ?? newId(), title: meta.title ?? '', subtitle: meta.subtitle ?? '', credits: meta.credits ?? '',
     titleEn: meta.titleEn ?? '', lyricist: meta.lyricist ?? '', composer: meta.composer ?? '', translator: meta.translator ?? '', copyright: meta.copyright ?? '',
     key: startKey, time: startTime, tempo: meta.tempo ?? null,
     source: meta.source ?? (jianpuPages ? 'jianpu' : 'staff'), measures,
-  };
+  });
 }
 
 /** Move the whole song an octave if that puts clearly more of it on the staff. */
