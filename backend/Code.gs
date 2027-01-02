@@ -450,6 +450,7 @@ function actionSaveMember(req, user) {
   }
   var rows = readRows('members');
   var mine = rows.filter(function (m) { return normaliseEmail(m.email) === email; });
+  if (req.existing === true && !mine.length) fail('conflict', '這個人已經不在名單上');
   if (req.role !== 'admin' && mine.length) keepAnAdmin(rows, email);
   var stored = given !== null ? formatPerms(given) : (mine.length ? mine[0].perms : '');
   var oldName = mine.length ? cleanStoredName(mine[0].name) : '';
@@ -919,11 +920,20 @@ function diffWeek(isNew, before, after, titleById) {
   return parts.join('；');
 }
 
+function maxWeekRev(all, date) {
+  var max = 0;
+  all.forEach(function (w) {
+    if (w.date === date && typeof w.rev === 'number' && w.rev > max) max = w.rev;
+  });
+  return max;
+}
+
 function actionSaveWeek(req, user) {
   var week = req.week;
   if (!isObject(week) || !Array.isArray(week.items) || week.items.length > LIMITS.items) fail('bad', '歌單格式不正確');
   var date = checkDate(week.date);
-  var row = readRows('weeks').filter(function (w) { return !isRemoved(w) && w.date === date; })[0];
+  var all = readRows('weeks');
+  var row = all.filter(function (w) { return !isRemoved(w) && w.date === date; })[0];
   var rev = week.rev || 0;
   if (row ? rev !== row.rev : rev !== 0) fail('conflict', row ? '這週的歌單已被其他人修改過' : '這週的歌單已被刪除');
 
@@ -936,7 +946,8 @@ function actionSaveWeek(req, user) {
   });
   before.forEach(function (i) { known[i.songId] = true; }); // a song removed or deleted later may stay in its week
   var items = week.items.map(function (i) { return cleanItem(i, known); });
-  var record = { date: date, items: JSON.stringify(items), rev: row ? row.rev + 1 : 1, removedAt: '', removedBy: '' };
+  var nextRev = maxWeekRev(all, date) + 1;
+  var record = { date: date, items: JSON.stringify(items), rev: nextRev, removedAt: '', removedBy: '' };
   if (record.items.length > 45000) fail('bad', '歌單太大');
   if (row) writeRecord('weeks', row._row, record);
   else appendRecord('weeks', record);
@@ -985,6 +996,7 @@ function actionRestoreWeek(req, user) {
   if (all.some(function (w) { return !isRemoved(w) && w.date === date; })) {
     fail('conflict', '這一天已經有新的歌單');
   }
+  row.rev = maxWeekRev(all, date) + 1;
   row.removedAt = '';
   row.removedBy = '';
   writeRecord('weeks', row._row, row);

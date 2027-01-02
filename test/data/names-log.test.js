@@ -5,7 +5,6 @@ import { canDeleteWeek, canReview } from '../../src/data/permissions.js';
 import { blankScore } from '../../src/core/score.js';
 import { memberChanges } from '../../src/ui/turns.js';
 import { createBackend, OWNER, CLIENT_ID } from './gas.js';
-import { logBackend } from './log-backend.js';
 import { oldBackend } from './old-backend.js';
 
 const MEMBER = 'member@example.com', DATE = '2027-01-03';
@@ -13,7 +12,7 @@ const tick = () => new Promise(go => setTimeout(go, 5));
 const refused = (promise, code) => assert.rejects(promise, e => e instanceof StoreError && e.code === code);
 const tune = (title = '自編一首') => blankScore({ title, key: 'C', time: '4/4' });
 
-async function world(backend = logBackend(createBackend())) {
+async function world(backend = createBackend()) {
   const options = [];
   async function device(email) {
     const held = new Map(), sent = [], told = [];
@@ -152,7 +151,7 @@ test('what a restore brings is in the next lists', async () => {
 });
 
 test('with the backend before this: no names or log, and a week is not deleted for real', async () => {
-  const { admin, member } = await world(oldBackend(logBackend(createBackend()), 2));
+  const { admin, member } = await world(oldBackend(createBackend(), 2));
   assert.deepEqual([admin.store.capabilities.review, admin.store.capabilities.log], [true, false]);
   assert.equal(member.store.user.named, undefined);
   assert.equal(canReview(admin.store), true);

@@ -1344,13 +1344,13 @@ test('week removal area: lifecycle, same-date new list, restore conflict, second
   assert.equal(rem1List[0].items.length, 2);
   const firstRemovedAt = rem1List[0].removedAt;
 
-  // Removed list does NOT block creating a new live list on the same Sunday (rev 0)
+  // Removed list does NOT block creating a new live list on the same Sunday (rev 0), and its rev continues above removed rows
   const createdNew = w.post({
     action: 'saveWeek', session: w.member,
     week: { date: '2027-04-11', items: [{ songId: 's2', title: '第二首', key: 'A', order: [] }] },
   });
   assert.equal(code(createdNew), 'ok');
-  assert.equal(createdNew.data.rev, 1);
+  assert.equal(createdNew.data.rev, 2);
   assert.equal(w.post({ action: 'listSongs', session: w.member }).data.find(s => s.id === 's1').lastUsed, '2027-04-04');
   assert.equal(w.post({ action: 'listSongs', session: w.member }).data.find(s => s.id === 's2').lastUsed, '2027-04-11');
 
@@ -1486,4 +1486,58 @@ test('admin may change or clear anyone\'s name via saveMember; live sessions upd
   for (const e of memberLogs) {
     assert.match(e.target, /^[^@\s]+@[^@\s]+\.[^@\s]+$/, `${e.action} target=${e.target}`);
   }
+});
+
+
+test('saveMember existing:true refuses missing member with conflict and writes nothing', () => {
+  const w = world();
+  assert.equal(code(w.post({ action: 'removeMember', session: w.admin, email: 'member@example.com' })), 'ok');
+  const beforeRows = w.sheet('members').getLastRow();
+  const res = w.post({ action: 'saveMember', session: w.admin, email: 'member@example.com', role: 'member', perms: ['week'], existing: true });
+  assert.equal(code(res), 'conflict');
+  assert.equal(res.error.message, '這個人已經不在名單上');
+  assert.equal(w.sheet('members').getLastRow(), beforeRows, 'nothing written');
+  // Without existing:true it adds as usual; with existing:true on a present person it updates
+  assert.equal(code(w.post({ action: 'saveMember', session: w.admin, email: 'member@example.com', role: 'member' })), 'ok');
+  assert.equal(code(w.post({ action: 'saveMember', session: w.admin, email: 'member@example.com', role: 'member', name: '還在', existing: true })), 'ok');
+  assert.equal(w.post({ action: 'listMembers', session: w.admin }).data.find(m => m.email === 'member@example.com').name, '還在');
+});
+
+test('restoreWeek keeps removed/purged songs unchanged, and week rev stays above every row of that date', () => {
+  const w = world();
+  assert.equal(code(w.post(save(w.admin, score('s_keep', { title: '保留歌' })))), 'ok');
+  assert.equal(code(w.post(save(w.admin, score('s_wait', { title: '待刪歌' })))), 'ok');
+  assert.equal(code(w.post(save(w.admin, score('s_gone', { title: '已刪歌' })))), 'ok');
+
+  const items = [
+    { songId: 's_keep', title: '保留歌', key: 'C', order: ['V', 'C'], tempo: 80 },
+    { songId: 's_wait', title: '待刪歌', key: 'D', order: ['V'], tempo: null },
+    { songId: 's_gone', title: '已刪歌', key: 'G', order: [], tempo: 92 },
+  ];
+  // Build up to rev 3 on 2027-05-02, then remove it
+  assert.equal(w.post({ action: 'saveWeek', session: w.member, week: { date: '2027-05-02', items: items.slice(0, 1) } }).data.rev, 1);
+  assert.equal(w.post({ action: 'saveWeek', session: w.member, week: { date: '2027-05-02', items: items.slice(0, 2), rev: 1 } }).data.rev, 2);
+  assert.equal(w.post({ action: 'saveWeek', session: w.member, week: { date: '2027-05-02', items, rev: 2 } }).data.rev, 3);
+  assert.equal(code(w.post({ action: 'deleteWeek', session: w.member, date: '2027-05-02' })), 'ok');
+  const firstRemovedAt = w.post({ action: 'listRemovedWeeks', session: w.admin }).data[0].removedAt;
+
+  // Remove one song and purge another while the week is in the removal area
+  assert.equal(code(w.post({ action: 'deleteSong', session: w.admin, id: 's_wait' })), 'ok');
+  assert.equal(code(w.post({ action: 'deleteSong', session: w.admin, id: 's_gone' })), 'ok');
+  assert.equal(code(w.post({ action: 'purgeSong', session: w.admin, id: 's_gone' })), 'ok');
+
+  // New week on the same date starts at rev 4 (above removed rev 3), so a stale screen with rev 3 gets conflict
+  const fresh = w.post({ action: 'saveWeek', session: w.member, week: { date: '2027-05-02', items: [] } });
+  assert.equal(code(fresh), 'ok');
+  assert.equal(fresh.data.rev, 4);
+  assert.equal(code(w.post({ action: 'saveWeek', session: w.member, week: { date: '2027-05-02', items: [], rev: 3 } })), 'conflict');
+  assert.equal(code(w.post({ action: 'saveWeek', session: w.member, week: { date: '2027-05-02', items: [], rev: 1 } })), 'conflict');
+
+  // Remove the rev-4 week, then restore the first removed week -> rev must be 5 (above every other row of that date) and all 3 items unchanged
+  assert.equal(code(w.post({ action: 'deleteWeek', session: w.member, date: '2027-05-02' })), 'ok');
+  const restored = w.post({ action: 'restoreWeek', session: w.admin, date: '2027-05-02', removedAt: firstRemovedAt });
+  assert.equal(code(restored), 'ok');
+  assert.equal(restored.data.rev, 5);
+  assert.deepEqual(restored.data.items, items);
+  assert.equal(w.post({ action: 'listSongs', session: w.member }).data.find(s => s.id === 's_keep').lastUsed, '2027-05-02');
 });

@@ -8,7 +8,6 @@ import { extname, join, normalize, sep, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createBackend, OWNER, CLIENT_ID } from '../test/data/gas.js';
 import { oldBackend } from '../test/data/old-backend.js';
-import { logBackend } from '../test/data/log-backend.js';
 import { blankScore, newMeasure, newNote } from '../src/core/score.js';
 import { toMusicXML } from '../src/core/musicxml.js';
 
@@ -31,7 +30,7 @@ const SONGS = [['山邊的早晨', 'C', 76], ['小河慢慢流', 'G', 92], ['晴
 
 /* ---------- made-up data ---------- */
 
-const real = logBackend(createBackend());
+const real = createBackend();
 const backend = old === null ? real : oldBackend(real, old);
 
 const day = 86400_000, pad = n => String(n).padStart(2, '0');
