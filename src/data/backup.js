@@ -68,7 +68,6 @@ const README_TEXT = [
 const isObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const extOf = mime => EXT_BY_MIME[mime] ?? 'bin';
 const isFatalAuth = e => e?.code === 'auth' || e?.code === 'forbidden';
-const isQuota = e => e?.code === 'quota' || /quota|storage.*full|空間|容量已滿|額度/i.test(e?.message || '');
 const isAbort = (e, signal) => Boolean(signal?.aborted) || e?.name === 'AbortError';
 
 function friendlyError(e) {
@@ -289,9 +288,26 @@ function checkUnsafePath(path) {
   return path.split('/').some(seg => seg === '' || seg === '.' || seg === '..');
 }
 
+/** One of the lists beside the songs. What is damaged is left out and named in `problems`. */
+async function readList(entry, limit, label, valid, problems) {
+  let list = null;
+  try { list = entry && JSON.parse(await entry.text(limit)); } catch { /* named below */ }
+  if (!Array.isArray(list)) {
+    problems.push(`${label}${entry ? '損壞' : '不在檔案裡'}，不能還原`);
+    return { list: [], left: null };
+  }
+  const good = list.filter(valid), left = list.length - good.length;
+  // one row the server refuses would take its whole batch along
+  if (left) problems.push(`${label}有 ${left} 筆損壞，不能還原`);
+  return { list: good, left };
+}
+
+const isDay = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v));
+
 /**
- * Inspect and validate a backup archive without loading all scores/originals into memory.
- * Rejects foreign ZIPs, newer versions, path traversal, invalid song IDs, and corrupted metadata.
+ * Inspect a backup archive, one file at a time and without the originals.
+ * Refused: a foreign ZIP or none, a newer version, unsafe paths, doubled entries, a file cut short. Anything else that is
+ * damaged or missing is left out and named in `problems` (texts for the page), and the rest can be restored.
  */
 export async function openBackup(file) {
   const entries = await openZip(file);
@@ -343,44 +359,43 @@ export async function openBackup(file) {
   }
   if (songMap.size > LIMITS.songs) throw new Error('備份檔裡的歌曲數量超過上限');
 
-  const weeksEntry = entries.get('weeks.json');
-  const membersEntry = entries.get('members.json');
-  const logEntry = entries.get('log.json');
-  if (!weeksEntry || !membersEntry || !logEntry) throw new Error('備份檔缺少必要資料（weeks/members/log）');
-
-  const weeks = parseJsonStrict(await weeksEntry.text(LIMITS.weeks), 'weeks.json');
-  const members = parseJsonStrict(await membersEntry.text(LIMITS.members), 'members.json');
-  const log = parseJsonStrict(await logEntry.text(LIMITS.log), 'log.json');
-  if (!Array.isArray(weeks) || !Array.isArray(members) || !Array.isArray(log)) {
-    throw new Error('備份檔裡的清單格式不正確');
-  }
-
   const problems = [];
   const songs = [];
-  let totalOriginals = 0;
+  let totalOriginals = 0, leftSongs = 0, leftOriginals = 0; // left: named in problems already
 
+  const readObject = async (entry, limit) => {
+    try { const v = JSON.parse(await entry.text(limit)); return isObject(v) ? v : null; } catch { return null; }
+  };
   for (const bucket of songMap.values()) {
-    if (!bucket.metaEntry || !bucket.scoreEntry) {
-      problems.push(`歌曲「${bucket.id}」缺少必要檔案`);
+    const meta = bucket.metaEntry && await readObject(bucket.metaEntry, LIMITS.meta);
+    const tooBig = bucket.scoreEntry?.size > LIMITS.score;
+    const score = bucket.scoreEntry && !tooBig ? await readObject(bucket.scoreEntry, LIMITS.score) : null;
+    const wrong = !bucket.scoreEntry ? '缺少樂譜' : tooBig ? '樂譜太大' : !score ? '樂譜損壞'
+      : !bucket.metaEntry ? '缺少歌曲資料' : !meta ? '歌曲資料損壞'
+      : meta.id !== bucket.id || score.id !== bucket.id ? '編號不符' : null;
+    if (wrong) {
+      const title = [meta?.title, score?.title].find(t => typeof t === 'string' && t) ?? bucket.id;
+      problems.push(`「${title}」${wrong}，不能還原`);
+      leftSongs++;
+      leftOriginals += bucket.origMap.size;
       continue;
     }
-    if (bucket.scoreEntry.size > LIMITS.score) throw new Error(`歌曲「${bucket.id}」的樂譜檔案超過大小上限`);
-    if (bucket.xmlEntry && bucket.xmlEntry.size > LIMITS.musicxml) throw new Error(`歌曲「${bucket.id}」的 MusicXML 超過大小上限`);
-
-    const meta = parseJsonStrict(await bucket.metaEntry.text(LIMITS.meta), `songs/${bucket.id}/meta.json`);
-    if (!isObject(meta) || meta.id !== bucket.id) {
-      throw new Error(`歌曲「${bucket.id}」的 meta.json 編號不符`);
-    }
+    const title = meta.title || bucket.id;
     const mimes = isObject(meta.originalMimes) ? meta.originalMimes : {};
     const listedPages = Array.isArray(meta.pages) ? meta.pages : [...bucket.origMap.keys()].sort((a, b) => a - b);
     const originalEntries = [];
     for (const page of listedPages) {
       const found = bucket.origMap.get(page);
       if (!found) {
-        problems.push(`歌曲「${meta.title || bucket.id}」缺少第 ${page + 1} 頁原圖`);
+        problems.push(`「${title}」缺少第 ${page + 1} 頁原圖`);
+        leftOriginals++;
         continue;
       }
-      if (found.entry.size > LIMITS.original) throw new Error(`歌曲「${meta.title || bucket.id}」的原圖超過大小上限`);
+      if (found.entry.size > LIMITS.original) {
+        problems.push(`「${title}」第 ${page + 1} 頁原圖太大，不能還原`);
+        leftOriginals++;
+        continue;
+      }
       const mime = typeof mimes[String(page)] === 'string' && mimes[String(page)]
         ? mimes[String(page)]
         : (MIME_BY_EXT[found.ext] ?? 'application/octet-stream');
@@ -391,10 +406,16 @@ export async function openBackup(file) {
       id: bucket.id,
       meta,
       scoreEntry: bucket.scoreEntry,
-      xmlEntry: bucket.xmlEntry,
+      // made again from the score when it cannot be used
+      xmlEntry: bucket.xmlEntry?.size <= LIMITS.musicxml ? bucket.xmlEntry : null,
       originalEntries,
     });
   }
+
+  const weeksRead = await readList(entries.get('weeks.json'), LIMITS.weeks, '歌單', w => isObject(w) && isDay(w.date) && Array.isArray(w.items), problems);
+  const membersRead = await readList(entries.get('members.json'), LIMITS.members, '成員名單', m => isObject(m) && typeof m.email === 'string' && m.email.includes('@'), problems);
+  const logRead = await readList(entries.get('log.json'), LIMITS.log, '使用紀錄', e => isObject(e) && !Number.isNaN(Date.parse(e.at)) && typeof e.action === 'string', problems);
+  const weeks = weeksRead.list, members = membersRead.list, log = logRead.list;
 
   const counts = {
     songs: songs.length,
@@ -404,11 +425,11 @@ export async function openBackup(file) {
     log: log.length,
   };
 
+  // what the file should hold, beside what is named above; null: the whole list is
+  const left = { songs: leftSongs, originals: leftOriginals, weeks: weeksRead.left, members: membersRead.left, log: logRead.left };
   for (const [key, label] of [['songs', '首歌'], ['originals', '張原圖'], ['weeks', '份歌單'], ['members', '位成員'], ['log', '筆紀錄']]) {
-    const want = manifest.counts[key];
-    if (typeof want !== 'number' || want !== counts[key]) {
-      problems.push(`清單記載 ${want ?? '?'} ${label}，實際讀到 ${counts[key]} ${label}`);
-    }
+    const want = manifest.counts[key], have = counts[key] + left[key];
+    if (left[key] !== null && want !== have) problems.push(`備份時有 ${want ?? '?'} ${label}，檔案裡只找到 ${have} ${label}`);
   }
 
   return {
@@ -454,7 +475,7 @@ export async function restoreBackup(store, backup, { members = [], onProgress, s
     if (isAbort(e, signal)) return 'aborted';
     if (e?.code === 'auth') return 'auth';
     if (e?.code === 'forbidden') return 'forbidden';
-    if (isQuota(e)) return 'quota';
+    if (e?.code === 'quota') return 'quota';
     return null;
   };
   const stopWith = (reason, error = null) => {
@@ -491,7 +512,7 @@ export async function restoreBackup(store, backup, { members = [], onProgress, s
       try {
         const score = parseJsonStrict(await song.scoreEntry.text(LIMITS.score), `songs/${song.id}/score.json`);
         if (!isObject(score) || score.id !== song.id) throw new Error('樂譜編號與目錄不符');
-        const musicxml = song.xmlEntry ? await song.xmlEntry.text(LIMITS.musicxml) : undefined;
+        const musicxml = song.xmlEntry ? await song.xmlEntry.text(LIMITS.musicxml).catch(() => undefined) : undefined;
         const r = await store.importSong({
           score,
           ...(musicxml ? { musicxml } : {}),

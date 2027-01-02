@@ -155,18 +155,33 @@ function doGet() {
 }
 
 function doPost(e) {
+  var text, action = null;
   try {
-    var text = e && e.postData && e.postData.contents;
+    text = e && e.postData && e.postData.contents;
     if (typeof text !== 'string' || text.length > LIMITS.body) fail('bad', '要求內容太大或格式錯誤');
     var req;
     try { req = JSON.parse(text); } catch (x) { fail('bad', '要求格式錯誤'); }
     if (!isObject(req) || typeof req.action !== 'string') fail('bad', '要求格式錯誤');
+    action = Object.prototype.hasOwnProperty.call(ACTIONS, req.action) ? ACTIONS[req.action] : null;
     return reply({ ok: true, data: handle(req) });
   } catch (err) {
     if (err && err.apiCode) return reply({ ok: false, error: { code: err.apiCode, message: err.message } });
     console.error(String(err && err.stack || err));
+    if (driveFull(err, action && action.write ? text.length : 0)) {
+      return reply({ ok: false, error: { code: 'quota', message: '雲端硬碟空間已滿，沒有存檔' } });
+    }
     return reply({ ok: false, error: { code: 'bad', message: '伺服器發生錯誤' } });
   }
+}
+
+/**
+ * Did an unexpected error come from a full Drive? Google says so in the owner's language, so for a writing action
+ * (`length`: of its request) the free room counts too. A daily limit is not storage. Never throws.
+ */
+function driveFull(err, length) {
+  if (/storage quota|quota.*storage|儲存空間|空間/i.test(String(err && err.message || err))) return true;
+  var storage = length ? readStorage() : null;
+  return !!storage && storage.limit !== null && storage.limit - storage.used < length;
 }
 
 function handle(req) {
@@ -486,7 +501,7 @@ function actionRemoveMember(req, user) {
   var targets = rows.filter(function (m) { return normaliseEmail(m.email) === email; });
   targets.slice().reverse().forEach(function (m) { sheet.deleteRow(m._row); });
   if (targets.length) {
-    writeLog(user, 'member.remove', email, cleanStoredName(targets[0].name) || email, '移除成員');
+    writeLog(user, 'member.remove', email, cleanStoredName(targets[0].name) || email, '');
   }
   return null;
 }
@@ -700,9 +715,12 @@ function actionSaveSong(req, user) {
   }
 
   var oldScore = null;
+  var jsonFile = row ? DriveApp.getFileById(row.jsonFileId) : null;
+  var before = null;
   if (row) {
     try {
-      oldScore = JSON.parse(DriveApp.getFileById(row.jsonFileId).getBlob().getDataAsString('UTF-8'));
+      before = jsonFile.getBlob().getDataAsString('UTF-8');
+      oldScore = JSON.parse(before);
       if (!isObject(oldScore)) oldScore = null;
     } catch (x) {
       oldScore = null;
@@ -720,23 +738,40 @@ function actionSaveSong(req, user) {
   if (row) {
     record.xmlFileId = row.xmlFileId;
     record.jsonFileId = row.jsonFileId;
-    DriveApp.getFileById(row.xmlFileId).setContent(req.musicxml);
-    DriveApp.getFileById(row.jsonFileId).setContent(json);
-    writeRecord('songs', row._row, record);
+    jsonFile.setContent(json);
+    try {
+      DriveApp.getFileById(row.xmlFileId).setContent(req.musicxml);
+      writeRecord('songs', row._row, record);
+    } catch (x) {
+      // said to have failed: then the score is the old one again, as its rev says
+      try { if (before !== null) jsonFile.setContent(before); } catch (y) { console.warn('score not put back'); }
+      throw x;
+    }
     var editDetail = '';
     if (oldScore) {
       try { editDetail = diffScore(oldScore, score); } catch (x) { editDetail = ''; }
     }
     writeLog(user, 'song.edit', id, record.title, editDetail);
   } else {
-    var folder = DriveApp.getFolderById(PropertiesService.getScriptProperties().getProperty('SONGS_ID'));
-    // id is restricted to [A-Za-z0-9_-] by checkId, so it is safe inside a file name
-    record.xmlFileId = folder.createFile(id + '.musicxml', req.musicxml, 'application/xml').getId();
-    record.jsonFileId = folder.createFile(id + '.json', json, 'application/json').getId();
-    appendRecord('songs', record);
+    addSong(record, req.musicxml, json);
     writeLog(user, 'song.add', id, record.title, SOURCE_LABELS[record.source] || '新增空白譜');
   }
   return toMeta(record);
+}
+
+/** Both files and then the row, or nothing: a song is never listed without its files. */
+function addSong(record, musicxml, json) {
+  var folder = DriveApp.getFolderById(PropertiesService.getScriptProperties().getProperty('SONGS_ID'));
+  try {
+    // checkId keeps the id to [A-Za-z0-9_-], so it is safe inside a file name
+    record.xmlFileId = folder.createFile(record.id + '.musicxml', musicxml, 'application/xml').getId();
+    record.jsonFileId = folder.createFile(record.id + '.json', json, 'application/json').getId();
+    appendRecord('songs', record);
+  } catch (x) {
+    trash(record.xmlFileId);
+    trash(record.jsonFileId);
+    throw x;
+  }
 }
 
 function originalsOf(row) {
@@ -757,7 +792,7 @@ function actionDeleteSong(req, user) {
   row.removedAt = new Date().toISOString();
   row.removedBy = user.email;
   writeRecord('songs', row._row, row);
-  writeLog(user, 'song.remove', row.id, row.title, '移至刪除待確認');
+  writeLog(user, 'song.remove', row.id, row.title, '');
   return null;
 }
 
@@ -784,7 +819,7 @@ function actionRestoreSong(req, user) {
     row.removedAt = '';
     row.removedBy = '';
     writeRecord('songs', row._row, row);
-    writeLog(user, 'song.restore', row.id, row.title, '還原樂譜');
+    writeLog(user, 'song.restore', row.id, row.title, '');
   }
   return toMeta(row);
 }
@@ -795,7 +830,7 @@ function actionPurgeSong(req, user) {
   var originals = originalsOf(row);
   [row.xmlFileId, row.jsonFileId].concat(Object.keys(originals).map(function (p) { return originals[p]; })).forEach(trash);
   tab('songs').deleteRow(row._row);
-  writeLog(user, 'song.purge', row.id, row.title, '永久刪除');
+  writeLog(user, 'song.purge', row.id, row.title, '');
   return null;
 }
 
@@ -817,7 +852,10 @@ function actionPutOriginal(req, user) {
   var old = originals[page];
   originals[page] = file.getId();
   row.originals = JSON.stringify(originals);
-  writeRecord('songs', row._row, row);
+  try { writeRecord('songs', row._row, row); } catch (x) {
+    trash(file.getId());
+    throw x;
+  }
   trash(old);
   return null;
 }
@@ -975,7 +1013,7 @@ function actionDeleteWeek(req, user) {
   writeRecord('weeks', row._row, row);
   var items = toWeek(row).items;
   refreshLastUsed(items);
-  writeLog(user, 'week.remove', date, date, '移至刪除待確認（共 ' + items.length + ' 首）');
+  writeLog(user, 'week.remove', date, date, '共 ' + items.length + ' 首');
   return null;
 }
 
@@ -1002,7 +1040,7 @@ function actionRestoreWeek(req, user) {
   writeRecord('weeks', row._row, row);
   var week = toWeek(row);
   refreshLastUsed(week.items);
-  writeLog(user, 'week.restore', date, date, '還原歌單（共 ' + week.items.length + ' 首）');
+  writeLog(user, 'week.restore', date, date, '共 ' + week.items.length + ' 首');
   return week;
 }
 
@@ -1013,7 +1051,7 @@ function actionPurgeWeek(req, user) {
   if (!row) fail('bad', '這份歌單不在刪除待確認清單裡');
   var items = toWeek(row).items;
   tab('weeks').deleteRow(row._row);
-  writeLog(user, 'week.purge', date, date, '永久刪除（共 ' + items.length + ' 首）');
+  writeLog(user, 'week.purge', date, date, '共 ' + items.length + ' 首');
   return null;
 }
 
@@ -1650,11 +1688,18 @@ function actionLogExport(req, user) {
   if (!found.length) return null;
   var titles = found.map(function (s) { return s.title || s.id; });
   var listText = formatExportTitles(titles);
-  var target = week || (found.length === 1 ? found[0].id : '');
-  var title = week || (found.length === 1 ? titles[0] : listText);
-  var detail = EXPORT_LABELS[format] + '：' + listText;
-  writeLog(user, 'export', target, title, detail);
+  if (found.length === 1) {
+    writeLog(user, 'export', found[0].id, titles[0], EXPORT_LABELS[format] + (week ? '，' + weekText(week) : ''));
+  } else {
+    writeLog(user, 'export', week, week || listText, EXPORT_LABELS[format] + '：' + listText);
+  }
   return null;
+}
+
+/** '1 月 3 日的歌單', with the year when it is not this one. */
+function weekText(date) {
+  var parts = date.split('-').map(Number);
+  return (parts[0] === new Date().getFullYear() ? '' : parts[0] + ' 年 ') + parts[1] + ' 月 ' + parts[2] + ' 日的歌單';
 }
 
 function checkCount(v) {
@@ -1670,8 +1715,7 @@ function actionLogBackup(req, user) {
   var members = checkCount(req.counts.members);
   var action = req.kind === 'backup' ? 'backup.make' : 'backup.restore';
   var title = req.kind === 'backup' ? '備份' : '還原';
-  var prefix = req.kind === 'backup' ? '匯出備份：' : '還原備份：';
-  var detail = prefix + songs + ' 首歌、' + weeks + ' 份歌單、' + members + ' 位成員';
+  var detail = songs + ' 首歌、' + weeks + ' 份歌單、' + members + ' 位成員';
   writeLog(user, action, '', title, detail);
   return null;
 }
@@ -1756,20 +1800,14 @@ function actionImportSong(req) {
   if (rows.some(function (s) { return s.id === checked.id; })) return { added: false };
   if (rows.length >= LIMITS.songs) fail('bad', '歌曲數量已達上限');
 
-  var folder = DriveApp.getFolderById(PropertiesService.getScriptProperties().getProperty('SONGS_ID'));
-  var xmlFileId = folder.createFile(checked.id + '.musicxml', req.musicxml, 'application/xml').getId();
-  var jsonFileId = folder.createFile(checked.id + '.json', checked.json, 'application/json').getId();
-  var record = buildSongRecord(checked.id, req.score, {
+  addSong(buildSongRecord(checked.id, req.score, {
     lastUsed: '',
     updatedAt: updatedAt,
     rev: rev,
-    xmlFileId: xmlFileId,
-    jsonFileId: jsonFileId,
     originals: '',
     removedAt: marks.removedAt,
     removedBy: marks.removedBy
-  });
-  appendRecord('songs', record);
+  }), req.musicxml, checked.json);
   return { added: true };
 }
 

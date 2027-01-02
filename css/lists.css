@@ -615,6 +615,87 @@ td.c-key {
   margin-top: var(--space-lg);
 }
 
+/* ---------- backup ---------- */
+.backup-section {
+  margin-top: var(--space-xl);
+}
+
+.backup-section > h2 {
+  margin-bottom: var(--space-sm);
+  padding-bottom: var(--space-xs);
+  border-bottom: 1px solid var(--color-ink);
+}
+
+.backup-section > * + p:last-child {
+  margin-top: var(--space-sm);
+}
+
+.backup-section > * + .stack,
+.backup-section > div > .stack {
+  margin-block: var(--space-md);
+}
+
+.backup-storage {
+  margin-top: var(--space-md);
+  padding: var(--space-sm) var(--space-md);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-card);
+  background: var(--color-paper-2);
+}
+
+.backup-storage.urgent {
+  border-color: var(--color-error);
+}
+
+.backup-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-sm);
+  margin-block: var(--space-sm);
+}
+
+.backup-bar:not(:has(> :not([hidden]):not(:empty))) {
+  display: none;
+}
+
+.backup-members {
+  max-height: 40vh;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  border-block: 1px solid var(--color-rule);
+}
+
+.backup-problems {
+  padding: var(--space-sm) var(--space-md);
+  border: 1px solid var(--color-error);
+  border-radius: var(--radius-card);
+  overflow-wrap: anywhere;
+}
+
+.backup-problems ul {
+  margin: var(--space-2xs) 0 0;
+  padding-inline-start: var(--space-lg);
+}
+
+.backup-sums {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.backup-steps {
+  display: grid;
+  gap: var(--space-xs);
+  margin: 0;
+  padding-inline-start: var(--space-lg);
+}
+
+.backup-steps a {
+  color: var(--color-ink);
+  font-weight: 600;
+}
+
 /* ---------- login ---------- */
 .login {
   display: grid;

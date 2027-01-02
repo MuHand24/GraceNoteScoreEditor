@@ -6,12 +6,13 @@ import { whenText } from './review.js';
 import { makeBackup, openBackup, restoreBackup, verifyRestore } from '../data/backup.js';
 
 const GB = 1024 ** 3;
+const GUIDE = 'https://github.com/MuHand24/GraceNoteScoreEditor/blob/main/docs/SETUP.md';
 
 function formatGb(bytes) {
   const gb = bytes / GB;
-  if (gb <= 0) return '0';
-  if (gb < 0.01) return '不到 0.01';
-  return gb >= 10 ? gb.toFixed(1).replace(/\.0$/, '') : gb.toFixed(2).replace(/\.?0+$/, '');
+  if (gb <= 0) return ' 0 GB';
+  if (gb < 0.01) return '不到 0.01 GB';
+  return ` ${gb >= 10 ? gb.toFixed(1).replace(/\.0$/, '') : gb.toFixed(2).replace(/\.?0+$/, '')} GB`;
 }
 
 function backupProgressText({ stage, done, total }) {
@@ -43,7 +44,7 @@ function formatMissing(m) {
     m.members && `${m.members} 位成員`,
     m.log && `${m.log} 筆紀錄`,
   ].filter(Boolean);
-  return parts.length ? `目前這個帳號還缺：${parts.join('、')}` : '目前這個帳號已經包含這份備份裡的所有資料。';
+  return parts.length ? `這裡還沒有的：${parts.join('、')}` : '這份備份裡的資料這裡都有了。';
 }
 
 function formatRestoreLine(label, stats) {
@@ -51,7 +52,7 @@ function formatRestoreLine(label, stats) {
   if (stats.added) parts.push(`新增 ${stats.added}`);
   if (stats.skipped) parts.push(`略過 ${stats.skipped}`);
   if (stats.failed) parts.push(`失敗 ${stats.failed}`);
-  return `${label}：${parts.length ? parts.join('、') : '無變動'}`;
+  return `${label}：${parts.length ? parts.join('、') : '沒有'}`;
 }
 
 export async function show(el, ctx) {
@@ -74,7 +75,7 @@ export async function show(el, ctx) {
     const usedText = formatGb(s.used);
     if (s.limit == null) {
       replace(storageBox, h('div', { class: 'backup-storage' },
-        h('p', null, `雲端硬碟已用 ${usedText} GB`)));
+        h('p', null, `雲端硬碟已用${usedText}`)));
       return;
     }
     const ratio = s.used / s.limit;
@@ -82,9 +83,9 @@ export async function show(el, ctx) {
     const urgent = ratio >= 0.95;
     const warning = ratio >= 0.8;
     replace(storageBox, h('div', { class: `backup-storage${urgent ? ' urgent' : ''}` },
-      h('p', null, `雲端硬碟已用 ${usedText} GB，共 ${formatGb(s.limit)} GB（${pct}%）`),
-      urgent && h('p', { class: 'warn', role: 'alert' }, '空間幾乎已用滿（超過 95%），隨時可能無法存檔。請立刻下載備份並搬到另一個 Google 帳號。'),
-      !urgent && warning && h('p', { class: 'warn' }, '空間已使用超過 80%，建議先下載備份並準備搬到另一個 Google 帳號。')));
+      h('p', null, `雲端硬碟已用${usedText}，共${formatGb(s.limit)}（${pct}%）`),
+      urgent && h('p', { class: 'warn', role: 'alert' }, '空間快用完了，隨時可能存不了檔。請先下載備份，再搬到另一個帳號。'),
+      !urgent && warning && h('p', { class: 'warn' }, '空間用掉八成了，可以先下載備份，準備搬到另一個帳號。')));
   }
 
   /* ---------- 備份 ---------- */
@@ -117,10 +118,10 @@ export async function show(el, ctx) {
       downloadBlob(res.blob, res.name);
       backupStatus.textContent = '';
       replace(backupResult,
-        h('p', { role: 'status' }, `已完成備份並下載：${formatCounts(res.counts)}。`),
-        res.problems.length > 0 && h('div', { class: 'warn' },
-          h('p', null, `有 ${res.problems.length} 首歌沒有讀到，未放進備份檔：`),
-          h('ul', { class: 'plain-list' }, res.problems.map(p => h('li', null, `${p.title}：${p.what}`)))));
+        h('p', { role: 'status' }, `已下載：${formatCounts(res.counts)}`),
+        res.problems.length > 0 && h('div', { class: 'backup-problems' },
+          h('p', { class: 'warn' }, `有 ${res.problems.length} 首歌沒有讀到，不在備份檔裡：`),
+          h('ul', null, res.problems.map(p => h('li', null, `${p.title}：${p.what}`)))));
       toast('備份檔已下載');
     } catch (e) {
       if (gone) return;
@@ -160,6 +161,8 @@ export async function show(el, ctx) {
 
   async function inspectFile(file) {
     if (task) return;
+    task = { kind: 'check', abort: new AbortController() };
+    updateControls();
     opened = null;
     startRestoreBtn = null;
     replace(restoreResult);
@@ -174,8 +177,11 @@ export async function show(el, ctx) {
       renderOpened();
     } catch (e) {
       if (gone) return;
-      replace(restoreArea, h('p', { class: 'warn', role: 'alert' }, `無法開啟備份檔：${errorText(e)}`));
-      toast(`無法開啟備份檔：${errorText(e)}`, 'error');
+      if (e?.code === 'auth') return ctx.fail(e);
+      replace(restoreArea, h('p', { class: 'warn', role: 'alert' }, `這個檔案不能用：${errorText(e)}`));
+    } finally {
+      task = null;
+      updateControls();
     }
   }
 
@@ -215,15 +221,15 @@ export async function show(el, ctx) {
 
     replace(restoreArea,
       h('div', { class: 'stack' },
-        h('p', null, `備份時間：${dateStr}`),
-        h('p', null, `檔案內容：${formatCounts(backup.counts)}。`),
+        h('p', null, h('strong', null, `${dateStr} 的備份`)),
+        h('p', null, formatCounts(backup.counts)),
         h('p', { class: 'quiet' }, formatMissing(missing)),
-        backup.problems.length > 0 && h('div', { class: 'warn' },
-          h('p', null, '這個備份檔有以下異常，仍可嘗試還原其餘正常的資料：'),
-          h('ul', { class: 'plain-list' }, backup.problems.map(p => h('li', null, p)))),
+        backup.problems.length > 0 && h('div', { class: 'backup-problems', role: 'alert' },
+          h('p', { class: 'warn' }, '這個檔案不完整，其餘的可以還原：'),
+          h('ul', null, backup.problems.map(p => h('li', null, p)))),
         members.length > 0 && h('div', null,
           h('div', { class: 'backup-bar' },
-            h('strong', null, '要一併加入的成員（預設都不勾選）'),
+            h('strong', null, '要加入的成員'),
             allBtn),
           h('div', { class: 'backup-members', role: 'group', 'aria-label': '要加入的成員' }, memberRows)),
         h('div', { class: 'backup-bar' }, startRestoreBtn)));
@@ -233,11 +239,12 @@ export async function show(el, ctx) {
     if (!opened || task) return;
     const picked = [...opened.selected];
     const memberNote = picked.length
-      ? `同時會加入你勾選的 ${picked.length} 位成員（已經在名單上的人會略過）。`
-      : '你沒有勾選成員，這次不會加入新成員。';
+      ? `勾選的 ${picked.length} 位成員會加入名單，可以登入。`
+      : '沒有勾選成員，所以不會加入任何人。';
+    const broken = opened.backup.problems.length ? '這個檔案不完整，列出的那些不會還原。' : '';
     const ok = await confirmDialog(
       '開始還原備份？',
-      `還原只會補上目前缺少的資料，永遠不會覆蓋或刪除現有的樂譜、歌單、成員或紀錄。${memberNote}`,
+      `${broken}只補上這裡沒有的，現有的不會改。${memberNote}`,
       { ok: '開始還原' },
     );
     if (!ok || gone) return;
@@ -270,11 +277,11 @@ export async function show(el, ctx) {
       }
 
       const stopNote = res.stopped === 'aborted'
-        ? '已停止還原；已經寫入的資料會保留，隨時可以再試一次補完。'
+        ? '已停止。還原好的會留著，再試一次會接著補完。'
         : res.stopped === 'quota'
-          ? '雲端硬碟空間已滿，還原已停止；已經寫入的資料會保留。'
+          ? '雲端硬碟滿了，已停止。還原好的會留著，清出空間後再試一次。'
           : res.stopped === 'forbidden'
-            ? '因為沒有管理員權限，還原已停止。'
+            ? '你已經不是管理員，已停止。'
             : null;
 
       const summary = [
@@ -289,11 +296,11 @@ export async function show(el, ctx) {
 
       replace(restoreResult,
         h('div', { class: 'stack', role: 'status' },
-          stopNote ? h('p', { class: 'warn' }, stopNote) : h('p', null, '還原已完成。'),
-          h('ul', { class: 'plain-list' }, summary.map(line => h('li', null, line))),
-          res.failures.length > 0 && h('div', { class: 'warn' },
-            h('p', null, `以下 ${res.failures.length} 項失敗：`),
-            h('ul', { class: 'plain-list' }, res.failures.map(f =>
+          stopNote ? h('p', { class: 'warn' }, stopNote) : h('p', null, '還原完成。'),
+          h('ul', { class: 'backup-sums' }, summary.map(line => h('li', null, line))),
+          res.failures.length > 0 && h('div', { class: 'backup-problems' },
+            h('p', { class: 'warn' }, `${res.failures.length} 項沒有還原：`),
+            h('ul', null, res.failures.map(f =>
               h('li', null, `${f.title}${f.page !== undefined ? `（第 ${f.page + 1} 頁原圖）` : ''}：${f.what}`)))),
           needRetry && h('div', { class: 'backup-bar' },
             button('再試一次', () => runRestore(), { class: 'main' }))));
@@ -328,26 +335,25 @@ export async function show(el, ctx) {
 
   const guide = h('section', { class: 'backup-section' },
     h('h2', null, '搬到另一個 Google 帳號'),
-    h('p', { class: 'quiet' }, '原本的 Google 帳號雲端硬碟快滿了（甚至已經滿到無法存檔）時，可以照這五個步驟搬到新帳號：'),
     h('ol', { class: 'backup-steps' },
-      h('li', null, '在上面按「下載備份」，把備份檔存到自己的電腦（就算雲端硬碟已滿也能下載，因為備份只讀取、不寫入）。'),
-      h('li', null, '用新的 Google 帳號照 SETUP.md 建立新的 Apps Script 後端並部署。原本的 CLIENT_ID 和網站可以沿用；在新帳號的指令碼屬性填入 CLIENT_ID（與選填的 GEMINI_API_KEY），執行 setup 並取得新的 /exec 網址。'),
-      h('li', null, '把新的 /exec 網址填進 src/config.js 的 apiUrl，更新網站。'),
-      h('li', null, '用新的擁有者帳號登入網站，回到這個畫面選擇剛下載的備份檔並按「開始還原」（若過程中斷，再選同一個檔重跑一次就好）。'),
-      h('li', null, '逐一檢查總庫樂譜、原圖、歌單、刪除審核、成員名單與使用紀錄都沒問題之後，再去刪除舊帳號裡的 GraceNoteScoreEditor 資料夾與舊的 Apps Script 專案。')));
+      h('li', null, '下載備份，存到自己的電腦。雲端硬碟滿了也可以下載。'),
+      h('li', null, '用新帳號照 ', h('a', { href: GUIDE, target: '_blank', rel: 'noopener', 'aria-label': 'SETUP.md，在新分頁開啟' }, 'SETUP.md'), ' 的「搬到另一個 Google 帳號」建立後端，取得新網址。'),
+      h('li', null, '把新網址填進 src/config.js，更新網站。'),
+      h('li', null, '用新帳號登入，在這一頁選備份檔還原。中斷了就再做一次。'),
+      h('li', null, '樂譜、歌單和成員都檢查過，再刪掉舊帳號裡的資料。')));
 
   replace(el,
     h('div', { class: 'head' }, h('h1', null, '備份和搬移')),
     storageBox,
     h('section', { class: 'backup-section' },
-      h('h2', null, '下載完整備份'),
-      h('p', { class: 'quiet' }, '會把總庫與刪除待確認區裡的所有樂譜（含 MusicXML 和原圖）、所有每週歌單、成員名單與使用紀錄打包成一個 ZIP 檔。雲端硬碟已滿時也能執行。'),
+      h('h2', null, '備份'),
+      h('p', { class: 'quiet' }, '所有樂譜、原圖、歌單、成員和使用紀錄，存成一個檔案。'),
       backupBar,
       backupResult,
-      h('p', { class: 'warn small' }, '備份檔內含所有成員的 Email、版權樂譜、原圖與紀錄，請妥善保存在自己的電腦，不要分享或上傳到公開的地方。')),
+      h('p', { class: 'quiet' }, '裡面有大家的 email 和版權樂譜，只放在自己的電腦，不要傳給別人。')),
     h('section', { class: 'backup-section' },
-      h('h2', null, '從備份檔還原'),
-      h('p', { class: 'quiet' }, '還原只會補上缺少的資料，不會覆蓋或刪除現有的樂譜、歌單、成員或紀錄。'),
+      h('h2', null, '還原'),
+      h('p', { class: 'quiet' }, '只補上這裡沒有的，現有的不會改。'),
       h('div', { class: 'backup-bar' }, fileInput, pickFileBtn),
       restoreArea,
       restoreProgress,
@@ -357,9 +363,9 @@ export async function show(el, ctx) {
   renderStorage();
 
   return {
-    dirty: () => !!task,
+    dirty: () => !!task && task.kind !== 'check',
     async leave() {
-      if (!task) return true;
+      if (!task || task.kind === 'check') return true;
       const isB = task.kind === 'backup';
       const ok = await confirmDialog(
         isB ? '正在製作備份' : '正在還原備份',

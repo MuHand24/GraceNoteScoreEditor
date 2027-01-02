@@ -276,6 +276,69 @@ test('corrupted, truncated, foreign, newer-version and unsafe-path archives are 
   await assert.rejects(openBackup(badId), /歌曲編號/);
 });
 
+test('a damaged part is left out and named; the rest can be restored', async () => {
+  const s = await connect(createBackend());
+  for (const [id, title] of [['a1', '第一首'], ['a2', '第二首']]) {
+    await s.saveSong(makeTune(id, title));
+    await s.putOriginal(id, 0, new Blob([enc.encode('picture-' + id)], { type: 'image/png' }));
+  }
+  await s.saveWeek({ date: '2027-01-03', items: [] });
+  const made = await makeBackup(s);
+  assert.deepEqual((await openBackup(made.blob)).problems, []);
+  const files = new Map();
+  for (const [name, entry] of await openZip(made.blob)) files.set(name, await entry.bytes(20e6));
+  /** The backup with files changed: a text, or null for a file that is gone. */
+  const damaged = async changes => {
+    const all = new Map(files);
+    for (const [name, text] of Object.entries(changes)) if (text === null) all.delete(name); else all.set(name, enc.encode(text));
+    return openBackup(new Blob([zip([...all].map(([name, data]) => ({ name, data })))]));
+  };
+  const meta = JSON.parse(new TextDecoder().decode(files.get('songs/a1/meta.json')));
+
+  for (const [changes, said] of [
+    [{ 'songs/a1/meta.json': '{oops' }, '「第一首」歌曲資料損壞，不能還原'],
+    [{ 'songs/a1/meta.json': '[]' }, '「第一首」歌曲資料損壞，不能還原'],
+    [{ 'songs/a1/meta.json': null }, '「第一首」缺少歌曲資料，不能還原'],
+    [{ 'songs/a1/meta.json': JSON.stringify({ ...meta, id: 'other' }) }, '「第一首」編號不符，不能還原'],
+    [{ 'songs/a1/score.json': '{oops' }, '「第一首」樂譜損壞，不能還原'],
+    [{ 'songs/a1/score.json': null }, '「第一首」缺少樂譜，不能還原'],
+    [{ 'songs/a1/score.json': JSON.stringify({ id: 'a1', pad: 'x'.repeat(2e6) }) }, '「第一首」樂譜太大，不能還原'],
+  ]) {
+    const opened = await damaged(changes);
+    assert.deepEqual([opened.problems, opened.songs.map(x => x.id), opened.counts.originals], [[said], ['a2'], 1]);
+  }
+  for (const [name, label] of [['weeks', '歌單'], ['members', '成員名單'], ['log', '使用紀錄']]) {
+    for (const [text, said] of [['[{', '損壞'], ['{}', '損壞'], [null, '不在檔案裡']]) {
+      const opened = await damaged({ [`${name}.json`]: text });
+      assert.deepEqual([opened.problems, opened[name], opened.songs.length], [[`${label}${said}，不能還原`], [], 2]);
+    }
+  }
+  const rows = await damaged({ 'weeks.json': JSON.stringify([{ date: '2027-01-03', items: [] }, { date: 'some day' }]) });
+  assert.deepEqual([rows.weeks.length, rows.problems.includes('歌單有 1 筆損壞，不能還原')], [1, true]);
+  assert.deepEqual((await damaged({ 'songs/a1/original-0.png': null })).problems, ['「第一首」缺少第 1 頁原圖']);
+  assert.deepEqual((await damaged({ 'songs/a1/original-0.png': 'x'.repeat(10e6 + 1) })).problems, ['「第一首」第 1 頁原圖太大，不能還原']);
+  // a whole song gone without a trace: only the numbers tell
+  assert.deepEqual((await damaged(Object.fromEntries([...files.keys()].filter(n => n.startsWith('songs/a1/')).map(n => [n, null])))).problems,
+    ['備份時有 2 首歌，檔案裡只找到 1 首歌', '備份時有 2 張原圖，檔案裡只找到 1 張原圖']);
+
+  // MusicXML is only for other programs: it is made again
+  const noXml = await damaged({ 'songs/a1/score.musicxml': 'x'.repeat(3e6 + 1) });
+  assert.deepEqual(noXml.problems, []);
+  const s2 = await connect(createBackend());
+  const done = await restoreBackup(s2, noXml);
+  assert.deepEqual([done.failures, done.songs.added], [[], 2]);
+  const s3 = await connect(createBackend());
+  const part = await restoreBackup(s3, await damaged({ 'songs/a1/meta.json': '{oops', 'log.json': '[{' }));
+  assert.deepEqual([part.stopped, part.failures, part.songs.added, part.weeks.added], [null, [], 1, 1]);
+
+  // what is refused as a whole
+  await assert.rejects(damaged({ 'manifest.json': '{oops' }), /manifest/);
+  await assert.rejects(damaged({ 'manifest.json': null }), /不是 Grace Note/);
+  await assert.rejects(damaged({ 'songs/a1/original-0.pdf': 'again' }), /重複/);
+  const twice = new Blob([zip([...[...files].map(([name, data]) => ({ name, data })), { name: 'log.json', data: enc.encode('[]') }])]);
+  await assert.rejects(openBackup(twice), /重複/);
+});
+
 test('makeBackup: concurrency <= 3, retries a song that fails once, reports one that always fails, and re-reads on rev change', async () => {
   const b = createBackend();
   const setupStore = await connect(b);
@@ -362,17 +425,18 @@ test('restoreBackup: stop in the middle and go on, missing original on existing 
   // Storage full (quota) stops restore immediately and returns what was done
   const b4 = createBackend();
   let puts = 0;
-  const s4 = await connect(b4, OWNER, req => {
-    if (req.action === 'putOriginal' && ++puts === 2) {
-      return { ok: false, error: { code: 'quota', message: '雲端硬碟空間已滿' } };
-    }
-    return undefined;
-  });
+  const s4 = await connect(b4, OWNER, req => { if (req.action === 'putOriginal' && ++puts === 2) b4.state.readOnly = true; });
   const rQuota = await restoreBackup(s4, opened);
   assert.equal(rQuota.stopped, 'quota');
   assert.equal(rQuota.songs.added, 2);
   assert.equal(rQuota.originals.added, 1);
   assert.equal(rQuota.weeks.added, 0);
+  assert.match(rQuota.error.message, /雲端硬碟空間已滿/);
+  assert.equal(puts, 2);
+  // with room again the same file finishes it
+  b4.state.readOnly = false;
+  const rest = await restoreBackup(s4, opened);
+  assert.deepEqual([rest.stopped, rest.failures, rest.songs, rest.originals], [null, [], { added: 2, skipped: 2, failed: 0 }, { added: 3, skipped: 1, failed: 0 }]);
 
   // auth failure stops restore cleanly
   const b5 = createBackend();

@@ -931,7 +931,8 @@ test('log: week, member, song lifecycle, export, backup, pagination without full
   assert.equal(log.action, 'member.edit');
   assert.ok(log.detail.includes('敬拜團成員→管理員') && log.detail.includes('開啟編輯樂譜'), log.detail);
   assert.equal(code(w.post({ action: 'removeMember', session: w.admin, email: 'm2@example.com' })), 'ok');
-  assert.equal(w.post({ action: 'listLog', session: w.admin, limit: 1 }).data.entries[0].action, 'member.remove');
+  log = w.post({ action: 'listLog', session: w.admin, limit: 1 }).data.entries[0];
+  assert.deepEqual([log.action, log.detail], ['member.remove', '']);
 
   // logExport: formats, server titles, unknown skipped, long list shortened, validation
   assert.equal(code(w.post({ action: 'logExport', session: w.member, format: 'pdf', songs: ['s1', 'unknown_id', 's2'] })), 'ok');
@@ -943,7 +944,15 @@ test('log: week, member, song lifecycle, export, backup, pagination without full
   assert.equal(code(w.post({ action: 'logExport', session: w.member, format: 'musicxml', songs: ['s1'] })), 'ok');
   log = w.post({ action: 'listLog', session: w.admin, limit: 1 }).data.entries[0];
   assert.equal(log.target, 's1');
-  assert.equal(log.detail, 'MusicXML：詩歌1');
+  assert.deepEqual([log.title, log.detail], ['詩歌1', 'MusicXML']);
+
+  // one song of a week is still that song; the week stands in the detail, with its year when that is not this one
+  const year = new Date().getFullYear();
+  for (const [week, want] of [[`${year}-02-07`, '2 月 7 日的歌單'], [`${year - 1}-02-08`, `${year - 1} 年 2 月 8 日的歌單`]]) {
+    assert.equal(code(w.post({ action: 'logExport', session: w.member, format: 'pdf', songs: ['s1'], week })), 'ok');
+    log = w.post({ action: 'listLog', session: w.admin, limit: 1 }).data.entries[0];
+    assert.deepEqual([log.target, log.title, log.detail], ['s1', '詩歌1', `PDF，${want}`]);
+  }
 
   assert.equal(code(w.post({ action: 'logExport', session: w.member, format: 'share', songs: ['s1', 's2', 's3', 's4', 's5', 's6'], week: '2027-02-14' })), 'ok');
   log = w.post({ action: 'listLog', session: w.admin, limit: 1 }).data.entries[0];
@@ -959,7 +968,7 @@ test('log: week, member, song lifecycle, export, backup, pagination without full
 
   // logBackup
   assert.equal(code(w.post({ action: 'logBackup', session: w.admin, kind: 'backup', counts: { songs: 6, weeks: 1, members: 2 } })), 'ok');
-  assert.equal(w.post({ action: 'listLog', session: w.admin, limit: 1 }).data.entries[0].action, 'backup.make');
+  assert.equal(w.post({ action: 'listLog', session: w.admin, limit: 1 }).data.entries[0].detail, '6 首歌、1 份歌單、2 位成員');
   assert.equal(code(w.post({ action: 'logBackup', session: w.admin, kind: 'restore', counts: { songs: 6, weeks: 1, members: 2 } })), 'ok');
   assert.equal(w.post({ action: 'listLog', session: w.admin, limit: 1 }).data.entries[0].action, 'backup.restore');
   assert.equal(code(w.post({ action: 'logBackup', session: w.admin, kind: 'other', counts: { songs: 0, weeks: 0, members: 0 } })), 'bad');
@@ -1008,6 +1017,54 @@ test('log: week, member, song lifecycle, export, backup, pagination without full
   for (const line of w.logs) {
     assert.ok(!line.includes(OWNER) && !line.includes('member@example.com') && !line.includes('機密標題') && !line.includes('新名稱'), line);
   }
+});
+
+test('a full Drive is told as such, and a daily limit is not', () => {
+  const w = world();
+  assert.equal(code(w.post(save(w.admin, score('s1', { title: '詩歌1' })))), 'ok');
+  const again = () => w.post(save(w.admin, score('s1', { title: '改過' }), 1));
+  w.state.readOnly = true;
+  assert.deepEqual(again().error, { code: 'quota', message: '雲端硬碟空間已滿，沒有存檔' });
+  assert.equal(code(w.post({ action: 'saveWeek', session: w.admin, week: { date: '2027-01-03', items: [] } })), 'quota');
+  assert.equal(code(w.post({ action: 'getSong', session: w.admin, id: 's1' })), 'ok');
+  // in another language: by the room that is left
+  w.state.refusal = 'Limite de stockage atteinte';
+  assert.equal(code(again()), 'bad');
+  w.state.storageUsed = () => 15 * 1024 ** 3 - 20;
+  assert.equal(code(again()), 'quota');
+  w.state.storageLimit = () => { throw new Error('not now'); };
+  assert.equal(code(again()), 'bad');
+  w.state.refusal = 'Service invoked too many times for one day: drive';
+  assert.equal(code(again()), 'bad');
+});
+
+test('a save cut off half way leaves no song without its files, no stray files and the old score', () => {
+  const w = world();
+  assert.equal(code(w.post(save(w.admin, score('s1', { title: '舊的' })))), 'ok');
+  const kept = () => [...w.files.values()].filter(f => f.blob && !f.trashed).length, files = kept();
+  const get = () => w.post({ action: 'getSong', session: w.admin, id: 's1' }).data;
+  const image = { action: 'putOriginal', session: w.admin, id: 's1', page: 0, mime: 'image/png', data: 'AAAA' };
+  const moved = { action: 'importSong', session: w.admin, score: score('s2'), musicxml: '<a/>', meta: { rev: 1, updatedAt: '2027-01-01T00:00:00.000Z', removedAt: '', removedBy: '' } };
+  for (const [request, writes] of [[save(w.admin, score('s2')), 3], [moved, 3], [image, 2]]) {
+    for (let n = 0; n < writes; n++) {
+      w.state.writesLeft = n;
+      assert.equal(code(w.post(request)), 'quota', `${request.action} after ${n}`);
+      w.state.writesLeft = null;
+      assert.deepEqual([kept(), w.post({ action: 'listSongs', session: w.admin }).data.map(s => s.id)], [files, ['s1']], `${request.action} after ${n}`);
+    }
+  }
+  assert.deepEqual(w.post({ action: 'getOriginals', session: w.admin, id: 's1' }).data, []);
+  // an edit: the third write is the one that puts the score back
+  w.state.writesLeft = 0;
+  assert.equal(code(w.post(save(w.admin, score('s1', { title: '新的' }), 1))), 'quota');
+  w.state.writesLeft = null;
+  assert.deepEqual([get().score.title, get().meta.rev], ['舊的', 1]);
+  const xml = [...w.files.values()].find(f => f.blob?.getName() === 's1.musicxml'), set = xml.setContent;
+  xml.setContent = () => { throw new Error('Drive storage quota exceeded'); };
+  assert.equal(code(w.post(save(w.admin, score('s1', { title: '新的' }), 1))), 'quota');
+  xml.setContent = set;
+  assert.deepEqual([get().score.title, get().meta.rev], ['舊的', 1]);
+  assert.equal(code(w.post(save(w.admin, score('s1', { title: '新的' }), 1))), 'ok');
 });
 
 test('old sheet without name column and log tab works without running setup()', () => {

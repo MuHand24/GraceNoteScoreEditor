@@ -156,6 +156,12 @@ test('with the backend before this: no names or log, and a week is not deleted f
   assert.equal(member.store.user.named, undefined);
   assert.equal(canReview(admin.store), true);
   assert.equal(canDeleteWeek(admin.store), false);
+  await admin.store.saveWeek({ date: DATE, items: [] });
+  await admin.store.deleteWeek(DATE);
+  assert.deepEqual(await admin.store.listWeeks({ fresh: true }), []);
+  await refused(admin.store.listRemovedWeeks(), 'bad');
+  // the flag and the name are not known there
+  assert.equal((await admin.store.saveMember({ email: 'x@example.com', role: 'member', name: '甲', existing: true })).email, 'x@example.com');
   const store = (shared, log, perms) => ({ capabilities: { shared, log }, user: { role: 'member', perms } });
   assert.deepEqual([canDeleteWeek(store(false, false)), canDeleteWeek(store(true, true, ['week'])), canDeleteWeek(store(true, true, ['edit']))], [true, true, false]);
 });

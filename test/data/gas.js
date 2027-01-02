@@ -27,18 +27,22 @@ export function createBackend({ props = {}, setup = true } = {}) {
   const state = {
     gemini: () => ({ code: 200, body: { candidates: [{ content: { parts: [{ text: '{"ok":1}' }] } }] } }),
     locked: false,
-    readOnly: false,
+    readOnly: false, // every write refused, as on a full Drive
+    writesLeft: null, // a number: that many more succeed (moving to the trash always does)
+    refusal: 'Drive storage quota exceeded',
     storageUsed: () => 1024 * 1024,
     storageLimit: () => 15 * 1024 * 1024 * 1024,
   };
-  const checkWrite = () => { if (state.readOnly) throw new Error('Drive storage quota exceeded'); };
+  const checkWrite = () => {
+    if (state.readOnly || state.writesLeft !== null && state.writesLeft-- <= 0) throw new Error(state.refusal);
+  };
 
   const makeFile = blob => {
     const file = {
       id: randomUUID(), blob, trashed: false, parent: null,
       getId: () => file.id, getBlob: () => file.blob,
       setContent: text => { checkWrite(); file.blob = fakeBlob(text, file.blob.getContentType(), file.blob.getName()); return file; },
-      setTrashed: v => { checkWrite(); file.trashed = v; return file; },
+      setTrashed: v => { if (state.readOnly) checkWrite(); file.trashed = v; return file; },
       moveTo: folder => { checkWrite(); file.parent = folder.getId(); return file; },
     };
     files.set(file.id, file);

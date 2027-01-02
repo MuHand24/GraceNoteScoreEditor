@@ -1,7 +1,7 @@
-// The shared mode without Google, for development: node tools/serve-shared.js [port] [--old | --api2]
+// The shared mode without Google, for development: node tools/serve-shared.js [port] [--old | --api2] [--full]
 // Serves this folder with the real backend/Code.gs run in memory (test/data/gas.js). Open http://localhost:<port>/ and
 // choose who to be, or go to /as/<email>. Everything is made up and forgotten when the server stops.
-// --old answers like a backend from before the permissions, --api2 like one from before names, log and backup. Only the answers of this server differ: no file is changed.
+// --old answers like a backend from before the permissions, --api2 like one from before names, log and backup; --full refuses every write, like a full Drive. Only the answers of this server differ: no file is changed.
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, sep, dirname } from 'node:path';
@@ -58,6 +58,7 @@ function fill() {
   must({ action: 'saveWeek', session, week: { date: sunday(0), items: [item(0, 'C'), item(1, 'A'), item(2, 'D')], rev: 0 } });
 }
 fill();
+if (args.includes('--full')) Object.assign(real.state, { readOnly: true, storageUsed: () => 14.9 * 1024 ** 3 });
 
 /* ---------- what this server answers differently from the files ---------- */
 

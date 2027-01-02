@@ -58,7 +58,9 @@ const ctx = {
   fail(e, what) {
     console.error(e);
     if (e?.code === 'auth') { showLogin(errorText(e)); return; }
-    toast(what ? `${what}：${errorText(e)}` : errorText(e), 'error');
+    // an admin can do something about a full Drive (the AI has a quota of its own)
+    const help = e?.code === 'quota' && /雲端硬碟/.test(e.message) && allowed('backup') ? '。可以到「管理」的「備份和搬移」搬到另一個帳號' : '';
+    toast(`${what ? `${what}：` : ''}${errorText(e)}${help}`, 'error');
   },
   signedIn() {
     // an expired session keeps the queue for the same person, never for another one
