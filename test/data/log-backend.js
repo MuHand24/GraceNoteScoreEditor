@@ -79,7 +79,9 @@ export function logBackend(backend) {
         if (i < 0) return no('bad', '這份歌單不在刪除待確認清單裡');
         const { date, items } = lists[i];
         if (action === 'restoreWeek' && weekOf(date)) return no('conflict', '這一天已經有新的歌單');
-        const week = action === 'restoreWeek' ? data({ action: 'saveWeek', week: { date, items, rev: 0 } }) : null;
+        // written by hand first: a song of the list may be gone by now, and one that was in it may stay
+        if (action === 'restoreWeek') backend.sheet('weeks').appendRow([`'${date}`, `'${JSON.stringify(items)}`, 1]);
+        const week = action === 'restoreWeek' ? data({ action: 'saveWeek', week: { date, items, rev: 1 } }) : null;
         lists.splice(i, 1);
         write(action === 'restoreWeek' ? 'week.restore' : 'week.purge', date, date, `${items.length} 首歌`);
         return ok(week);

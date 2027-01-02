@@ -342,7 +342,61 @@ button[aria-busy="true"]:disabled {
   display: none;
 }
 
-/* how many songs wait in 刪除審核 */
+/* the person's own menu: a long name is cut off */
+.account {
+  min-width: 44px;
+  max-width: 14em;
+}
+
+.account-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account .icon {
+  flex: none;
+}
+
+/* between the admin's pages */
+.admin-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-lg);
+  padding-top: var(--space-md);
+}
+
+.admin-nav a {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2xs);
+  min-height: 44px;
+  color: var(--color-muted);
+  text-decoration: none;
+  white-space: nowrap;
+  border-bottom: 3px solid transparent;
+}
+
+.admin-nav a:hover,
+.admin-nav a[aria-current] {
+  color: var(--color-ink);
+}
+
+.admin-nav a[aria-current] {
+  border-bottom-color: var(--color-ink);
+  font-weight: 600;
+}
+
+.admin-nav + .view {
+  padding-top: var(--space-lg);
+}
+
+.name-note {
+  margin-top: var(--space-xs);
+}
+
+/* how many songs and weeks wait in 刪除審核 */
 .waiting {
   display: inline-flex;
   align-items: center;
@@ -1102,20 +1156,26 @@ dialog p {
     text-underline-offset: 8px;
   }
 
-  /* an admin has four links here, and all have to fit at 320 */
-  @media (max-width: 22.5rem) {
-    .top > .container:has(.adm-link) {
-      gap: 0;
-    }
+  /* all four in one line, at 320 too */
+  .admin-nav {
+    gap: 0 var(--space-sm);
+    padding-top: var(--space-xs);
+    font-size: var(--text-sm);
+  }
 
-    .top > .container:has(.adm-link) .mark {
-      font-size: var(--text-md);
-    }
+  /* the name takes what the rest leaves */
+  .top .end {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
 
-    .top .end:has(.adm-link) .btn {
-      min-width: 44px;
-      padding: 0;
-    }
+  .top .adm-link {
+    flex: none;
+    margin-right: var(--space-2xs);
+  }
+
+  .top .account {
+    flex: 0 1 auto;
   }
 
   /* on the corner of its link: beside it there is no room at 320 */

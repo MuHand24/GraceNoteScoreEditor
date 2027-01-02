@@ -2,7 +2,7 @@
 import config from './config.js';
 import { createStore } from './data/store.js';
 import { h, icon, replace } from './ui/dom.js';
-import { toast, closeOverlays, confirmDialog, errorText } from './ui/widgets.js';
+import { toast, closeOverlays, confirmDialog, errorText, openMenu } from './ui/widgets.js';
 import { entryNumber } from './ui/logic.js';
 import * as login from './ui/login.js';
 import * as importPage from './ui/import.js';
@@ -12,18 +12,26 @@ import * as exporter from './ui/export.js';
 import * as library from './ui/library.js';
 import * as members from './ui/members.js';
 import * as review from './ui/review.js';
+import * as logPage from './ui/log.js';
+import * as backup from './ui/backup.js';
+import { changeName, offerName, mayOfferName } from './ui/name.js';
 import { can, canReview } from './data/permissions.js';
 import * as reader from './ui/read.js';
 
-// in the order of the menu; `perm`, `roles` and `when` say for whom; `admin` ones are links in the top bar on phones; `hidden` routes are not in it, `bare` pages lay out their own width
+const isAdmin = store => store.user?.role === 'admin', hasLog = store => isAdmin(store) && store.capabilities.log;
+
+// in the order of the menu; `perm` and `when` say for whom; the `admin` ones share the entry 管理, with links between them;
+// `hidden` routes are not in the menu, `bare` pages lay out their own width
 const ROUTES = {
   week: { page: week, label: '歌單', icon: 'calendar' },
   edit: { page: editor, label: '編輯', icon: 'music', perm: 'edit' },
   export: { page: exporter, label: '匯出', icon: 'pdf' },
   library: { page: library, label: '總庫', icon: 'library' },
   import: { page: importPage, label: '匯入', icon: 'upload', perm: 'import' },
-  members: { page: members, label: '成員', icon: 'people', roles: ['admin'], shared: true, admin: true },
-  review: { page: review, label: '刪除審核', short: '審核', icon: 'trash', when: canReview, admin: true },
+  members: { page: members, label: '成員', when: store => isAdmin(store) && store.capabilities.shared, admin: true },
+  review: { page: review, label: '刪除審核', when: canReview, admin: true },
+  log: { page: logPage, label: '使用紀錄', when: hasLog, admin: true },
+  backup: { page: backup, label: '備份和搬移', when: hasLog, admin: true },
   read: { page: reader, label: '看譜', hidden: true, bare: true },
 };
 
@@ -34,6 +42,7 @@ let current = null, currentHash = null, sequence = 0, main = null;
 let currentIndex = -1, before = null, asking = null, returning = false;
 let stale = false; // the menu is older than what the person may do now
 let account = null; // who was signed in last: the import queue is theirs
+let nameOffered = false; // once after each sign-in
 
 const ctx = {
   store, config,
@@ -56,6 +65,7 @@ const ctx = {
     const email = store.user?.email;
     if (account !== null && account !== email) importPage.clear();
     account = email;
+    nameOffered = false;
     shell(); route(); store.warm?.();
   },
 };
@@ -64,13 +74,14 @@ store.onExpired?.(e => { if (main && !current?.dirty?.()) showLogin(errorText(e)
 
 const allowed = name => {
   const r = ROUTES[name];
-  return r && (!r.roles || r.roles.includes(store.user?.role)) && (!r.perm || can(store.user, r.perm)) && (!r.when || r.when(store));
+  return r && (!r.perm || can(store.user, r.perm)) && (!r.when || r.when(store));
 };
 
 /** An admin has changed what this person may do: the menu and the screen follow, but never over unsaved work. */
 store.onChange?.(names => {
   if (!main) return;
-  if (names.includes('removed')) countWaiting();
+  if (names.includes('removed') || names.includes('removedWeeks')) countWaiting();
+  if (names.includes('name')) for (const b of root.querySelectorAll('.account')) showName(b);
   if (!names.includes('user')) return;
   stale = true;
   // imports would go on behind a page that can no longer be opened
@@ -90,35 +101,68 @@ function parse() {
 
 const toneLabel = () => globalThis.tone?.night ? '淺色' : '深色'; // the one you switch to
 
+/** The person's name on its button, cut off where there is no room: screen readers and the menu have it in full. */
+function showName(button) {
+  const name = store.user?.name || store.user?.email || '帳號';
+  button.setAttribute('aria-label', `${name}，帳號選單`);
+  replace(button, h('span', { class: 'account-name' }, name), icon('chevron', 16));
+}
+
+function accountMenu(e) {
+  const box = e.currentTarget.getBoundingClientRect();
+  openMenu(box.right - 220, box.bottom + 2, store.user?.name || store.user?.email || '帳號', [
+    store.capabilities.log && { label: '改我的名字', run: () => changeName(ctx) },
+    { label: toneLabel(), run: () => globalThis.tone?.toggle() },
+    '-',
+    { label: '登出', run: signOut },
+  ], e.currentTarget);
+}
+
+function endOfBar() {
+  if (!store.capabilities.shared) return h('button', { type: 'button', class: 'btn plain', onclick: e => { globalThis.tone?.toggle(); e.currentTarget.textContent = toneLabel(); } }, toneLabel());
+  const button = h('button', { type: 'button', class: 'btn plain account', 'aria-haspopup': 'menu', onclick: accountMenu });
+  showName(button);
+  return button;
+}
+
+const waiting = () => h('span', { class: 'waiting', hidden: true });
+const adminPages = () => Object.entries(ROUTES).filter(([name, r]) => r.admin && allowed(name));
+
+/** The links between the admin's pages, above each of them. */
+function adminLinks(current) {
+  const pages = adminPages();
+  return pages.length > 1 && h('nav', { class: 'admin-nav container', 'aria-label': '管理' }, pages.map(([name, r]) =>
+    h('a', { href: `#/${name}`, 'aria-current': name === current ? 'page' : null }, r.label, name === 'review' && waiting())));
+}
+
 function shell() {
-  const shown = Object.entries(ROUTES).filter(([name, r]) => !r.hidden && allowed(name) && (!r.shared || store.capabilities.shared));
-  const link = ([name, r]) => h('a', { href: `#/${name}`, class: r.admin ? 'adm' : null, 'data-route': name }, icon(r.icon), r.label, name === 'review' && waiting());
-  const waiting = () => h('span', { class: 'waiting', hidden: true });
+  const shown = Object.entries(ROUTES).filter(([name, r]) => !r.hidden && !r.admin && allowed(name));
+  const link = ([name, r]) => h('a', { href: `#/${name}`, 'data-route': name }, icon(r.icon), r.label);
+  const admin = name => adminPages().length > 0 && h('a', { class: name, href: '#/members', 'data-route': 'admin' }, '管理', waiting());
   stale = false;
   main = h('main', { id: 'main', tabindex: '-1' });
   replace(root,
     h('header', { class: 'top' }, h('div', { class: 'container' },
       h('a', { class: 'mark', href: '#/week' }, 'Grace Note'),
-      h('nav', { class: 'nav', 'aria-label': '主選單' }, shown.map(link)),
+      h('nav', { class: 'nav', 'aria-label': '主選單' }, shown.map(link), admin('adm')),
       h('div', { class: 'end' },
-        // phones: the admin's pages are not among the tabs
-        shown.filter(([, r]) => r.admin).map(([name, r]) => h('a', { class: 'btn plain adm-link', href: `#/${name}`, 'data-route': name, 'aria-label': r.short && r.label }, r.short ?? r.label, name === 'review' && waiting())),
-        h('button', { type: 'button', class: 'btn plain', onclick: e => { globalThis.tone?.toggle(); e.currentTarget.textContent = toneLabel(); } }, toneLabel()),
-        store.capabilities.shared && h('button', { type: 'button', class: 'btn plain', onclick: signOut }, '登出')))),
+        // phones: 管理 is not among the tabs
+        admin('btn plain adm-link'), endOfBar()))),
     !store.capabilities.shared && h('p', { class: 'local-note' }, '單機模式：資料只存在這個瀏覽器裡。'),
     main);
 }
 
-/** How many songs wait in 刪除審核, beside its links. */
+/** How many songs and weeks wait in 刪除審核, beside its links. */
 async function countWaiting() {
   if (!canReview(store)) return;
   let n;
-  try { n = (await store.listRemoved()).length; } catch { return; } // the page itself says what is wrong
+  try {
+    const [songs, weeks] = await Promise.all([store.listRemoved(), store.capabilities.log ? store.listRemovedWeeks() : []]);
+    n = songs.length + weeks.length;
+  } catch { return; } // the page itself says what is wrong
   for (const mark of root.querySelectorAll('.waiting')) {
     mark.hidden = !n;
-    replace(mark, String(n), h('span', { class: 'sr' }, ' 首等待確認'));
-    const link = mark.closest('a');
-    if (link.classList.contains('adm-link')) link.setAttribute('aria-label', n ? `${ROUTES.review.label}，${n} 首等待確認` : ROUTES.review.label);
+    replace(mark, String(n), h('span', { class: 'sr' }, ' 件刪除等待確認'));
   }
 }
 
@@ -203,16 +247,17 @@ async function route() {
   current = null;
   currentHash = location.hash;
   closeOverlays();
-  const inMenu = name !== 'read' ? name : query.get('from') === 'review' && allowed('review') ? 'review' : query.get('week') ? 'week' : 'library';
+  const from = query.get('from');
+  const inMenu = ROUTES[name].admin || name === 'read' && ROUTES[from]?.admin && allowed(from) ? 'admin' : name !== 'read' ? name : query.get('week') ? 'week' : 'library';
   for (const a of root.querySelectorAll('[data-route]')) {
     if (a.dataset.route === inMenu) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   }
-  countWaiting();
   screen(name === 'read', name === 'edit' && !!id);
   // a page whose data is cached is complete before the next paint: only a slow one says it is loading
   const holder = h('div', { class: `page p-${name}${ROUTES[name].bare ? '' : ' view container'}` });
-  replace(main, holder);
+  replace(main, ROUTES[name].admin && adminLinks(name), holder);
+  countWaiting();
   const slow = setTimeout(() => { if (!holder.firstChild) holder.append(h('p', { class: 'busy', role: 'status' }, '載入中…')); }, 150);
   document.title = `${ROUTES[name].label}，Grace Note`;
   window.scrollTo(0, 0);
@@ -231,6 +276,10 @@ async function route() {
   } finally {
     clearTimeout(slow);
   }
+  // never over work that is not saved: then the next screen asks
+  if (nameOffered || !main || turn !== sequence || !mayOfferName(ctx) || current?.dirty?.() || importPage.unsaved() || document.querySelector('dialog[open], .menu')) return;
+  nameOffered = true;
+  offerName(ctx);
 }
 
 async function start() {
