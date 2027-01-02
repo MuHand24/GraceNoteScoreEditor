@@ -1,5 +1,6 @@
 // Memory cache over the remote store: pages show what is here at once and are told when the server differs.
 // Nothing is written to the device (access is limited to the member list); it all goes on sign-out and on a refusal.
+import { StoreError } from './errors.js';
 import { upgradeScore } from '../core/credits.js';
 import { tidyCurves } from '../core/curves.js';
 
@@ -54,7 +55,13 @@ export function createCachedStore(remote, deps = {}) {
     const who = owner, before = JSON.stringify(remote.user);
     try {
       const user = await remote.restore();
-      if (owner === who && user && JSON.stringify(user) !== before) notify('user');
+      if (owner !== who) return;
+      if (!user) { // off the list, or the session is over
+        clear();
+        owner = null;
+        const e = new StoreError('auth', '這個帳號目前不能使用，請重新登入');
+        for (const fn of [...expired]) fn(e);
+      } else if (JSON.stringify(user) !== before) notify('user');
     } catch { /* the next refusal asks again */ } finally { checking = false; }
   }
 
@@ -238,7 +245,7 @@ export function createCachedStore(remote, deps = {}) {
 
     /** fn(names) when 'songs', 'weeks', 'members' or 'removed' differ from what was given out, or 'user' may do other things. -> unsubscribe */
     onChange(fn) { changed.add(fn); return () => changed.delete(fn); },
-    /** fn(error) when a background request finds the session gone. -> unsubscribe */
+    /** fn(error) when a request of the store's own finds the session gone. -> unsubscribe */
     onExpired(fn) { expired.add(fn); return () => expired.delete(fn); },
     warm,
 

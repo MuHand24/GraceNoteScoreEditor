@@ -2,6 +2,7 @@
 import { h, replace } from './dom.js';
 import { field, select, busy, confirmDialog, toast, empty, whenCalm, keepPlace } from './widgets.js';
 import { PERMS, ALL_PERMS } from '../data/permissions.js';
+import { memberChanges } from './turns.js';
 
 const ROLES = [['member', '敬拜團成員'], ['admin', '管理員']];
 
@@ -11,15 +12,19 @@ export async function show(el, ctx) {
     return;
   }
   const ticks = ctx.store.capabilities.review; // an older backend knows no permissions
-  let ready = false, saving = 0, turn = Promise.resolve();
-  const calm = whenCalm(el, refresh, () => !ready || saving > 0);
+  let ready = false;
+  // after the last change what is on screen becomes what is stored, also when it failed
+  const changes = memberChanges(ctx.store, async () => {
+    try { people = await ctx.store.listMembers(); } catch { /* as it was */ }
+    if (!changes.busy && el.isConnected) keepPlace(list, draw);
+  });
+  const calm = whenCalm(el, refresh, () => !ready || changes.busy);
   const off = ctx.store.onChange?.(names => { if (names.includes('members')) calm.run(); });
   const stop = () => { calm.stop(); off?.(); };
   let people;
   try { people = await ctx.store.listMembers(); } catch (e) { stop(); throw e; }
   const list = h('section', { class: 'member-list', 'aria-label': '成員名單' });
 
-  const reload = async () => { people = await ctx.store.listMembers(); keepPlace(list, draw); };
   async function refresh() {
     let next;
     try { next = await ctx.store.listMembers(); } catch { return; }
@@ -28,20 +33,11 @@ export async function show(el, ctx) {
     people = next;
     keepPlace(list, draw);
   }
-  /** Changes are saved one after another; the list is drawn again when the last of them is through. */
-  function save(member, done) {
-    saving++;
-    const saved = turn.then(async () => {
-      try { await ctx.store.saveMember(member); } catch (e) { ctx.fail(e); return false; }
-      toast(done);
-      return true;
-    }).then(async ok => {
-      // after a failure what is ticked goes back to what is stored
-      if (!--saving) try { await reload(); } catch { keepPlace(list, draw); }
-      return ok;
-    });
-    turn = saved;
-    return saved;
+  /** -> true when it is stored */
+  async function save(member, done) {
+    try { if (!await changes.save(member)) return false; } catch (e) { ctx.fail(e); return false; }
+    toast(done);
+    return true;
   }
 
   /** The four boxes. `onPick(perms)` with all that are ticked then. */
@@ -54,19 +50,26 @@ export async function show(el, ctx) {
   function row(p) {
     const mine = p.email === ctx.user.email, admin = p.role === 'admin';
     const role = select(ROLES, p.role, { 'aria-label': `${p.email} 的角色`, disabled: mine });
-    role.addEventListener('change', () => save({ email: p.email, role: role.value }, '角色已更新'));
-    const perms = ticks && boxes(admin ? ALL_PERMS : p.perms ?? ALL_PERMS, { disabled: mine || admin, onPick: picked => save({ email: p.email, role: p.role, perms: picked }, '權限已更新') });
-    return h('tr', null,
+    // the role as it stands in the select: the stored one may be about to change
+    const perms = ticks && boxes(admin ? ALL_PERMS : p.perms ?? ALL_PERMS, { disabled: mine || admin, onPick: picked => save({ email: p.email, role: role.value, perms: picked }, '權限已更新') });
+    role.addEventListener('change', () => {
+      if (role.value === 'admin' && perms) perms.set(true);
+      save({ email: p.email, role: role.value }, '角色已更新');
+    });
+    const tr = h('tr', null,
       h('th', { scope: 'row' }, p.email), h('td', null, role),
       perms && h('td', { class: 'member-perms' }, h('div', { role: 'group', 'aria-label': `${p.email} 可以做的事` }, perms.rows,
         admin && h('p', { class: 'quiet' }, '管理員可以做所有的事'))),
       h('td', { class: 'end' }, mine ? h('span', { class: 'quiet' }, '你') : h('button', { type: 'button', class: 'link danger', 'aria-label': `移除 ${p.email}`, onclick: async e => {
         const b = e.currentTarget;
         if (!await confirmDialog('移除成員？', `${p.email} 之後就不能登入。`, { ok: '移除', danger: true })) return;
+        if (changes.isLeaving(p.email)) return;
+        for (const control of tr.querySelectorAll('input, select')) control.disabled = true;
         busy(b, async () => {
-          try { await ctx.store.removeMember(p.email); toast('已移除'); await reload(); } catch (err) { ctx.fail(err); }
+          try { await changes.remove(p.email); toast('已移除'); } catch (err) { ctx.fail(err); }
         });
       } }, '移除')));
+    return tr;
   }
 
   function draw() {

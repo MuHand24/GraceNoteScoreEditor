@@ -1,7 +1,8 @@
 // 刪除審核 (admin only): songs someone has deleted wait here until an admin deletes them for real or puts them back.
 import { h, replace } from './dom.js';
-import { busy, button, confirmDialog, toast, empty, whenCalm, keepPlace } from './widgets.js';
+import { button, confirmDialog, toast, empty, whenCalm, keepPlace } from './widgets.js';
 import { dateLabel, isoDate } from './logic.js';
+import { inTurns } from './turns.js';
 
 /** The Sundays from `today` on whose list has the song. */
 export const weeksWith = (weeks, id, today) =>
@@ -15,8 +16,10 @@ export function whenText(iso) {
 }
 
 export async function show(el, ctx) {
-  let ready = false, working = 0;
-  const calm = whenCalm(el, refresh, () => !ready || working > 0);
+  let ready = false, place = 0;
+  const deciding = new Set(); // ids under way, one after another
+  const turns = inTurns(settle);
+  const calm = whenCalm(el, refresh, () => !ready || turns.busy);
   const off = ctx.store.onChange?.(names => { if (names.includes('removed') || names.includes('weeks')) calm.run(); });
   const stop = () => { calm.stop(); off?.(); };
   const load = () => Promise.all([ctx.store.listRemoved(), ctx.store.listWeeks()]);
@@ -34,32 +37,44 @@ export async function show(el, ctx) {
     keepPlace(list, draw);
   }
 
-  /** Decide about a song; the answer of the server is what is shown then, also when another admin was faster. */
-  async function decide(song, pressed, work, done, what) {
-    working++;
+  /** After the last decision: what the server says now, also when another admin was faster. */
+  async function settle() {
+    try { [songs, weeks] = await load(); } catch { /* without those decided here */ }
+    if (turns.busy || !el.isConnected) return;
+    const at = document.activeElement, kept = list.contains(at) ? at.getAttribute('aria-label') : null;
+    const elsewhere = at && at !== document.body && !list.contains(at);
+    draw();
+    if (elsewhere) return;
+    const same = kept && [...list.querySelectorAll('a, button')].find(b => b.getAttribute('aria-label') === kept);
+    // where the decided song was there is now the next one
+    const rows = list.querySelectorAll('.review-item');
+    (same || rows[Math.min(place, rows.length - 1)]?.querySelector('a') || title).focus({ preventScroll: true });
+  }
+
+  async function decide(song, work, done, what) {
+    if (deciding.has(song.id)) return;
+    deciding.add(song.id);
+    place = Math.max(0, songs.findIndex(s => s.id === song.id));
+    for (const b of list.querySelectorAll('button')) if (b.dataset.song === song.id) { b.disabled = true; b.setAttribute('aria-busy', 'true'); }
     try {
-      await busy(pressed, async () => {
-        try { await work(); toast(done); } catch (e) { ctx.fail(e, what); }
+      await turns.run(async () => {
+        try {
+          await work();
+          songs = songs.filter(s => s.id !== song.id);
+        } finally { deciding.delete(song.id); }
       });
-      const at = songs.findIndex(s => s.id === song.id);
-      try { [songs, weeks] = await load(); } catch { return; }
-      if (!el.isConnected) return;
-      draw();
-      // its buttons are gone: on to the song now in its place
-      const rows = list.querySelectorAll('.review-item');
-      (rows[Math.min(at, rows.length - 1)]?.querySelector('a') ?? title).focus({ preventScroll: true });
-    } finally { working--; }
+      toast(done);
+    } catch (e) { ctx.fail(e, what); }
   }
 
   function row(song) {
     const name = song.title || '未命名', dates = weeksWith(weeks, song.id, isoDate(new Date()));
     const planned = dates.length ? `排在 ${dates.map(dateLabel).join('、')}的歌單裡` : null;
-    const restore = button('還原', e => decide(song, e.currentTarget, () => ctx.store.restoreSong(song.id), `「${name}」已放回總庫`, '還原失敗'), { 'aria-label': `還原 ${name}` });
-    const purge = button('確認刪除', async e => {
-      const pressed = e.currentTarget;
+    const restore = button('還原', () => decide(song, () => ctx.store.restoreSong(song.id), `「${name}」已放回總庫`, '還原失敗'), { 'aria-label': `還原 ${name}`, 'data-song': song.id, disabled: deciding.has(song.id) });
+    const purge = button('確認刪除', async () => {
       if (!await confirmDialog('真的刪除這首歌？', `「${name}」會真的離開總庫，之後不能再用「還原」拿回來。檔案會移到雲端硬碟的垃圾桶。${planned ? `這首歌還${planned}。` : ''}`, { ok: '確認刪除', danger: true })) return;
-      decide(song, pressed, () => ctx.store.purgeSong(song.id), `「${name}」已刪除`, '刪除失敗');
-    }, { class: 'danger', 'aria-label': `確認刪除 ${name}` });
+      decide(song, () => ctx.store.purgeSong(song.id), `「${name}」已刪除`, '刪除失敗');
+    }, { class: 'danger', 'aria-label': `確認刪除 ${name}`, 'data-song': song.id, disabled: deciding.has(song.id) });
     return h('li', { class: 'review-item' },
       h('div', { class: 'review-song' },
         h('h2', null, name, song.key ? h('b', { class: 'key' }, song.key) : null),
@@ -77,7 +92,7 @@ export async function show(el, ctx) {
   const title = h('h1', { tabindex: '-1' }, '刪除審核');
   replace(el,
     h('div', { class: 'head' }, title, count),
-    h('p', { class: 'quiet' }, '有人刪除的歌會先放在這裡，其他人已經看不到。確認之後才會真的刪掉；還原會放回總庫，原本排到的歌單也會恢復。'),
+    h('p', { class: 'quiet' }, '有人刪除的歌會先放在這裡，其他人已經看不到。確認之後才會真的刪掉；還原會放回總庫；還列著這首歌的歌單會恢復正常，刪除時已經從歌單拿掉的，要再自己加回去。'),
     list);
   draw();
   ready = true;

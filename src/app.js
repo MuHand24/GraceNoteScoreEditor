@@ -73,8 +73,12 @@ store.onChange?.(names => {
   if (names.includes('removed')) countWaiting();
   if (!names.includes('user')) return;
   stale = true;
-  if (asking || current?.dirty?.()) return toast('你的權限有變動，離開這個畫面後會更新', 'error');
-  toast('你的權限有變動，畫面已更新');
+  // imports would go on behind a page that can no longer be opened
+  let dropped = false;
+  if (!can(store.user, 'import')) { dropped = importPage.unsaved(); importPage.clear(); }
+  const also = dropped ? '。匯入已停止，還沒存好的樂譜沒有存進總庫' : '';
+  if (asking || current?.dirty?.()) return toast(`你的權限有變動，離開這個畫面後會更新${also}`, 'error');
+  toast(`你的權限有變動，畫面已更新${also}`, dropped ? 'error' : '');
   route();
 });
 

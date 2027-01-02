@@ -1,7 +1,21 @@
 // What 編輯 stores, apart from the screen: a typed song field and the week's key and 歌序. No DOM, so Node can test it.
 import { changeWeek } from './songs.js';
+import { canReview } from '../data/permissions.js';
 
 const tempoOf = text => { const v = Math.round(Number(text)); return v >= 20 && v <= 400 ? v : null; };
+
+/**
+ * After a conflict: what became of the song? null: it is still in the library (or that cannot be found out now);
+ * 'waiting': in the removal area; 'deleted': gone for good; 'either': only an admin can tell those two apart.
+ */
+export async function whatBecame(store, id) {
+  try {
+    if ((await store.listSongs({ fresh: true })).some(s => s.id === id)) return null;
+    if (!store.capabilities.review) return 'deleted';
+    if (!canReview(store)) return 'either';
+    return (await store.listRemoved({ fresh: true })).some(s => s.id === id) ? 'waiting' : 'deleted';
+  } catch { return null; }
+}
 
 /** What the text typed into a field changes in the score, {name: value}; null when it says what the score says. */
 export function fieldChange(score, name, text) {

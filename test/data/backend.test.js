@@ -342,6 +342,16 @@ test('permissions: each perm alone, absent, and none against every action', () =
     check(rest, Object.fromEntries(rest.map(x => [x, true])));
   }
 
+  // A first save whose answer was lost is sent again: a conflict for whoever may add or edit, and nothing is written
+  const before = JSON.stringify([w.sheet('songs').getDataRange().getValues(), [...w.files.values()].map(f => f.blob?.getDataAsString())]);
+  for (const [perms, want] of [[['import'], 'conflict'], [['edit'], 'conflict'], [['week', 'remove'], 'forbidden']]) {
+    setPerms(perms);
+    for (const rev of [0, undefined]) assert.equal(code(w.post(save(w.member, score('existing', { title: 'Again' }), rev))), want, `${perms} ${rev}`);
+  }
+  setPerms(['import']);
+  assert.equal(code(w.post(save(w.member, score('existing', { title: 'Again' }), 1))), 'forbidden');
+  assert.equal(JSON.stringify([w.sheet('songs').getDataRange().getValues(), [...w.files.values()].map(f => f.blob?.getDataAsString())]), before);
+
   // Editor without import saving a nonexistent song with rev != 0 still gets conflict (not forbidden)
   setPerms(['edit']);
   assert.equal(code(w.post(save(w.member, score('purged_earlier'), 2))), 'conflict');
@@ -516,6 +526,12 @@ test('removal area lifecycle: request, hidden, admin inspect, weeks, restore, pu
     assert.equal(code(pRes), 'conflict');
     assert.equal(pRes.error.message, '這首歌正在等待管理員確認刪除');
   }
+
+  // also a first save sent again by someone who may only import
+  w.post({ action: 'saveMember', session: w.admin, email: 'member@example.com', role: 'member', perms: ['import'] });
+  const again = w.post(save(w.member, score('s1')));
+  assert.deepEqual([again.error.code, again.error.message], ['conflict', '這首歌正在等待管理員確認刪除']);
+  w.post({ action: 'saveMember', session: w.admin, email: 'member@example.com', role: 'member', perms: ['week', 'import', 'edit', 'remove'] });
 
   // Cannot be newly added to a week, but a week already listing it keeps it and still saves
   assert.equal(code(w.post({

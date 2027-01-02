@@ -484,9 +484,11 @@ function actionSaveSong(req, user) {
   var row = rows.filter(function (s) { return s.id === id; })[0];
   var rev = req.rev || 0;
   if (row) {
-    requirePerm(user, 'edit');
+    // rev 0 is a first save whose answer was lost: it gets a conflict, never a write, so adding songs is enough
+    if (rev !== 0) requirePerm(user, 'edit');
+    else if (!hasPerm(user, 'import') && !hasPerm(user, 'edit')) fail('forbidden', needPermsMessage(['import', 'edit']));
     if (isRemoved(row)) fail('conflict', '這首歌正在等待管理員確認刪除');
-    if (rev !== row.rev) fail('conflict', '這首歌已被其他人修改過');
+    if (rev === 0 || rev !== row.rev) fail('conflict', '這首歌已被其他人修改過');
   } else {
     if (rev !== 0) fail('conflict', '這首歌已被刪除');
     requirePerm(user, 'import');

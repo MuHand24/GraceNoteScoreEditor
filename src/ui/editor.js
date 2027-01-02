@@ -6,7 +6,7 @@ import {
   reviewItems, dismissItem, adoptAI, transposeReview, dateLabel, inWeek, lastSong, whereLabel, withLineBreaks, layoutSignature, barLabel, sectionChoices,
 } from './logic.js';
 import { downloadMusicXML } from './songs.js';
-import { entryIn, fieldChange, saveWeekEntry } from './editor-save.js';
+import { entryIn, fieldChange, saveWeekEntry, whatBecame } from './editor-save.js';
 import { editInMuseScore, deepEqual } from './musescore.js';
 import { transposeScore, setNote, insertNote, deleteNote, insertMeasure, deleteMeasure, setMeasure, setChord, setLyric, newNote, keyAt } from '../core/score.js';
 import { tidyCurves, slurAt, toggleSlur, stretchSlur, toggleTie, toggleTriplet } from '../core/curves.js';
@@ -752,7 +752,20 @@ export async function show(el, ctx, { id, query }) {
     return true;
   }
 
+  const BECAME = {
+    waiting: '這首歌已經有人刪除，正在等管理員確認。還原之後就可以再存一次。',
+    either: '這首歌已經有人刪除，可能還在等管理員確認。如果管理員還原，就可以再存一次。',
+    deleted: '這首歌已經從總庫刪除。',
+  };
   async function conflict(e) {
+    const became = await whatBecame(store, id);
+    if (gone) return;
+    if (became) {
+      await dialog('沒有存到：這首歌已經刪除', close => h('div', null,
+        h('p', null, `${BECAME[became]}你的修改還在畫面上，可以先下載自己的版本。`),
+        actions(button('下載我的版本', () => downloadMusicXML(view())), button('繼續編輯', () => close(), { class: 'main' }))));
+      return;
+    }
     const choice = await dialog('沒有存到：別人剛剛改過', close => h('div', null,
       h('p', null, `${e.message || '這首歌在別的地方被修改了'}。你的修改還在畫面上。可以先下載自己的版本，再載入最新版。`),
       actions(button('下載我的版本', () => downloadMusicXML(view())), button('繼續編輯', () => close()), button('載入最新版（放棄我的修改）', () => close('reload'), { class: 'danger-fill' }))));

@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { createStore, StoreError } from '../../src/data/store.js';
 import { can, canDelete, canReview, ALL_PERMS, PERMS } from '../../src/data/permissions.js';
 import { blankScore } from '../../src/core/score.js';
+import { saveNew } from '../../src/import/queue.js';
+import { whatBecame } from '../../src/ui/editor-save.js';
+import { memberChanges } from '../../src/ui/turns.js';
 import { createBackend, OWNER, CLIENT_ID } from './gas.js';
 import { oldBackend } from './old-backend.js';
 
@@ -163,6 +166,55 @@ test('a permission taken away while the app is open: the refusal tells the scree
   await refused(member.store.deleteSong(id), 'forbidden');
   await tick();
   assert.equal(member.told.includes('user'), false);
+});
+
+test('a first save that arrived although its answer was lost: someone who may only import gets on', async () => {
+  const { member, admin } = await pair(['import']), score = tune('新的一首');
+  await member.store.saveSong(score);
+  assert.deepEqual([(await saveNew(member.store, score)).id, (await saveNew(member.store, score)).rev], [score.id, 1]);
+  assert.equal((await admin.store.listSongs({ fresh: true })).length, 2);
+});
+
+test('taken off the list: a refusal leads to the login page', async () => {
+  const { admin, member } = await pair(['edit']);
+  const ended = [];
+  member.store.onExpired(e => ended.push(e.code));
+  // refused first, and off the list by the time `me` is asked
+  const real = member.store.saveWeek({ date: '2027-01-10', items: [], rev: 0 });
+  await admin.store.removeMember(MEMBER);
+  await refused(real, 'forbidden');
+  await tick();
+  assert.deepEqual(ended, ['auth']);
+  assert.equal(member.store.user, null);
+  assert.equal(member.told.includes('user'), false);
+  await refused(member.store.listSongs(), 'auth');
+});
+
+test('after a conflict the editor can tell what became of the song', async () => {
+  const { admin, member, id } = await pair(ALL_PERMS);
+  assert.equal(await whatBecame(member.store, id), null);
+  await member.store.deleteSong(id);
+  assert.equal(await whatBecame(member.store, id), 'either');
+  assert.equal(await whatBecame(admin.store, id), 'waiting');
+  await admin.store.purgeSong(id);
+  assert.equal(await whatBecame(admin.store, id), 'deleted');
+  const offline = { capabilities: {}, listSongs: async () => { throw new StoreError('network'); } };
+  assert.equal(await whatBecame(offline, id), null);
+  assert.equal(await whatBecame({ capabilities: { review: false }, listSongs: async () => [] }, id), 'deleted');
+});
+
+test('a tick followed at once by a removal does not put the person back', async () => {
+  const { admin } = await pair(ALL_PERMS);
+  const changes = memberChanges(admin.store, () => {}), later = memberChanges(admin.store, () => {}); // the page opened again
+  const tickBox = changes.save({ email: MEMBER, role: 'member', perms: ['week'] });
+  const removal = later.remove(MEMBER);
+  assert.equal(changes.isLeaving(MEMBER), true);
+  assert.equal(await changes.save({ email: MEMBER, role: 'member', perms: ['edit'] }), false);
+  assert.equal(await tickBox, true);
+  await removal;
+  assert.deepEqual((await admin.store.listMembers({ fresh: true })).map(m => m.email), [OWNER]);
+  // and can be added again later
+  assert.equal(await changes.save({ email: MEMBER, role: 'member' }), true);
 });
 
 test('an older backend: everything as it was, without deletion or review', async () => {

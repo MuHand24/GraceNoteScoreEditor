@@ -359,7 +359,7 @@ export function show(el, ctx, { id, query }) {
     } catch (e) {
       if (gone) return;
       message(errorText(e), button('再試一次', () => { replace(body); start(); }),
-        h('a', { class: 'btn', href: back.getAttribute('href') }, date ? '回歌單' : '回總庫'));
+        h('a', { class: 'btn', href: home }, homeText));
       ctx.fail(e);
     } finally {
       clearTimeout(slow);
