@@ -1,6 +1,7 @@
 // Actions on a song, shared by the library and the weekly list.
 import { h } from './dom.js';
 import { toast, errorText, confirmDialog, promptDialog, dialog, actions, button, field, select } from './widgets.js';
+import { canReview } from '../data/permissions.js';
 import { toMusicXML } from '../core/musicxml.js';
 import { downloadBlob } from '../view/pdf.js';
 import { safeName, orderOf, dateLabel, isoDate, freeSunday, sundayFor, inWeek, plannedCount } from './logic.js';
@@ -27,14 +28,16 @@ export async function renameSong(ctx, id, title) {
   } catch (e) { ctx.fail(e, '改名失敗'); return false; }
 }
 
-const whereTo = ctx => ctx.store.capabilities.shared ? '檔案會移到雲端硬碟的垃圾桶。' : '這個瀏覽器裡的資料會刪掉，無法復原。';
+const whereTo = ctx => !ctx.store.capabilities.shared ? '會從總庫刪除。這個瀏覽器裡的資料會刪掉，無法復原。'
+  : `會送給管理員確認，確認之前先從總庫隱藏。${canReview(ctx.store) ? '你是管理員，可以到「刪除審核」確認或還原。' : ''}`;
+const SENT = '已送出，等管理員確認';
 
 /** -> true when deleted */
 export async function deleteSong(ctx, id, title) {
-  if (!await confirmDialog('刪除這首歌？', `「${title}」會從總庫刪除。${whereTo(ctx)}`, { ok: '刪除', danger: true })) return false;
+  if (!await confirmDialog('刪除這首歌？', `「${title}」${whereTo(ctx)}`, { ok: '刪除', danger: true })) return false;
   try {
     await ctx.store.deleteSong(id);
-    toast('已刪除');
+    toast(ctx.store.capabilities.shared ? SENT : '已刪除');
     return true;
   } catch (e) { ctx.fail(e, '刪除失敗'); return false; }
 }
@@ -93,8 +96,8 @@ export async function deleteSongs(ctx, songs, job, on) {
     if (job.left) return null;
     const planned = plannedCount(weeks, songs.map(s => s.id), isoDate(new Date()));
     const sure = await dialog(`刪除 ${songs.length} 首歌？`, close => [
-      h('p', null, `這些歌會從總庫刪除。${whereTo(ctx)}`),
-      planned > 0 && h('p', { class: 'warn' }, `其中 ${planned} 首排在今天起的歌單裡，那裡會顯示「這首歌已從總庫刪除」。`),
+      h('p', null, `這些歌${whereTo(ctx)}`),
+      planned > 0 && h('p', { class: 'warn' }, `其中 ${planned} 首排在今天起的歌單裡，那裡會顯示「這首歌已刪除或等待刪除」。`),
       titleList(songs),
       actions(button('取消', () => close(false), { autofocus: true }), button(`刪除 ${songs.length} 首`, () => close(true), { class: 'danger-fill' })),
     ]);
@@ -107,7 +110,7 @@ export async function deleteSongs(ctx, songs, job, on) {
 export async function reportDeleted(ctx, songs, { done, failed, ended }, job) {
   const rest = songs.length - done.length - failed.length;
   const text = [
-    done.length ? `已刪除 ${done.length} 首` : '沒有刪除任何歌',
+    !done.length ? '沒有刪除任何歌' : ctx.store.capabilities.shared ? `已送出 ${done.length} 首，等管理員確認` : `已刪除 ${done.length} 首`,
     failed.length && `${failed.length} 首刪除失敗`,
     rest && `其餘 ${rest} 首沒有刪`,
   ].filter(Boolean).join('，');

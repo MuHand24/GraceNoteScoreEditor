@@ -342,6 +342,26 @@ button[aria-busy="true"]:disabled {
   display: none;
 }
 
+/* how many songs wait in 刪除審核 */
+.waiting {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding-inline: 5px;
+  border-radius: 11px;
+  background: var(--color-ink);
+  color: var(--color-paper);
+  font-size: var(--text-xs);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.waiting[hidden] {
+  display: none;
+}
+
 .local-note {
   padding: var(--space-2xs) var(--gutter);
   background: var(--color-paper-2);
@@ -982,6 +1002,11 @@ dialog p {
   background: var(--color-paper-2);
 }
 
+/* to read only */
+.order-button.fixed:hover {
+  background: transparent;
+}
+
 /* ---------- touch, narrow windows, phones ---------- */
 @media (pointer: coarse) {
   .seg button {
@@ -1066,7 +1091,25 @@ dialog p {
   }
 
   .top .adm-link {
+    position: relative;
     display: inline-flex;
+    min-width: 44px;
+  }
+
+  .top .adm-link[aria-current] {
+    text-decoration: underline;
+    text-decoration-thickness: 3px;
+    text-underline-offset: 8px;
+  }
+
+  /* on the corner of its link: beside it there is no room at 320 */
+  .adm-link .waiting {
+    position: absolute;
+    top: 0;
+    right: -4px;
+    min-width: 18px;
+    height: 18px;
+    padding-inline: 4px;
   }
 
   .nav {

@@ -100,5 +100,5 @@ function withContract(backend) {
     if (!answer.ok) throw new Error('login failed: ' + answer.error.code);
     return answer.data.session;
   };
-  return { ...backend, post, login };
+  return { ...backend, post, login, standIn: true };
 }

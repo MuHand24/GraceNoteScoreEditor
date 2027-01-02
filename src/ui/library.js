@@ -3,6 +3,7 @@ import { h, replace } from './dom.js';
 import { toast, button, primary, moreButton, openMenu, attachMenu, select, empty, whenCalm, keepPlace } from './widgets.js';
 import { filterSongs, sortSongs, keepPicked, pickRange, pickState, pickAll, pickText, KIND_NAMES } from './logic.js';
 import { downloadSong, renameSong, deleteSong, deleteSongs, reportDeleted, addToWeek, addAllToWeek, isAdding, onAdding } from './songs.js';
+import { can, canDelete } from '../data/permissions.js';
 
 const COLUMNS = [['title', '歌名', 'c-title'], ['key', '原調', 'c-key'], ['chars', '字數', 'c-chars'], ['tempo', '拍速', 'c-tempo'], ['time', '拍號', 'c-time'], ['source', '原譜', 'c-source'], ['lastUsed', '上次使用', 'c-last']];
 const NONE = { q: '', len: '', key: '', tempo: '', meter: '' };
@@ -21,10 +22,12 @@ export async function show(el, ctx) {
     document.removeEventListener('keydown', escape);
     if (job) job.stopped = job.left = true;
   };
+  // what this person may not do is not on the screen
+  const mayPlan = can(ctx.user, 'week'), mayEdit = can(ctx.user, 'edit'), mayImport = can(ctx.user, 'import'), mayDelete = canDelete(ctx.store);
   let songs;
   try { songs = await ctx.store.listSongs(); } catch (e) { stop(); throw e; }
   const count = h('span', { class: 'quiet', 'aria-live': 'polite' });
-  const table = h('div', { class: 'table-wrap' });
+  const table = h('div', { class: `table-wrap${mayPlan ? '' : ' no-add'}` });
   const controls = {};
   const set = (name, control) => {
     controls[name] = control;
@@ -67,13 +70,13 @@ export async function show(el, ctx) {
 
   const items = song => [
     { label: '看譜', run: () => ctx.go(`#/read/${encodeURIComponent(song.id)}`) },
-    { label: '開啟編輯', run: () => ctx.go(`#/edit/${encodeURIComponent(song.id)}`) },
+    mayEdit && { label: '開啟編輯', run: () => ctx.go(`#/edit/${encodeURIComponent(song.id)}`) },
     { label: '預覽和匯出 PDF', run: () => ctx.go(`#/export?song=${encodeURIComponent(song.id)}`) },
-    { label: '加入歌單', run: () => addSong(song) },
-    { label: '重新命名', run: async () => { if (await renameSong(ctx, song.id, song.title)) reload(); } },
+    mayPlan && { label: '加入歌單', run: () => addSong(song) },
+    mayEdit && { label: '重新命名', run: async () => { if (await renameSong(ctx, song.id, song.title)) reload(); } },
     { label: '下載 MusicXML', run: () => downloadSong(ctx, song.id) },
-    '-',
-    { label: '刪除', danger: true, run: async () => { if (await deleteSong(ctx, song.id, song.title)) reload(); } },
+    mayDelete && '-',
+    mayDelete && { label: '刪除', danger: true, run: async () => { if (await deleteSong(ctx, song.id, song.title)) reload(); } },
   ];
 
   const clear = h('button', { type: 'button', class: 'link', onclick: () => {
@@ -131,14 +134,16 @@ export async function show(el, ctx) {
     }
     bar.hidden = !picking;
     head.classList.toggle('picking', picking);
-    mode.hidden = !songs.length;
+    mode.hidden = !songs.length || !mayPlan && !mayDelete;
     mode.disabled = !!progress;
     mode.textContent = picking ? '完成' : '選取';
     hint.textContent = picking ? '點一列就選取，按住 Shift 再點可選一整段' : '按右鍵、長按或點 ⋯ 看更多操作';
     const state = pickState(picked, shown);
     const text = progress ? progress + (job.stopped ? '，這首完成後停止' : '') : pickText(state);
     if (status.textContent !== text) status.textContent = text;
-    all.hidden = add.hidden = remove.hidden = !!progress;
+    all.hidden = !!progress;
+    add.hidden = !!progress || !mayPlan;
+    remove.hidden = !!progress || !mayDelete;
     halt.hidden = !progress;
     halt.setAttribute('aria-disabled', !!job?.stopped);
     all.textContent = state.all ? '全部取消' : '全選';
@@ -172,7 +177,7 @@ export async function show(el, ctx) {
     const mine = job = { stopped: false, left: false };
     const result = await deleteSongs(ctx, list, mine, {
       onSong: n => {
-        progress = `刪除中 ${n}／${list.length}`;
+        progress = `${ctx.store.capabilities.shared ? '送出' : '刪除'}中 ${n}／${list.length}`;
         if (closed) return;
         showPicks();
         if (n === 1) halt.focus({ preventScroll: true });
@@ -205,7 +210,7 @@ export async function show(el, ctx) {
     shown = rows.map(s => s.id);
     count.textContent = `${rows.length} 首`;
     if (!songs.length) {
-      replace(table, empty('總庫還沒有歌。匯入第一份樂譜吧。'));
+      replace(table, empty(mayImport ? '總庫還沒有歌。匯入第一份樂譜吧。' : '總庫還沒有歌。'));
       return;
     }
     if (!rows.length) { replace(table, empty('沒有符合的歌。放寬一個條件，或清除條件。')); return; }
@@ -216,11 +221,11 @@ export async function show(el, ctx) {
         COLUMNS.map(([by, label, cls]) => h('th', { scope: 'col', class: cls, 'aria-sort': sort.by === by ? (sort.dir > 0 ? 'ascending' : 'descending') : 'none' },
           h('button', { type: 'button', onclick: () => { sort = { by, dir: sort.by === by ? -sort.dir : 1 }; draw(); table.querySelector(`th.${cls} button`)?.focus(); } },
             label, sort.by === by ? (sort.dir > 0 ? ' ▲' : ' ▼') : ''))),
-        !picking && [h('th', { class: 'c-add' }, h('span', { class: 'sr' }, '加入歌單')),
+        !picking && [mayPlan && h('th', { class: 'c-add' }, h('span', { class: 'sr' }, '加入歌單')),
           h('th', { class: 'c-more' }, h('span', { class: 'sr' }, '選單'))])),
       h('tbody', null, rows.map(song => {
         const title = song.title || '未命名';
-        const href = `#/edit/${encodeURIComponent(song.id)}`;
+        const href = `#/${mayEdit ? 'edit' : 'read'}/${encodeURIComponent(song.id)}`;
         const more = (x, y, from) => openMenu(x, y, title, items(song), from);
         const used = song.lastUsed ? song.lastUsed.replaceAll('-', '/') : '尚未使用';
         const source = KIND_NAMES[song.source] ?? '';
@@ -236,7 +241,7 @@ export async function show(el, ctx) {
           cell('c-key', song.key), cell('c-chars', String(song.chars ?? '')),
           cell('c-tempo', song.tempo ? String(song.tempo) : '—'),
           cell('c-time', song.time), cell('c-source', source), cell('c-last', used),
-          !picking && [cell('c-add', button(isAdding(song.id) ? '加入中…' : '加入歌單', () => addSong(song),
+          !picking && [mayPlan && cell('c-add', button(isAdding(song.id) ? '加入中…' : '加入歌單', () => addSong(song),
             { 'aria-label': `${title} 加入歌單`, ...isAdding(song.id) && { 'aria-busy': true, 'aria-disabled': true } })),
           cell('c-more', moreButton(`${title} 的選單`, more))]);
         if (!picking) attachMenu(row, more);
@@ -245,7 +250,7 @@ export async function show(el, ctx) {
   }
 
   replace(el,
-    h('div', { class: 'head' }, h('h1', null, '樂譜總庫'), count, h('div', { class: 'acts' }, primary('匯入樂譜', 'upload', null, { href: '#/import' }))),
+    h('div', { class: 'head' }, h('h1', null, '樂譜總庫'), count, mayImport && h('div', { class: 'acts' }, primary('匯入樂譜', 'upload', null, { href: '#/import' }))),
     search,
     panel,
     head,
