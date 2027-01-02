@@ -20,27 +20,37 @@ export const cleanName = text => String(text).replace(/[\u0000-\u001f\u007f]/g, 
 /**
  * `save(name)` keeps the dialog open until it is through; what it throws is shown in the dialog.
  * -> the name, or undefined when nothing was saved. `empty`: no name is an answer too.
+ * Only a session that is over closes it and is thrown: nothing typed here could be saved any more.
  */
-export function nameDialog(title, { value = '', label = '名字', note, cancel = '取消', empty = false, save = async () => {} }) {
-  return dialog(title, close => {
+export async function nameDialog(title, { value = '', label = '名字', note, cancel = '取消', empty = false, save = async () => {} }) {
+  let over = null;
+  const given = await dialog(title, close => {
     const input = h('input', { type: 'text', value, maxlength: MAX, autocomplete: 'off', autofocus: true });
     const wrong = h('p', { class: 'danger', role: 'alert' });
     const submit = () => busy(ok, async () => {
       const name = cleanName(input.value);
       if (!name && !empty) { wrong.textContent = '請填名字'; input.focus(); return; }
       wrong.textContent = '';
-      try { await save(name); } catch (e) { wrong.textContent = `沒有存到：${errorText(e)}`; return; }
+      try { await save(name); } catch (e) {
+        if (e?.code === 'auth') { over = e; close(); } else wrong.textContent = `沒有存到：${errorText(e)}`;
+        return;
+      }
       close(name);
     });
     const ok = button('儲存', submit, { class: 'main' });
     input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); submit(); } });
     return [field(label, input), h('p', { class: 'quiet name-note' }, note), wrong, actions(button(cancel, () => close()), ok)];
   });
+  if (over) throw over;
+  return given;
 }
 
 /** One's own name, from the menu. */
 export async function changeName(ctx) {
-  const name = await nameDialog('改我的名字', { value: ctx.user.name, label: '你的名字', note: SEEN, save: name => ctx.store.setName(name) });
+  let name;
+  try {
+    name = await nameDialog('改我的名字', { value: ctx.user.name, label: '你的名字', note: SEEN, save: n => ctx.store.setName(n) });
+  } catch (e) { return ctx.fail(e); }
   if (name !== undefined) toast('名字已更新');
 }
 
@@ -54,7 +64,10 @@ export function mayOfferName({ store, user }) {
 /** Asked once: whatever closes it but 儲存 counts as 之後再說, for this person on this device. */
 export async function offerName(ctx) {
   const { email, name } = ctx.user;
-  const given = await nameDialog('你的名字是？', { value: name === email ? '' : name, label: '你的名字', note: SEEN, cancel: '之後再說', save: n => ctx.store.setName(n) });
+  let given;
+  try {
+    given = await nameDialog('你的名字是？', { value: name === email ? '' : name, label: '你的名字', note: SEEN, cancel: '之後再說', save: n => ctx.store.setName(n) });
+  } catch (e) { return ctx.fail(e); }
   if (given === undefined) later.add(email);
   else toast('名字已儲存');
 }

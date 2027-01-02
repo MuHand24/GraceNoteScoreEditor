@@ -28,12 +28,14 @@ export function createBackend({ props = {}, setup = true } = {}) {
     gemini: () => ({ code: 200, body: { candidates: [{ content: { parts: [{ text: '{"ok":1}' }] } }] } }),
     locked: false,
     readOnly: false, // every write refused, as on a full Drive
+    writes: 0, // how many there were
     writesLeft: null, // a number: that many more succeed (moving to the trash always does)
     refusal: 'Drive storage quota exceeded',
     storageUsed: () => 1024 * 1024,
     storageLimit: () => 15 * 1024 * 1024 * 1024,
   };
   const checkWrite = () => {
+    state.writes++;
     if (state.readOnly || state.writesLeft !== null && state.writesLeft-- <= 0) throw new Error(state.refusal);
   };
 

@@ -77,8 +77,12 @@ test('zipBlob + openZip: Blob parts, slice-only reading, CRC-32 check, and limit
   // Entry exceeding maxBytes is rejected before reading
   await assert.rejects(entries.get('bin.dat').bytes(1024), /大小上限/);
 
-  // > 65535 entries rejected by zipBlob with clear error
-  await assert.rejects(zipBlob(new Array(65536)), /65535/);
+  // what openZip would refuse is not written: the highest values of the format mean ZIP64
+  await assert.rejects(zipBlob(new Array(65535)), /65534/);
+  const none = new Uint8Array(0);
+  assert.equal((await openZip(await zipBlob(Array.from({ length: 65534 }, (_, i) => ({ name: String(i), data: none }))))).size, 65534);
+  const huge = Object.defineProperty(new Blob(['x']), 'size', { value: 0xffffffff });
+  await assert.rejects(zipBlob([{ name: 'a', data: huge }]), /4 GB/);
 
   // Simulated ZIP64 EOCD marker rejected clearly by openZip
   const raw = new Uint8Array(await archive.arrayBuffer());
@@ -337,6 +341,20 @@ test('a damaged part is left out and named; the rest can be restored', async () 
   await assert.rejects(damaged({ 'songs/a1/original-0.pdf': 'again' }), /重複/);
   const twice = new Blob([zip([...[...files].map(([name, data]) => ({ name, data })), { name: 'log.json', data: enc.encode('[]') }])]);
   await assert.rejects(openBackup(twice), /重複/);
+});
+
+test('makeBackup takes the originals as they are now, not those seen before', async () => {
+  const b = createBackend(), here = await connect(b), there = await connect(b);
+  const picture = text => new Blob([enc.encode(text)], { type: 'image/png' });
+  await here.saveSong(makeTune('p1', '有原圖'));
+  await here.putOriginal('p1', 0, picture('old'));
+  assert.equal(await (await here.getOriginals('p1'))[0].text(), 'old');
+  await there.putOriginal('p1', 0, picture('new'));
+  await there.putOriginal('p1', 1, picture('second'));
+  const made = await makeBackup(here);
+  assert.deepEqual([made.problems, made.counts.originals], [[], 2]);
+  const files = await openZip(made.blob);
+  assert.deepEqual([await files.get('songs/p1/original-0.png').text(), await files.get('songs/p1/original-1.png').text()], ['new', 'second']);
 });
 
 test('makeBackup: concurrency <= 3, retries a song that fails once, reports one that always fails, and re-reads on rev change', async () => {

@@ -1560,6 +1560,60 @@ test('saveMember existing:true refuses missing member with conflict and writes n
   assert.equal(w.post({ action: 'listMembers', session: w.admin }).data.find(m => m.email === 'member@example.com').name, '還在');
 });
 
+test('saveMember existing:true without a role keeps the stored one, whatever a page that is behind shows', () => {
+  const w = world(), member = (extra, on = 'member@example.com') => w.post({ action: 'saveMember', session: w.admin, email: on, ...extra });
+  assert.equal(code(member({ role: 'admin' })), 'ok');
+  assert.equal(code(member({ role: 'member', perms: ['edit'], existing: true })), 'ok'); // the other admin takes it away
+  assert.deepEqual(member({ name: '小明', existing: true }).data, { email: 'member@example.com', role: 'member', perms: ['edit'], name: '小明' });
+  assert.deepEqual(member({ perms: ['week'], existing: true }).data, { email: 'member@example.com', role: 'member', perms: ['week'], name: '小明' });
+  assert.equal(member({ name: '管理', existing: true }, OWNER).data.role, 'admin');
+  assert.equal(code(member({ name: '小明' })), 'bad', 'only with existing');
+  assert.equal(code(member({ role: 'boss', existing: true })), 'bad');
+  assert.equal(code(member({ name: '某人', existing: true }, 'nobody@example.com')), 'conflict');
+});
+
+test('a long import takes as many Sheet writes as a short one, and grows the sheet', () => {
+  const songs = 60, day = n => new Date(Date.UTC(2020, 0, 5 + 7 * n)).toISOString().slice(0, 10);
+  const counts = [2, 500].map(n => {
+    const w = world();
+    for (let i = 0; i < songs; i++) assert.equal(code(w.post(save(w.admin, score('s' + i)))), 'ok');
+    const weeks = Array.from({ length: n }, (_, i) => ({ date: day(i), items: [{ songId: 's' + i % 50, title: '', key: 'C', order: [] }] }));
+    const members = Array.from({ length: Math.min(n, 400) }, (_, i) => ({ email: `u${i}@example.com`, role: 'member', perms: ['edit'], name: '' }));
+    const entries = weeks.map((x, i) => ({ at: `${x.date}T00:00:00.000Z`, email: OWNER, name: 'A', action: 'song.add', target: 's' + i, title: '', detail: '' }));
+    return [['importWeeks', { weeks }], ['importMembers', { members }], ['importLog', { entries }]].map(([action, body]) => {
+      const before = w.state.writes, res = w.post({ action, session: w.admin, ...body });
+      assert.equal(res.data.added, Object.values(body)[0].length, action);
+      if (action === 'importWeeks') {
+        // only the songs listed have changed, and the others kept theirs
+        const used = Object.fromEntries(w.post({ action: 'listSongs', session: w.admin }).data.map(s => [s.id, s.lastUsed]));
+        assert.deepEqual([used.s1, used.s55], [day(n === 2 ? 1 : 451), null]);
+        assert.ok(w.sheet('songs').rows.flat().every(c => !c.formula));
+      }
+      return w.state.writes - before;
+    });
+  });
+  assert.ok(counts.flat().every(n => n <= 4), JSON.stringify(counts));
+  // the sheet starts with 1000 rows
+  const w = world();
+  for (const from of [0, 500, 1000]) {
+    const weeks = Array.from({ length: 500 }, (_, i) => ({ date: day(from + i), items: [] }));
+    assert.equal(w.post({ action: 'importWeeks', session: w.admin, weeks }).data.added, 500);
+  }
+  assert.equal(w.post({ action: 'listWeeks', session: w.admin }).data.length, 1500);
+});
+
+test('lastUsed comes right for a song that was imported after its week', () => {
+  const w = world();
+  const weeks = [['2027-01-03', 'late'], ['2027-01-10', 'late'], ['2027-01-17', 'other']].map(([date, songId]) => ({ date, items: [{ songId, title: '', key: 'C', order: [] }] }));
+  weeks.push({ date: '2027-01-24', items: weeks[0].items, removedAt: '2027-01-01T00:00:00.000Z', removedBy: OWNER });
+  const bring = () => w.post({ action: 'importWeeks', session: w.admin, weeks }).data;
+  assert.deepEqual(bring(), { added: 4, skipped: 0 });
+  const meta = { rev: 1, updatedAt: '2027-01-01T00:00:00.000Z', removedAt: '', removedBy: '' };
+  assert.equal(code(w.post({ action: 'importSong', session: w.admin, score: score('late'), musicxml: '<a/>', meta })), 'ok');
+  assert.deepEqual(bring(), { added: 0, skipped: 4 });
+  assert.equal(w.post({ action: 'listSongs', session: w.admin }).data[0].lastUsed, '2027-01-10');
+});
+
 test('restoreWeek keeps removed/purged songs unchanged, and week rev stays above every row of that date', () => {
   const w = world();
   assert.equal(code(w.post(save(w.admin, score('s_keep', { title: '保留歌' })))), 'ok');

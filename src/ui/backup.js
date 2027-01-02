@@ -192,12 +192,13 @@ export async function show(el, ctx) {
     const members = backup.members;
     const checkboxes = [];
 
-    const allBtn = button('全選', () => {
+    const allText = () => members.length && members.every(m => selected.has(m.email)) ? '取消全選' : '全選';
+    const allBtn = button(allText(), () => {
       const tickAll = selected.size < members.length;
       selected.clear();
       if (tickAll) for (const m of members) selected.add(m.email);
       for (let i = 0; i < members.length; i++) checkboxes[i].checked = tickAll;
-      allBtn.textContent = tickAll ? '取消全選' : '全選';
+      allBtn.textContent = allText();
     }, { class: 'small' });
 
     const memberRows = members.map(m => {
@@ -207,7 +208,7 @@ export async function show(el, ctx) {
         onchange: () => {
           if (input.checked) selected.add(m.email);
           else selected.delete(m.email);
-          allBtn.textContent = selected.size === members.length && members.length > 0 ? '取消全選' : '全選';
+          allBtn.textContent = allText();
         },
       });
       checkboxes.push(input);
@@ -253,7 +254,13 @@ export async function show(el, ctx) {
 
   async function runRestore() {
     if (!opened || task) return;
-    const abort = new AbortController();
+    const abort = new AbortController(), mine = opened;
+    const release = () => {
+      if (task?.abort !== abort) return;
+      task = null;
+      stopRestoreBtn.hidden = true;
+      updateControls();
+    };
     task = { kind: 'restore', abort };
     replace(restoreResult);
     stopRestoreBtn.hidden = false;
@@ -267,6 +274,7 @@ export async function show(el, ctx) {
       });
       if (gone) return;
       restoreStatus.textContent = '';
+      release(); // the counts below are read beside whatever comes next
 
       if (res.stopped === 'auth') {
         ctx.fail(res.error);
@@ -307,13 +315,13 @@ export async function show(el, ctx) {
 
       if (!res.stopped && !res.failures.length) toast('還原完成');
 
-      // Refresh storage and missing counts
+      // Refresh storage and missing counts, unless something else has begun by then
       try {
         const [freshData, freshMissing] = await Promise.all([
           ctx.store.exportData(),
-          verifyRestore(ctx.store, opened.backup),
+          verifyRestore(ctx.store, mine.backup),
         ]);
-        if (!gone && opened) {
+        if (!gone && !task && opened === mine) {
           currentData = freshData;
           opened.missing = freshMissing;
           renderStorage();
@@ -325,9 +333,7 @@ export async function show(el, ctx) {
       restoreStatus.textContent = '';
       ctx.fail(e, '還原沒有完成');
     } finally {
-      if (task?.abort === abort) task = null;
-      stopRestoreBtn.hidden = true;
-      updateControls();
+      release();
     }
   }
 

@@ -27,8 +27,9 @@ export async function crc32Blob(blob) {
 }
 
 const enc = new TextEncoder();
-const MAX_ENTRIES = 0xffff;
-const MAX_ZIP_BYTES = 0xffffffff;
+// the highest values themselves mean ZIP64
+const MAX_ENTRIES = 0xfffe;
+const MAX_ZIP_BYTES = 0xfffffffe;
 
 function localHeader(nameLen, crc, size) {
   const local = new Uint8Array(30);
@@ -97,10 +98,10 @@ export function zip(entries) {
 
 /**
  * Pack [{ name, data: Blob | Uint8Array | string }] into a ZIP Blob without concatenating every part
- * into one contiguous buffer. No ZIP64: rejects > 65535 entries or > 4 GB.
+ * into one contiguous buffer. No ZIP64: rejects > 65534 entries or 4 GB.
  */
 export async function zipBlob(entries) {
-  if (entries.length > MAX_ENTRIES) throw new Error('壓縮檔裡的項目超過 65535 個，無法建立備份');
+  if (entries.length > MAX_ENTRIES) throw new Error('壓縮檔裡的項目超過 65534 個，無法建立備份');
   const parts = [], central = [];
   let offset = 0;
   for (const entry of entries) {

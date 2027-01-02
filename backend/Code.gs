@@ -455,7 +455,8 @@ function actionListMembers() {
 function actionSaveMember(req, user) {
   var email = normaliseEmail(req.email);
   if (!email) fail('bad', 'Email 格式不正確');
-  if (ROLES.indexOf(req.role) < 0) fail('bad', '角色不正確');
+  var keepRole = req.existing === true && req.role === undefined;
+  if (!keepRole && ROLES.indexOf(req.role) < 0) fail('bad', '角色不正確');
   var given = req.perms === undefined ? null : cleanPerms(req.perms);
   var hasName = req.name !== undefined;
   var givenName = null;
@@ -466,21 +467,23 @@ function actionSaveMember(req, user) {
   var rows = readRows('members');
   var mine = rows.filter(function (m) { return normaliseEmail(m.email) === email; });
   if (req.existing === true && !mine.length) fail('conflict', '這個人已經不在名單上');
-  if (req.role !== 'admin' && mine.length) keepAnAdmin(rows, email);
+  // not given: the one stored now, which another admin may have changed since the page was read
+  var role = keepRole ? normaliseRole(mine[0].role) : req.role;
+  if (role !== 'admin' && mine.length) keepAnAdmin(rows, email);
   var stored = given !== null ? formatPerms(given) : (mine.length ? mine[0].perms : '');
   var oldName = mine.length ? cleanStoredName(mine[0].name) : '';
   var nextName = hasName ? givenName : oldName;
   if (mine.length) {
-    writeRecord('members', mine[0]._row, { email: email, role: req.role, perms: stored, name: nextName });
-    var detail = diffMember(mine[0], req.role, stored);
+    writeRecord('members', mine[0]._row, { email: email, role: role, perms: stored, name: nextName });
+    var detail = diffMember(mine[0], role, stored);
     if (detail) writeLog(user, 'member.edit', email, nextName || email, detail);
     if (hasName && oldName !== nextName) {
       writeLog(user, 'member.name', email, nextName || email, (oldName || '（未設定）') + ' → ' + (nextName || '（未設定）'));
     }
   } else {
     if (rows.length >= LIMITS.members) fail('bad', '成員數量已達上限');
-    appendRecord('members', { email: email, role: req.role, perms: stored, name: nextName });
-    var addDetail = req.role === 'admin'
+    appendRecord('members', { email: email, role: role, perms: stored, name: nextName });
+    var addDetail = role === 'admin'
       ? '加入為管理員'
       : '加入為敬拜團成員；權限：' + permsWords(parsePerms(stored));
     writeLog(user, 'member.add', email, nextName || email, addDetail);
@@ -488,7 +491,7 @@ function actionSaveMember(req, user) {
       writeLog(user, 'member.name', email, nextName, '（未設定） → ' + nextName);
     }
   }
-  return { email: email, role: req.role, perms: req.role === 'admin' ? PERMS.slice() : parsePerms(stored), name: nextName };
+  return { email: email, role: role, perms: role === 'admin' ? PERMS.slice() : parsePerms(stored), name: nextName };
 }
 
 function actionRemoveMember(req, user) {
@@ -569,6 +572,18 @@ function toValues(name, record) {
 
 function appendRecord(name, record) {
   tab(name).appendRow(toValues(name, record));
+}
+
+/** Many rows in one call: row by row a long import would pass the time limit. */
+function appendRecords(name, records) {
+  if (!records.length) return;
+  var sheet = tab(name);
+  var cols = TABS[name].length;
+  var start = sheet.getLastRow() + 1;
+  var last = start + records.length - 1;
+  if (sheet.getMaxRows() < last) sheet.insertRowsAfter(sheet.getMaxRows(), last - sheet.getMaxRows());
+  if (sheet.getMaxColumns() < cols) sheet.insertColumnsAfter(sheet.getMaxColumns(), cols - sheet.getMaxColumns());
+  sheet.getRange(start, 1, records.length, cols).setValues(records.map(function (r) { return toValues(name, r); }));
 }
 
 function writeRecord(name, rowNumber, record) {
@@ -1055,19 +1070,25 @@ function actionPurgeWeek(req, user) {
   return null;
 }
 
-/** lastUsed of a song is the latest live week that lists it. */
+/** lastUsed of a song is the latest live week that lists it. Written in one call, however many songs change. */
 function refreshLastUsed(items) {
-  var weeks = readRows('weeks').filter(function (w) { return !isRemoved(w); }).map(toWeek);
-  var touched = {};
+  var touched = Object.create(null);
   items.forEach(function (i) { touched[i.songId] = true; });
-  readRows('songs').forEach(function (song) {
-    if (!touched[song.id]) return;
-    var last = weeks.filter(function (w) { return w.items.some(function (i) { return i.songId === song.id; }); })
-      .map(function (w) { return w.date; }).sort().pop() || '';
-    if (last === song.lastUsed) return;
-    song.lastUsed = last;
-    writeRecord('songs', song._row, song);
+  var latest = Object.create(null);
+  readRows('weeks').forEach(function (w) {
+    if (isRemoved(w)) return;
+    toWeek(w).items.forEach(function (i) {
+      if (!latest[i.songId] || w.date > latest[i.songId]) latest[i.songId] = w.date;
+    });
   });
+  var changed = readRows('songs').filter(function (s) { return touched[s.id] && (latest[s.id] || '') !== s.lastUsed; });
+  if (!changed.length) return;
+  // the stretch of the column from the first to the last of them; what lies between is written back as it is
+  var first = changed[0]._row;
+  var range = tab('songs').getRange(first, TABS.songs.indexOf('lastUsed') + 1, changed[changed.length - 1]._row - first + 1, 1);
+  var values = range.getValues().map(function (r) { return [typeof r[0] === 'string' ? cell(r[0]) : r[0]]; });
+  changed.forEach(function (s) { values[s._row - first] = [cell(latest[s.id] || '')]; });
+  range.setValues(values);
 }
 
 /* ---------- score diff ---------- */
@@ -1582,11 +1603,11 @@ function writeLog(user, action, target, title, detail) {
 function writeLogBatch(user, action, items) {
   if (!items.length) return;
   try {
-    var sheet = ensureLogSheet();
+    ensureLogSheet();
     var at = new Date().toISOString();
     var actorName = cleanText(user.name, 100);
-    var values = items.map(function (item) {
-      return toValues('log', {
+    appendRecords('log', items.map(function (item) {
+      return {
         at: at,
         email: user.email,
         name: actorName,
@@ -1594,14 +1615,8 @@ function writeLogBatch(user, action, items) {
         target: cleanText(item.target, 254),
         title: cleanText(item.title, LIMITS.title),
         detail: cleanText(item.detail, LIMITS.logDetail)
-      });
-    });
-    var startRow = sheet.getLastRow() + 1;
-    var needRows = startRow + values.length - 1;
-    if (typeof sheet.getMaxRows === 'function' && sheet.getMaxRows() < needRows) {
-      sheet.insertRowsAfter(sheet.getMaxRows(), needRows - sheet.getMaxRows());
-    }
-    sheet.getRange(startRow, 1, values.length, TABS.log.length).setValues(values);
+      };
+    }));
   } catch (err) {
     console.error('log write failed: ' + action);
   }
@@ -1829,10 +1844,11 @@ function actionImportWeeks(req) {
     if (isRemoved(w)) existingRemoved[w.date + '\t' + w.removedAt] = true;
     else existingLive[w.date] = true;
   });
-  var added = 0;
+  var toAdd = [];
   var skipped = 0;
-  var touched = [];
+  var listed = []; // in skipped weeks too: a song may have come after its week, or the last try stopped before this
   cleaned.forEach(function (w) {
+    if (!w.removedAt) listed = listed.concat(w.items);
     if (w.removedAt) {
       var rk = w.date + '\t' + w.removedAt;
       if (existingRemoved[rk]) {
@@ -1846,19 +1862,18 @@ function actionImportWeeks(req) {
         return;
       }
       existingLive[w.date] = true;
-      touched = touched.concat(w.items);
     }
-    appendRecord('weeks', {
+    toAdd.push({
       date: w.date,
       items: w.itemsJson,
       rev: w.rev,
       removedAt: w.removedAt,
       removedBy: w.removedBy
     });
-    added++;
   });
-  if (touched.length) refreshLastUsed(touched);
-  return { added: added, skipped: skipped };
+  appendRecords('weeks', toAdd);
+  if (listed.length) refreshLastUsed(listed);
+  return { added: toAdd.length, skipped: skipped };
 }
 
 function actionImportMembers(req, user) {
@@ -1886,7 +1901,7 @@ function actionImportMembers(req, user) {
     toAdd.push(m);
   });
   if (rows.length + toAdd.length > LIMITS.members) fail('bad', '成員數量已達上限');
-  toAdd.forEach(function (m) { appendRecord('members', m); });
+  appendRecords('members', toAdd);
   if (toAdd.length) {
     writeLogBatch(user, 'member.add', toAdd.map(function (m) {
       return { target: m.email, title: m.name || m.email, detail: '匯入成員：' + m.email };

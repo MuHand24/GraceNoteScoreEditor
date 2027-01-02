@@ -336,8 +336,9 @@ export function createCachedStore(remote, deps = {}) {
       try { await send(() => remote.putOriginal(id, page, blob, options)); }
       finally { originals.delete(id); }
     },
-    async getOriginals(id) {
-      let pages = originals.get(id);
+    /** `fresh`: as they are on the server now */
+    async getOriginals(id, { fresh } = {}) {
+      let pages = fresh ? null : originals.get(id);
       if (!pages) {
         pages = send(() => remote.getOriginals(id));
         touch(originals, id, pages, ORIGINALS);

@@ -157,12 +157,12 @@ export async function makeBackup(store, { onProgress, signal } = {}) {
       signal?.throwIfAborted();
     }
 
-    let blobs = pages.length ? await store.getOriginals(meta.id) : [];
+    let blobs = pages.length ? await store.getOriginals(meta.id, { fresh: true }) : [];
     signal?.throwIfAborted();
     if (blobs.length !== pages.length) {
       await refreshMeta();
       got = await store.getSong(meta.id, { fresh: true });
-      blobs = pages.length ? await store.getOriginals(meta.id) : [];
+      blobs = pages.length ? await store.getOriginals(meta.id, { fresh: true }) : [];
       signal?.throwIfAborted();
       if (blobs.length !== pages.length) throw new Error('原圖頁數與目錄不一致');
     }

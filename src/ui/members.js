@@ -54,22 +54,23 @@ export async function show(el, ctx) {
     return { picked, rows: PERMS.map((p, i) => h('label', { class: 'check' }, inputs[i], h('span', null, p.label, about && h('span', { class: 'quiet member-perm-about' }, p.about)))), set: on => { for (const i of inputs) { i.checked = on || i.checked; i.disabled = on; } } };
   }
 
-  /** A change of someone on the list: it never puts back a person another admin has removed meanwhile. */
-  const change = (member, done) => save({ ...member, existing: true }, done);
+  /**
+   * A change of someone on the list, with only what was changed: a page that is behind neither puts back a person another
+   * admin has removed meanwhile nor undoes their change of the role. An older backend needs the role each time.
+   */
+  const change = (email, changed, role, done) => save({ email, ...(!names && { role }), ...changed, existing: true }, done);
 
   function row(p) {
     const mine = p.email === ctx.user.email, admin = p.role === 'admin';
     const role = select(ROLES, p.role, { 'aria-label': `${p.email} 的角色`, disabled: mine });
-    // the role as it stands in the select: the stored one may be about to change
-    const perms = ticks && boxes(admin ? ALL_PERMS : p.perms ?? ALL_PERMS, { disabled: mine || admin, onPick: picked => change({ email: p.email, role: role.value, perms: picked }, '權限已更新') });
+    const perms = ticks && boxes(admin ? ALL_PERMS : p.perms ?? ALL_PERMS, { disabled: mine || admin, onPick: picked => change(p.email, { perms: picked }, role.value, '權限已更新') });
     role.addEventListener('change', () => {
       if (role.value === 'admin' && perms) perms.set(true);
-      change({ email: p.email, role: role.value }, '角色已更新');
+      change(p.email, { role: role.value }, role.value, '角色已更新');
     });
     const rename = async () => {
       const name = await nameDialog('改名字', { value: p.name, empty: true, note: `${p.email}。留白的話，就用 Google 帳號上的名字，對方下次登入時會再問一次。` });
-      // the role as it stands by then
-      if (name !== undefined && name !== (p.name ?? '')) change({ email: p.email, role: role.value, name }, '名字已更新');
+      if (name !== undefined && name !== (p.name ?? '')) change(p.email, { name }, role.value, '名字已更新');
     };
     const tr = h('tr', null,
       h('th', { scope: 'row' }, !names ? p.email : [
