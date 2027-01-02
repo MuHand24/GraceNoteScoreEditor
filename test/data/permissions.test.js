@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { createStore, StoreError } from '../../src/data/store.js';
 import { can, canDelete, canReview, ALL_PERMS, PERMS } from '../../src/data/permissions.js';
 import { blankScore } from '../../src/core/score.js';
-import { createContractBackend, oldBackend } from './contract.js';
-import { OWNER, CLIENT_ID } from './gas.js';
+import { createBackend, OWNER, CLIENT_ID } from './gas.js';
+import { oldBackend } from './old-backend.js';
 
 const MEMBER = 'member@example.com';
 const tick = () => new Promise(go => setTimeout(go, 5));
@@ -12,7 +12,7 @@ const refused = (promise, code) => assert.rejects(promise, e => e instanceof Sto
 const tune = (title = '自編一首') => blankScore({ title, key: 'C', time: '4/4' });
 
 function world({ old = false } = {}) {
-  const backend = old ? oldBackend(createContractBackend()) : createContractBackend();
+  const backend = old ? oldBackend(createBackend()) : createBackend();
   let time = 0;
   async function device(email) {
     const held = new Map(), sent = [];

@@ -6,8 +6,8 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, sep, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createContractBackend, oldBackend } from '../test/data/contract.js';
-import { OWNER, CLIENT_ID } from '../test/data/gas.js';
+import { createBackend, OWNER, CLIENT_ID } from '../test/data/gas.js';
+import { oldBackend } from '../test/data/old-backend.js';
 import { blankScore, newMeasure, newNote } from '../src/core/score.js';
 import { toMusicXML } from '../src/core/musicxml.js';
 
@@ -30,8 +30,8 @@ const SONGS = [['山邊的早晨', 'C', 76], ['小河慢慢流', 'G', 92], ['晴
 
 /* ---------- made-up data ---------- */
 
-const contract = createContractBackend();
-const backend = old ? oldBackend(contract) : contract;
+const real = createBackend();
+const backend = old ? oldBackend(real) : real;
 
 const day = 86400_000, pad = n => String(n).padStart(2, '0');
 const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -48,8 +48,8 @@ function song([title, key, tempo], n) {
 }
 
 function fill() {
-  const must = body => { const a = contract.post(body); if (!a.ok) throw new Error(`${body.action}: ${a.error.message}`); return a.data; };
-  const session = contract.login(OWNER);
+  const must = body => { const a = real.post(body); if (!a.ok) throw new Error(`${body.action}: ${a.error.message}`); return a.data; };
+  const session = real.login(OWNER);
   for (const [email, role, perms] of PEOPLE.slice(1)) must({ action: 'saveMember', session, email, role, perms });
   const songs = SONGS.map(song);
   for (const score of songs) must({ action: 'saveSong', session, score, musicxml: toMusicXML(score) });
@@ -87,13 +87,13 @@ createServer(async (q, r) => {
     if (path.startsWith('/as/')) {
       const email = path.slice(4);
       if (!PEOPLE.some(p => p[0] === email)) return send('.html', 'nobody by that address', 404);
-      return send('.html', `<!doctype html><meta charset="utf-8"><title>…</title><script>${enter(contract.login(email))}</script>`);
+      return send('.html', `<!doctype html><meta charset="utf-8"><title>…</title><script>${enter(real.login(email))}</script>`);
     }
     const file = join(root, normalize(path.endsWith('/') ? path + 'index.html' : path));
     if (!file.startsWith(join(root, sep)) && file !== root || /[\\/]\./.test(file.slice(root.length))) throw 0;
     send(extname(file).toLowerCase() in mime ? extname(file).toLowerCase() : '.json', await readFile(file));
   } catch { r.writeHead(404).end('not found'); }
 }).listen(port, '127.0.0.1', () => {
-  console.log(`http://localhost:${port}/  ${old ? 'an old backend' : contract.standIn ? 'backend/Code.gs, with test/data/contract.js standing in for the permissions' : 'backend/Code.gs'}`);
+  console.log(`http://localhost:${port}/  ${old ? 'an old backend' : 'backend/Code.gs'}`);
   for (const [email, , , about] of PEOPLE) console.log(`  /as/${email}  ${about}`);
 });

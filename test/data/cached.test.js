@@ -101,6 +101,9 @@ test('a song is fetched again only when its revision moved; own writes fill the 
   assert.equal((await a.store.getSong(score.id)).score.title, 'Mine');
   await a.store.deleteSong(score.id);
   assert.deepEqual(await a.store.listSongs(), []);
+  // an admin can still look at it, until it is deleted for real
+  assert.equal((await a.store.getSong(score.id)).score.title, 'Mine');
+  await a.store.purgeSong(score.id);
   await rejects(a.store.getSong(score.id), 'bad');
 });
 
