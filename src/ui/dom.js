@@ -43,6 +43,7 @@ const ICONS = {
   people: 'M12.5 8a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0M3 20c0-4 2-6 6-6s6 2 6 6M16 5c3 0 4 5 1 7M18 14c2 1 3 3 3 6',
   logout: 'M14 4h6v16h-6M4 12h11M11 8l4 4-4 4',
   plus: 'M12 5v14M5 12h14',
+  chevron: 'M6 9l6 6 6-6',
   back: 'M19 12H5M11 6l-6 6 6 6',
   pencil: 'M4 20l1-4L16 5l3 3L8 19zM14 7l3 3',
   check: 'M5 12l5 5L20 7',

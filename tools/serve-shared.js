@@ -1,7 +1,7 @@
-// The shared mode without Google, for development: node tools/serve-shared.js [port] [--old]
+// The shared mode without Google, for development: node tools/serve-shared.js [port] [--old | --api2] [--full]
 // Serves this folder with the real backend/Code.gs run in memory (test/data/gas.js). Open http://localhost:<port>/ and
 // choose who to be, or go to /as/<email>. Everything is made up and forgotten when the server stops.
-// --old answers like a backend from before the permissions. Only the answers of this server differ: no file is changed.
+// --old answers like a backend from before the permissions, --api2 like one from before names, log and backup; --full refuses every write, like a full Drive. Only the answers of this server differ: no file is changed.
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, sep, dirname } from 'node:path';
@@ -12,7 +12,7 @@ import { blankScore, newMeasure, newNote } from '../src/core/score.js';
 import { toMusicXML } from '../src/core/musicxml.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const args = process.argv.slice(2), old = args.includes('--old'), port = Number(args.find(a => /^\d+$/.test(a))) || 8124;
+const args = process.argv.slice(2), old = args.includes('--old') ? 0 : args.includes('--api2') ? 2 : null, port = Number(args.find(a => /^\d+$/.test(a))) || 8124;
 const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json', '.wasm': 'application/wasm', '.png': 'image/png', '.pdf': 'application/pdf' };
 
 const ALL = ['week', 'import', 'edit', 'remove'];
@@ -31,7 +31,7 @@ const SONGS = [['山邊的早晨', 'C', 76], ['小河慢慢流', 'G', 92], ['晴
 /* ---------- made-up data ---------- */
 
 const real = createBackend();
-const backend = old ? oldBackend(real) : real;
+const backend = old === null ? real : oldBackend(real, old);
 
 const day = 86400_000, pad = n => String(n).padStart(2, '0');
 const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -58,6 +58,7 @@ function fill() {
   must({ action: 'saveWeek', session, week: { date: sunday(0), items: [item(0, 'C'), item(1, 'A'), item(2, 'D')], rev: 0 } });
 }
 fill();
+if (args.includes('--full')) Object.assign(real.state, { readOnly: true, storageUsed: () => 14.9 * 1024 ** 3 });
 
 /* ---------- what this server answers differently from the files ---------- */
 
@@ -94,6 +95,6 @@ createServer(async (q, r) => {
     send(extname(file).toLowerCase() in mime ? extname(file).toLowerCase() : '.json', await readFile(file));
   } catch { r.writeHead(404).end('not found'); }
 }).listen(port, '127.0.0.1', () => {
-  console.log(`http://localhost:${port}/  ${old ? 'an old backend' : 'backend/Code.gs'}`);
+  console.log(`http://localhost:${port}/  ${old === null ? 'backend/Code.gs' : `an old backend, api ${old}`}`);
   for (const [email, , , about] of PEOPLE) console.log(`  /as/${email}  ${about}`);
 });

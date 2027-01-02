@@ -258,7 +258,7 @@ export function createFlow({
  * Open the score in a full-screen modal MuseScore Studio editor.
  * Resolves to the merged Score, or null if dismissed / unchanged.
  */
-export function editInMuseScore(score, { note = '', signal = null, control = null } = {}) {
+export function editInMuseScore(score, { note = '', signal = null, control = null, onDownload } = {}) {
   if (signal?.aborted) return Promise.resolve(null);
   return new Promise(resolve => {
     const before = document.activeElement;
@@ -395,6 +395,7 @@ export function editInMuseScore(score, { note = '', signal = null, control = nul
         },
         onExported(name, data) {
           downloadBlob(new Blob([data]), safeExportName(name));
+          onDownload?.(safeExportName(name));
         },
       });
       session.start();

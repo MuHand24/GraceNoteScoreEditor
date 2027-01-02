@@ -3,7 +3,7 @@ import { h, replace } from './dom.js';
 import { button, primary, iconButton, moreButton, openMenu, attachMenu, dialog, confirmDialog, promptDialog, actions, field, select, orderLine, orderEditor, empty, toast, busy, whenCalm, keepPlace, segmented } from './widgets.js';
 import { dateLabel, isoDate, sundayFor, currentWeek, freeSunday, moveItem, filterSongs, shortDate, lastUse, reuse, pickerSongs, weekText } from './logic.js';
 import { downloadSong, renameSong, deleteSong, changeWeek, inTurn, addSongsToWeek, isAddingTo, onAdding, gone } from './songs.js';
-import { can, canDelete } from '../data/permissions.js';
+import { can, canDelete, canDeleteWeek, canReview } from '../data/permissions.js';
 import { KEY_CHOICES } from '../core/pitch.js';
 
 let chosen = null;
@@ -120,10 +120,12 @@ export async function show(el, ctx, { query }) {
 
   async function removeWeek() {
     const w = week();
-    if (!await confirmDialog('刪除這一週？', `${dateLabel(w.date)}的歌單會刪除，總庫的歌不受影響。`, { ok: '刪除', danger: true })) return;
+    if (!await confirmDialog('刪除這一週？', `${dateLabel(w.date)}的歌單會${!ctx.store.capabilities.shared ? '刪除'
+      : `送給管理員確認，確認之前先隱藏${canReview(ctx.store) ? '。你是管理員，可以到「刪除審核」確認或還原' : ''}`}。總庫的歌不受影響。`, { ok: '刪除', danger: true })) return;
     await writing(async () => {
       try {
         await inTurn(() => ctx.store.deleteWeek(w.date));
+        toast(ctx.store.capabilities.shared ? '已送出，等管理員確認' : '已刪除');
         chosen = null;
         await reload();
       } catch (e) { ctx.fail(e, '刪除失敗'); }
@@ -222,7 +224,7 @@ export async function show(el, ctx, { query }) {
         const title = songs.find(s => s.id === item.songId)?.title;
         if (title && mayPlan) patch(date, item.songId, { title });
       } },
-      master && { label: '下載 MusicXML（本週的調）', run: () => downloadSong(ctx, item.songId, item) },
+      master && { label: '下載 MusicXML（本週的調）', run: () => downloadSong(ctx, item.songId, item, date) },
       mayPlan && { label: '往前移', disabled: i === 0, run: () => move(date, i, i - 1, 'more') },
       mayPlan && { label: '往後移', disabled: i === n - 1, run: () => move(date, i, i + 1, 'more') },
       (mayPlan || master && canDelete(ctx.store)) && '-',
@@ -305,7 +307,7 @@ export async function show(el, ctx, { query }) {
             h('p', { class: 'quiet' }, mayPlan ? '這裡改的調和歌序只用在這一週，總庫的原版不變。' : '調和歌序是這一週的安排，總庫的原版不變。'),
             h('div', { class: 'week-acts' },
               w.items.length ? h('button', { type: 'button', class: 'link', onclick: copyWeek }, '複製歌單') : null,
-              mayPlan && h('button', { type: 'button', class: 'link danger', onclick: removeWeek }, '刪除這一週'))),
+              mayPlan && canDeleteWeek(ctx.store) && h('button', { type: 'button', class: 'link danger', onclick: removeWeek }, '刪除這一週'))),
         ]);
     el.querySelector('.week-tabs [aria-pressed="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }

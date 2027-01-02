@@ -18,7 +18,7 @@ export function createRemoteStore(config, deps = {}) {
   const accept = data => { user = current(data.user); ai = !!data.ai; api = Number(data.api) || 0; return user; };
 
   /** The clock runs from sending until the whole answer is here. An abort by `signal` rejects with its reason. */
-  async function call(action, body = {}, { signal, timeout = 60_000 } = {}) {
+  async function call(action, body = {}, { signal, timeout = 60_000, keepalive = false } = {}) {
     signal?.throwIfAborted();
     const session = storage.getItem(TOKEN);
     if (action !== 'login' && !session) throw new StoreError('auth', '請先登入');
@@ -30,7 +30,7 @@ export function createRemoteStore(config, deps = {}) {
     try {
       // text/plain keeps this a "simple" request: Apps Script cannot answer a CORS preflight
       const res = await doFetch(config.apiUrl, {
-        method: 'POST', redirect: 'follow', signal: request.signal, headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        method: 'POST', redirect: 'follow', signal: request.signal, keepalive, headers: { 'Content-Type': 'text/plain;charset=utf-8' },
         body: JSON.stringify({ ...body, action, session: session ?? undefined }),
       });
       if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -59,7 +59,7 @@ export function createRemoteStore(config, deps = {}) {
   return {
     get user() { return user; },
     get hasSession() { return !!storage.getItem(TOKEN); },
-    get capabilities() { return { ai, shared: true, review: api >= 2 }; },
+    get capabilities() { return { ai, shared: true, review: api >= 2, log: api >= 3 }; },
     async signIn(googleCredential) {
       forget();
       const data = await call('login', { credential: googleCredential });
@@ -79,6 +79,13 @@ export function createRemoteStore(config, deps = {}) {
       }
     },
     async signOut() { forget(); },
+    /** One's own name. -> user */
+    async setName(name) {
+      const session = storage.getItem(TOKEN), next = current(await call('setName', { name }));
+      // not over another person who came in meanwhile
+      if (user && storage.getItem(TOKEN) === session) user = next;
+      return next;
+    },
     listSongs: () => call('listSongs'),
     getSong,
     saveSong,
@@ -91,20 +98,38 @@ export function createRemoteStore(config, deps = {}) {
     listRemoved: () => call('listRemoved'),
     restoreSong: id => call('restoreSong', { id }),
     async purgeSong(id) { await call('purgeSong', { id }); },
-    async putOriginal(id, page, blob) {
+    /** `restoring`: also for a song in the removal area, and a page that is there stays as it is (admins). */
+    async putOriginal(id, page, blob, { restoring } = {}) {
       const data = await blobToBase64(blob);
-      await call('putOriginal', { id, page, mime: blob.type || 'application/octet-stream', data }, { timeout: 120_000 });
+      await call('putOriginal', { id, page, mime: blob.type || 'application/octet-stream', data, restoring: restoring || undefined }, { timeout: 120_000 });
     },
     async getOriginals(id) {
       return (await call('getOriginals', { id })).map(o => base64ToBlob(o.data, o.mime));
     },
     listWeeks: () => call('listWeeks'),
     saveWeek: week => call('saveWeek', { week }),
+    /** Into the removal area too (a backend with `api` < 3 deletes for real). */
     async deleteWeek(date) { await call('deleteWeek', { date }); },
+    listRemovedWeeks: () => call('listRemovedWeeks'),
+    restoreWeek: (date, removedAt) => call('restoreWeek', { date, removedAt }),
+    async purgeWeek(date, removedAt) { await call('purgeWeek', { date, removedAt }); },
     listMembers: async () => (await call('listMembers')).map(current),
-    /** Without `perms` a person keeps theirs, a new one gets all. */
-    saveMember: async ({ email, role, perms }) => current(await call('saveMember', { email, role, perms })),
+    /** Without `perms` a person keeps theirs, a new one gets all; without `name` they keep that, '' takes it away.
+     *  `existing`: 'conflict' when the person is not on the list, instead of putting them on it. */
+    saveMember: async ({ email, role, perms, name, existing }) => current(await call('saveMember', { email, role, perms, name, existing })),
     async removeMember(email) { await call('removeMember', { email }); },
+    /** -> {entries, next}: newest first; `next` is the `before` of the following page or null */
+    listLog: ({ before, limit } = {}) => call('listLog', { before, limit }),
+    /** Goes on when the tab is closed right after the export. */
+    async logExport({ format, songs, week }) { await call('logExport', { format, songs, week }, { keepalive: true }); },
+    async logBackup({ kind, counts }) { await call('logBackup', { kind, counts }); },
+    exportData: () => call('exportData', {}, { timeout: 120_000 }),
+    /** -> {added} */
+    importSong: ({ score, musicxml = toMusicXML(score), meta }) => call('importSong', { score, musicxml, meta }, { timeout: 120_000 }),
+    /** These three -> {added, skipped} */
+    importWeeks: weeks => call('importWeeks', { weeks }, { timeout: 120_000 }),
+    importMembers: members => call('importMembers', { members }, { timeout: 120_000 }),
+    importLog: entries => call('importLog', { entries }, { timeout: 120_000 }),
     /** images: [{ mimeType, data: base64 }] */
     async ask(images, prompt, { signal, timeout = 120_000 } = {}) { return (await call('ask', { images, prompt }, { signal, timeout })).text; },
   };

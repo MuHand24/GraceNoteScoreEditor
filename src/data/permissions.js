@@ -18,5 +18,8 @@ export const can = (user, perm) => !!user && (user.role === 'admin' || !user.per
  */
 export const canDelete = store => !store.capabilities.shared || store.capabilities.review && can(store.user, 'remove');
 
-/** Does this person decide about the songs in the removal area? */
+/** The same for a whole week: lists have a removal area since `api` 3. */
+export const canDeleteWeek = store => !store.capabilities.shared || !!store.capabilities.log && can(store.user, 'week');
+
+/** Does this person decide about what is in the removal area? */
 export const canReview = store => !!store.capabilities.review && store.user?.role === 'admin';

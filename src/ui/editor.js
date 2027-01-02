@@ -6,6 +6,7 @@ import {
   reviewItems, dismissItem, adoptAI, transposeReview, dateLabel, inWeek, lastSong, whereLabel, withLineBreaks, layoutSignature, barLabel, sectionChoices,
 } from './logic.js';
 import { downloadMusicXML } from './songs.js';
+import { recordExport, museFormat } from './record.js';
 import { entryIn, fieldChange, saveWeekEntry, whatBecame } from './editor-save.js';
 import { editInMuseScore, deepEqual } from './musescore.js';
 import { transposeScore, setNote, insertNote, deleteNote, insertMeasure, deleteMeasure, setMeasure, setChord, setLyric, newNote, keyAt } from '../core/score.js';
@@ -384,7 +385,7 @@ export async function show(el, ctx, { id, query }) {
 
   function download() {
     closeInline(true);
-    downloadMusicXML(view());
+    downloadMusicXML(ctx, view(), week?.date);
   }
 
   /** 更多: what the selection offers, then what concerns the whole song. A phone has no other place for the latter. */
@@ -763,12 +764,12 @@ export async function show(el, ctx, { id, query }) {
     if (became) {
       await dialog('沒有存到：這首歌已經刪除', close => h('div', null,
         h('p', null, `${BECAME[became]}你的修改還在畫面上，可以先下載自己的版本。`),
-        actions(button('下載我的版本', () => downloadMusicXML(view())), button('繼續編輯', () => close(), { class: 'main' }))));
+        actions(button('下載我的版本', () => downloadMusicXML(ctx, view(), week?.date)), button('繼續編輯', () => close(), { class: 'main' }))));
       return;
     }
     const choice = await dialog('沒有存到：別人剛剛改過', close => h('div', null,
       h('p', null, `${e.message || '這首歌在別的地方被修改了'}。你的修改還在畫面上。可以先下載自己的版本，再載入最新版。`),
-      actions(button('下載我的版本', () => downloadMusicXML(view())), button('繼續編輯', () => close()), button('載入最新版（放棄我的修改）', () => close('reload'), { class: 'danger-fill' }))));
+      actions(button('下載我的版本', () => downloadMusicXML(ctx, view(), week?.date)), button('繼續編輯', () => close()), button('載入最新版（放棄我的修改）', () => close('reload'), { class: 'danger-fill' }))));
     if (choice === 'reload') { saved = now(); history.length = pos + 1; ctx.go(location.hash); }
   }
 
@@ -1026,7 +1027,10 @@ export async function show(el, ctx, { id, query }) {
     state.done = (async () => {
       let next = null;
       try {
-        next = await editInMuseScore(before, { note, signal: abort.signal, control });
+        next = await editInMuseScore(before, {
+          note, signal: abort.signal, control,
+          onDownload: name => recordExport(store, { format: museFormat(name), songs: [id] }),
+        });
       } finally {
         if (msOpen === state) msOpen = null;
       }

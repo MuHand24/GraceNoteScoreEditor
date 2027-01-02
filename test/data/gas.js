@@ -24,15 +24,28 @@ export function createBackend({ props = {}, setup = true } = {}) {
   const properties = new Map(Object.entries({ CLIENT_ID, ...props }));
   const files = new Map(), folders = new Map(), books = new Map();
   const tokens = new Map(), geminiCalls = [], logs = [];
-  const state = { gemini: () => ({ code: 200, body: { candidates: [{ content: { parts: [{ text: '{"ok":1}' }] } }] } }), locked: false };
+  const state = {
+    gemini: () => ({ code: 200, body: { candidates: [{ content: { parts: [{ text: '{"ok":1}' }] } }] } }),
+    locked: false,
+    readOnly: false, // every write refused, as on a full Drive
+    writes: 0, // how many there were
+    writesLeft: null, // a number: that many more succeed (moving to the trash always does)
+    refusal: 'Drive storage quota exceeded',
+    storageUsed: () => 1024 * 1024,
+    storageLimit: () => 15 * 1024 * 1024 * 1024,
+  };
+  const checkWrite = () => {
+    state.writes++;
+    if (state.readOnly || state.writesLeft !== null && state.writesLeft-- <= 0) throw new Error(state.refusal);
+  };
 
   const makeFile = blob => {
     const file = {
       id: randomUUID(), blob, trashed: false, parent: null,
       getId: () => file.id, getBlob: () => file.blob,
-      setContent: text => { file.blob = fakeBlob(text, file.blob.getContentType(), file.blob.getName()); return file; },
-      setTrashed: v => { file.trashed = v; return file; },
-      moveTo: folder => { file.parent = folder.getId(); return file; },
+      setContent: text => { checkWrite(); file.blob = fakeBlob(text, file.blob.getContentType(), file.blob.getName()); return file; },
+      setTrashed: v => { if (state.readOnly) checkWrite(); file.trashed = v; return file; },
+      moveTo: folder => { checkWrite(); file.parent = folder.getId(); return file; },
     };
     files.set(file.id, file);
     return file;
@@ -41,8 +54,9 @@ export function createBackend({ props = {}, setup = true } = {}) {
     const folder = {
       id: randomUUID(), name,
       getId: () => folder.id,
-      createFolder: n => makeFolder(n),
+      createFolder: n => { checkWrite(); return makeFolder(n); },
       createFile: (a, content, type) => {
+        checkWrite();
         const file = makeFile(typeof a === 'string' ? fakeBlob(content, type, a) : a);
         file.parent = folder.id;
         return file;
@@ -61,22 +75,50 @@ export function createBackend({ props = {}, setup = true } = {}) {
   };
   const makeSheet = name => {
     const rows = [];
+    let maxRows = 1000, maxCols = 26;
     const sheet = {
       name, rows,
       getLastRow: () => rows.length,
-      appendRow: v => { rows.push(v.map(store)); return sheet; },
-      deleteRow: r => { rows.splice(r - 1, 1); return sheet; },
+      getMaxRows: () => Math.max(maxRows, rows.length),
+      getMaxColumns: () => Math.max(maxCols, rows.reduce((m, r) => Math.max(m, r.length), 0)),
+      insertRowsAfter: (after, howMany) => { checkWrite(); maxRows = Math.max(maxRows, after) + howMany; return sheet; },
+      insertColumnsAfter: (after, howMany) => { checkWrite(); maxCols = Math.max(maxCols, after) + howMany; return sheet; },
+      appendRow: v => { checkWrite(); rows.push(v.map(store)); return sheet; },
+      deleteRow: r => { checkWrite(); rows.splice(r - 1, 1); return sheet; },
       getDataRange: () => ({ getValues: () => rows.length ? rows.map(r => r.map(c => c.value)) : [['']] }),
-      getRange: (r, c, h, w) => ({ setValues: values => values.forEach((row, i) => row.forEach((v, k) => { rows[r - 1 + i][c - 1 + k] = store(v); })) }),
+      getRange: (r, c, h = 1, w = 1) => {
+        if (r < 1 || c < 1 || h < 1 || w < 1) throw new Error('invalid range');
+        return {
+          getValues: () => Array.from({ length: h }, (_, i) => Array.from({ length: w }, (_, k) => rows[r - 1 + i]?.[c - 1 + k]?.value ?? '')),
+          setValues: values => {
+            checkWrite();
+            if (r - 1 + values.length > sheet.getMaxRows()) throw new Error('row out of bounds');
+            values.forEach((row, i) => {
+              const ri = r - 1 + i;
+              while (rows.length <= ri) rows.push([]);
+              row.forEach((v, k) => {
+                const ci = c - 1 + k;
+                while (rows[ri].length < ci) rows[ri].push({ value: '', formula: false });
+                rows[ri][ci] = store(v);
+              });
+            });
+          },
+        };
+      },
     };
     return sheet;
   };
   const makeBook = () => {
     const sheets = new Map();
     const id = randomUUID();
-    const book = { getId: () => id, getSheetByName: n => sheets.get(n) ?? null, insertSheet: n => { sheets.set(n, makeSheet(n)); return sheets.get(n); }, sheets };
+    const book = {
+      getId: () => id,
+      getSheetByName: n => sheets.get(n) ?? null,
+      insertSheet: n => { checkWrite(); sheets.set(n, makeSheet(n)); return sheets.get(n); },
+      sheets,
+    };
     books.set(id, book);
-    files.set(id, { moveTo() {}, getId: () => id });
+    files.set(id, { moveTo() { checkWrite(); }, getId: () => id });
     return book;
   };
 
@@ -102,11 +144,13 @@ export function createBackend({ props = {}, setup = true } = {}) {
       newBlob: (data, type, name) => fakeBlob(data, type, name),
     },
     DriveApp: {
-      createFolder: makeFolder,
+      createFolder: n => { checkWrite(); return makeFolder(n); },
       getFolderById: id => need(folders, id),
       getFileById: id => need(files, id),
+      getStorageUsed: () => state.storageUsed(),
+      getStorageLimit: () => state.storageLimit(),
     },
-    SpreadsheetApp: { create: () => makeBook(), openById: id => need(books, id) },
+    SpreadsheetApp: { create: () => { checkWrite(); return makeBook(); }, openById: id => need(books, id) },
     ContentService: {
       MimeType: { JSON: 'application/json' },
       createTextOutput: text => ({ text, setMimeType() { return this; } }),

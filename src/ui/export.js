@@ -5,6 +5,7 @@ import { dateLabel, isoDate, currentWeek, moveItem, safeName, filterSongs, inWee
 import { renderSheet } from '../view/sheet.js';
 import { renderOverview, exportPages, sheetOrder, downloadBlob, printPages } from '../view/pdf.js';
 import { sharedLoader } from '../import/queue.js';
+import { recordExport } from './record.js';
 
 const NOTATIONS = [['staff', '五線譜'], ['jianpu', '簡譜']];
 const PDF = 'application/pdf';
@@ -47,7 +48,7 @@ export async function show(el, ctx, { query }) {
     : one ? 'library' : currentWeek(weeks.filter(w => w.items.length).map(w => w.date), isoDate(new Date())) ?? 'library';
   let rows = [], overview = false, search = '', turn = 0, ready = Promise.resolve(null);
   let moved = false, shownAs = '', gone = false;
-  let made = null; // the PDF file made for 分享, until the songs or the options change
+  let made = null; // {file, job}: the PDF made for 分享, until the songs or the options change
   const build = job => exportPages(job.svgs, { title: job.overview?.title || job.name.replace(/\.pdf$/i, '') || job.songs.map(s => s.score.title).join('、') });
 
   function choose(value) {
@@ -82,12 +83,14 @@ export async function show(el, ctx, { query }) {
       }
     }
   }
+  const record = (format, job) => recordExport(ctx.store, { format, songs: job.songs.map(s => s.score.id), week: job.week });
   const download = primary('下載 PDF', 'down', () => busy(download, async () => {
     try {
       const job = await latest();
       if (!job) { note.textContent = '先勾選至少一首歌。'; return; }
       note.textContent = '正在做 PDF…';
       downloadBlob(await build(job), job.name);
+      record('pdf', job);
       note.textContent = `已下載 ${job.name}`;
     } catch (e) {
       note.textContent = '';
@@ -95,9 +98,10 @@ export async function show(el, ctx, { query }) {
     }
   }));
   /** `fresh`: just made, so a refusal may only mean that the tap is too long ago. */
-  async function send(file, fresh) {
+  async function send({ file, job }, fresh) {
     try {
       await navigator.share({ files: [file], title: file.name.replace(/\.pdf$/, '') });
+      record('share', job);
       note.textContent = '';
     } catch (e) {
       if (fresh && e.name === 'NotAllowedError') note.textContent = 'PDF 準備好了，再按一次分享';
@@ -117,7 +121,7 @@ export async function show(el, ctx, { query }) {
       note.textContent = '正在做 PDF…';
       const blob = await build(job);
       if (of !== turn) return;
-      made = new File([blob], job.name, { type: PDF });
+      made = { file: new File([blob], job.name, { type: PDF }), job };
     } catch (e) {
       note.textContent = '';
       return ctx.fail(e, '匯出失敗');
@@ -129,6 +133,7 @@ export async function show(el, ctx, { query }) {
       const job = await latest();
       if (!job) return toast('先勾選至少一首歌');
       printPages(job.svgs, job.name.replace(/\.pdf$/, ''));
+      record('print', job); // whether the dialog was cancelled, no browser says
     } catch (e) { ctx.fail(e, '列印失敗'); }
   }));
 
@@ -258,7 +263,7 @@ export async function show(el, ctx, { query }) {
       const svgs = cover ? renderOverview({ title: cover.title, items: chosen.map(s => ({ title: s.score.title, titleEn: s.score.titleEn, key: s.score.key, originalKey: s.originalKey, order: s.order })) }) : [];
       for (const { score, ...options } of chosen) svgs.push(...renderSheet(score, options));
       const name = `${safeName(week ? `${week.date} 主日歌譜` : chosen.length === 1 ? chosen[0].score.title : '歌譜')}.pdf`;
-      return { songs: chosen, svgs, overview: cover, name };
+      return { songs: chosen, svgs, overview: cover, name, week: week?.date };
     })();
     ready.then(job => {
       if (mine !== turn) return;

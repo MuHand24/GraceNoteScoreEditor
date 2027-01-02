@@ -3,6 +3,7 @@ import { h, replace } from './dom.js';
 import { field, select, busy, confirmDialog, toast, empty, whenCalm, keepPlace } from './widgets.js';
 import { PERMS, ALL_PERMS } from '../data/permissions.js';
 import { memberChanges } from './turns.js';
+import { nameDialog } from './name.js';
 
 const ROLES = [['member', '敬拜團成員'], ['admin', '管理員']];
 
@@ -12,6 +13,7 @@ export async function show(el, ctx) {
     return;
   }
   const ticks = ctx.store.capabilities.review; // an older backend knows no permissions
+  const names = ctx.store.capabilities.log; // and one before the last no names
   let ready = false;
   // after the last change what is on screen becomes what is stored, also when it failed
   const changes = memberChanges(ctx.store, async () => {
@@ -35,7 +37,12 @@ export async function show(el, ctx) {
   }
   /** -> true when it is stored */
   async function save(member, done) {
-    try { if (!await changes.save(member)) return false; } catch (e) { ctx.fail(e); return false; }
+    try { if (!await changes.save(member)) return false; } catch (e) {
+      // also 'conflict': the server is busy with another save
+      if (member.existing && e.code === 'conflict' && /名單/.test(e.message)) toast(`沒有存到：${member.email} 已經不在名單上，可能是別的管理員移除的`, 'error');
+      else ctx.fail(e);
+      return false;
+    }
     toast(done);
     return true;
   }
@@ -47,17 +54,30 @@ export async function show(el, ctx) {
     return { picked, rows: PERMS.map((p, i) => h('label', { class: 'check' }, inputs[i], h('span', null, p.label, about && h('span', { class: 'quiet member-perm-about' }, p.about)))), set: on => { for (const i of inputs) { i.checked = on || i.checked; i.disabled = on; } } };
   }
 
+  /**
+   * A change of someone on the list, with only what was changed: a page that is behind neither puts back a person another
+   * admin has removed meanwhile nor undoes their change of the role. An older backend needs the role each time.
+   */
+  const change = (email, changed, role, done) => save({ email, ...(!names && { role }), ...changed, existing: true }, done);
+
   function row(p) {
     const mine = p.email === ctx.user.email, admin = p.role === 'admin';
     const role = select(ROLES, p.role, { 'aria-label': `${p.email} 的角色`, disabled: mine });
-    // the role as it stands in the select: the stored one may be about to change
-    const perms = ticks && boxes(admin ? ALL_PERMS : p.perms ?? ALL_PERMS, { disabled: mine || admin, onPick: picked => save({ email: p.email, role: role.value, perms: picked }, '權限已更新') });
+    const perms = ticks && boxes(admin ? ALL_PERMS : p.perms ?? ALL_PERMS, { disabled: mine || admin, onPick: picked => change(p.email, { perms: picked }, role.value, '權限已更新') });
     role.addEventListener('change', () => {
       if (role.value === 'admin' && perms) perms.set(true);
-      save({ email: p.email, role: role.value }, '角色已更新');
+      change(p.email, { role: role.value }, role.value, '角色已更新');
     });
+    const rename = async () => {
+      const name = await nameDialog('改名字', { value: p.name, empty: true, note: `${p.email}。留白的話，就用 Google 帳號上的名字，對方下次登入時會再問一次。` });
+      if (name !== undefined && name !== (p.name ?? '')) change(p.email, { name }, role.value, '名字已更新');
+    };
     const tr = h('tr', null,
-      h('th', { scope: 'row' }, p.email), h('td', null, role),
+      h('th', { scope: 'row' }, !names ? p.email : [
+        h('span', { class: 'member-name' }, p.name ? h('span', null, p.name) : h('span', { class: 'quiet' }, '還沒填名字'),
+          h('button', { type: 'button', class: 'link small', 'aria-label': `改 ${p.email} 的名字`, onclick: rename }, '改名字')),
+        h('span', { class: 'quiet member-mail' }, p.email)]),
+      h('td', null, role),
       perms && h('td', { class: 'member-perms' }, h('div', { role: 'group', 'aria-label': `${p.email} 可以做的事` }, perms.rows,
         admin && h('p', { class: 'quiet' }, '管理員可以做所有的事'))),
       h('td', { class: 'end' }, mine ? h('span', { class: 'quiet' }, '你') : h('button', { type: 'button', class: 'link danger', 'aria-label': `移除 ${p.email}`, onclick: async e => {
@@ -76,7 +96,7 @@ export async function show(el, ctx) {
     if (!people.length) { replace(list, empty('名單是空的。')); return; }
     const head = text => h('th', { scope: 'col' }, text);
     replace(list, h('table', null,
-      h('thead', null, h('tr', null, head('Email'), head('角色'), ticks && head('可以做的事'), h('th', null, h('span', { class: 'sr' }, '操作')))),
+      h('thead', null, h('tr', null, head(names ? '名字和 email' : 'Email'), head('角色'), ticks && head('可以做的事'), h('th', null, h('span', { class: 'sr' }, '操作')))),
       h('tbody', null, people.map(row))));
   }
 
@@ -115,7 +135,7 @@ export async function show(el, ctx) {
     form,
     h('div', { class: 'member-about' },
       h('p', { class: 'quiet' }, '名單上的每個人都可以看譜、看歌單和匯出。', ticks ? '其他的事由你逐人勾選。' : '成員也可以匯入、編輯樂譜和排歌單。'),
-      h('p', { class: 'quiet' }, '管理員可以做所有的事，也管理這份名單', ticks ? '，並確認刪除的樂譜。' : '。'),
+      h('p', { class: 'quiet' }, '管理員可以做所有的事，也管理這份名單', ticks ? `，並確認刪除的樂譜${names ? '和歌單' : ''}。` : '。'),
       ticks && h('p', { class: 'quiet' }, '改了就會存。對方已經開著的畫面，重新整理後才會跟著變。')),
     list);
   draw();
