@@ -1,6 +1,7 @@
 // 看譜: the score alone, large, for playing from. It only reads: nothing here changes any data.
 import { h, icon, replace } from './dom.js';
 import { button, segmented, select, swipe, orderLine, toast, whenCalm, errorText } from './widgets.js';
+import { can, canReview } from '../data/permissions.js';
 import { orderOf, inWeek } from './logic.js';
 import { linesOf, turnAction, canTurn, sectionTop, weekPlace, isBlank, isGone, capoOptions, capoScore, capoRead, capoWrite, shapeKey } from './reading.js';
 import { renderReading } from '../view/reading.js';
@@ -65,7 +66,8 @@ export function show(el, ctx, { id, query }) {
   let ending = 0;  // the timer of a notice in the bar
   let notation = recall(NOTATION) === 'jianpu' ? 'jianpu' : 'staff';
 
-  const back = h('a', { class: 'btn plain sq rback', href: date ? `#/week?date=${encodeURIComponent(date)}` : '#/library', 'aria-label': date ? '回歌單' : '回總庫' }, icon('back'));
+  const [home, homeText] = date ? [`#/week?date=${encodeURIComponent(date)}`, '回歌單'] : query.get('from') === 'review' && canReview(ctx.store) ? ['#/review', '回刪除審核'] : ['#/library', '回總庫'];
+  const back = h('a', { class: 'btn plain sq rback', href: home, 'aria-label': homeText }, icon('back'));
   const head = h('header', { class: 'rhead' });
   const body = h('div', { class: 'container read-body' });
   const headRow = (...rest) => replace(head, h('div', { class: 'container' }, back, ...rest));
@@ -76,10 +78,12 @@ export function show(el, ctx, { id, query }) {
   /* ---------- what is shown ---------- */
 
   async function load() {
-    const [songs, weeks, got] = await Promise.all([
+    const [songs, weeks, got, waiting] = await Promise.all([
       ctx.store.listSongs(),
       date ? ctx.store.listWeeks() : [],
       ctx.store.getSong(id).then(value => ({ value }), error => ({ error })),
+      // only an admin gets to see a song in the removal area
+      canReview(ctx.store) ? ctx.store.listRemoved().catch(() => []) : [],
     ]);
     const meta = songs.find(s => s.id === id);
     if (got.error) {
@@ -92,6 +96,7 @@ export function show(el, ctx, { id, query }) {
     const neighbour = to => to && { id: to.songId, place: to.place, title: songs.find(s => s.id === to.songId)?.title || '未命名' };
     return {
       score,
+      removed: waiting.some(s => s.id === id),
       title: score.title || '未命名',
       original: master.originalKey ?? master.key,
       order: place?.item.order ?? orderOf(master),
@@ -110,7 +115,7 @@ export function show(el, ctx, { id, query }) {
     clearTimeout(ending);
     if (song.missing) {
       headRow();
-      message('找不到這首歌，可能已經從總庫刪除。', h('a', { class: 'btn', href: back.getAttribute('href') }, date ? '回歌單' : '回總庫'));
+      message('找不到這首歌，可能已刪除或等待刪除。', h('a', { class: 'btn', href: home }, homeText));
       return;
     }
     const { score, title, original, order, place } = song;
@@ -118,6 +123,7 @@ export function show(el, ctx, { id, query }) {
     ranges = sectionRanges(score);
     document.title = `${title}，看譜，Grace Note`;
     const inList = !!place;
+    const mayEdit = can(ctx.user, 'edit') && !song.removed;
     const edit = `#/edit/${encodeURIComponent(id)}${inList ? `?week=${date}` : ''}`;
     keyText = h('strong', { class: 'rkey' });
     // a tap with a finger or mouse gives the focus back to the page, or a pedal would change the capo
@@ -154,7 +160,7 @@ export function show(el, ctx, { id, query }) {
       h('div', { class: 'acts' },
         notationPick,
         h('label', { class: 'rcapo-pick' }, h('span', null, 'Capo'), capoPick),
-        h('a', { class: 'btn', href: edit }, '編輯')));
+        mayEdit && h('a', { class: 'btn', href: edit }, '編輯')));
     nameKey();
 
     const turner = (label, to) => button(label, () => open(to), { disabled: !to });
@@ -162,10 +168,10 @@ export function show(el, ctx, { id, query }) {
       turner('上一首', place.previous),
       h('p', { class: 'rcount quiet num' }, countText()),
       turner('下一首', place.next));
-    const note = date && !inList ? h('p', { class: 'read-note', role: 'status' }, '這首歌不在這一週的歌單裡，顯示總庫的版本。') : null;
+    const note = song.removed ? h('p', { class: 'read-note', role: 'status' }, '這首歌正在等待確認刪除，這裡只能看。') : date && !inList ? h('p', { class: 'read-note', role: 'status' }, '這首歌不在這一週的歌單裡，顯示總庫的版本。') : null;
 
     if (isBlank(score)) {
-      message('這首歌還沒有音符。', h('a', { class: 'btn', href: edit }, '去編輯'));
+      message('這首歌還沒有音符。', mayEdit && h('a', { class: 'btn', href: edit }, '去編輯'));
       if (note) body.prepend(note);
       if (bar) body.append(bar);
       return;
@@ -353,7 +359,7 @@ export function show(el, ctx, { id, query }) {
     } catch (e) {
       if (gone) return;
       message(errorText(e), button('再試一次', () => { replace(body); start(); }),
-        h('a', { class: 'btn', href: back.getAttribute('href') }, date ? '回歌單' : '回總庫'));
+        h('a', { class: 'btn', href: home }, homeText));
       ctx.fail(e);
     } finally {
       clearTimeout(slow);
@@ -370,7 +376,7 @@ export function show(el, ctx, { id, query }) {
   }
 
   const calm = whenCalm(el, refresh, () => !song);
-  const off = ctx.store.onChange?.(names => { if (names.includes('songs') || date && names.includes('weeks')) calm.run(); });
+  const off = ctx.store.onChange?.(names => { if (names.includes('songs') || names.includes('removed') || date && names.includes('weeks')) calm.run(); });
   // text is measured to lay the score out: again once a late font has arrived
   const fontsArrived = () => redraw();
   document.fonts?.addEventListener('loadingdone', fontsArrived);

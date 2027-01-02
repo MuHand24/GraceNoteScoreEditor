@@ -3,6 +3,7 @@
 // Script Properties set by hand: CLIENT_ID, GEMINI_API_KEY (secret), GEMINI_MODEL (optional).
 // Created by setup(): FOLDER_ID, SONGS_ID, ORIGINALS_ID, SHEET_ID, HMAC_SECRET (secret).
 
+var API_VERSION = 2;
 var SESSION_SECONDS = 12 * 3600;
 var DEFAULT_MODEL = 'gemini-3.8-flash';
 var LIMITS = {
@@ -10,33 +11,41 @@ var LIMITS = {
   items: 30, order: 60, images: 12, imageChars: 15e6, prompt: 20000, members: 500, songs: 5000
 };
 var TABS = {
-  songs: ['id', 'title', 'chars', 'key', 'time', 'tempo', 'source', 'lastUsed', 'updatedAt', 'rev', 'xmlFileId', 'jsonFileId', 'originals'],
+  songs: ['id', 'title', 'chars', 'key', 'time', 'tempo', 'source', 'lastUsed', 'updatedAt', 'rev', 'xmlFileId', 'jsonFileId', 'originals', 'removedAt', 'removedBy'],
   weeks: ['date', 'items', 'rev'],
-  members: ['email', 'role']
+  members: ['email', 'role', 'perms']
 };
 var NUMERIC = { chars: true, tempo: true, rev: true };
 var ROLES = ['admin', 'member'];
+var PERMS = ['week', 'import', 'edit', 'remove'];
+var PERM_LABELS = {
+  week: '排歌單',
+  import: '匯入和新增樂譜',
+  edit: '編輯樂譜',
+  remove: '刪除樂譜'
+};
 var IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
 var ORIGINAL_TYPES = IMAGE_TYPES.concat(['image/gif', 'application/pdf', 'application/octet-stream', 'application/xml', 'text/xml',
   'application/zip', 'application/vnd.recordare.musicxml', 'application/vnd.recordare.musicxml+xml']);
 
-var ALL = ROLES;
-var ADMINS = ['admin'];
 var ACTIONS = {
-  me: { roles: ALL, run: actionMe },
-  listSongs: { roles: ALL, run: actionListSongs },
-  getSong: { roles: ALL, run: actionGetSong },
-  saveSong: { roles: ALL, write: true, run: actionSaveSong },
-  deleteSong: { roles: ALL, write: true, run: actionDeleteSong },
-  putOriginal: { roles: ALL, write: true, run: actionPutOriginal },
-  getOriginals: { roles: ALL, run: actionGetOriginals },
-  listWeeks: { roles: ALL, run: actionListWeeks },
-  saveWeek: { roles: ALL, write: true, run: actionSaveWeek },
-  deleteWeek: { roles: ALL, write: true, run: actionDeleteWeek },
-  listMembers: { roles: ADMINS, run: actionListMembers },
-  saveMember: { roles: ADMINS, write: true, run: actionSaveMember },
-  removeMember: { roles: ADMINS, write: true, run: actionRemoveMember },
-  ask: { roles: ALL, run: actionAsk }
+  me: { need: 'any', run: actionMe },
+  listSongs: { need: 'any', run: actionListSongs },
+  getSong: { need: 'any', run: actionGetSong },
+  saveSong: { need: 'any', write: true, run: actionSaveSong }, // checks edit or import under the lock
+  deleteSong: { need: 'remove', write: true, run: actionDeleteSong },
+  listRemoved: { need: 'admin', run: actionListRemoved },
+  restoreSong: { need: 'admin', write: true, run: actionRestoreSong },
+  purgeSong: { need: 'admin', write: true, run: actionPurgeSong },
+  putOriginal: { need: ['import', 'edit'], write: true, run: actionPutOriginal },
+  getOriginals: { need: 'any', run: actionGetOriginals },
+  listWeeks: { need: 'any', run: actionListWeeks },
+  saveWeek: { need: 'week', write: true, run: actionSaveWeek },
+  deleteWeek: { need: 'week', write: true, run: actionDeleteWeek },
+  listMembers: { need: 'admin', run: actionListMembers },
+  saveMember: { need: 'admin', write: true, run: actionSaveMember },
+  removeMember: { need: 'admin', write: true, run: actionRemoveMember },
+  ask: { need: ['import', 'edit'], run: actionAsk }
 };
 
 /* ---------- one-time setup (run by the owner from the editor) ---------- */
@@ -63,8 +72,25 @@ function setup() {
       props.setProperty('SHEET_ID', book.getId());
     }
     Object.keys(TABS).forEach(function (name) {
+      var cols = TABS[name];
       var sheet = book.getSheetByName(name) || book.insertSheet(name);
-      if (sheet.getLastRow() === 0) sheet.appendRow(TABS[name].map(cell));
+      if (sheet.getLastRow() === 0) {
+        sheet.appendRow(cols.map(cell));
+      } else {
+        var header = sheet.getDataRange().getValues()[0];
+        var next = [];
+        var changed = false;
+        for (var i = 0; i < cols.length; i++) {
+          var h = header[i] === undefined ? '' : String(header[i]);
+          if (!h) {
+            next.push(cols[i]);
+            changed = true;
+          } else {
+            next.push(h);
+          }
+        }
+        if (changed) sheet.getRange(1, 1, 1, cols.length).setValues([next.map(cell)]);
+      }
     });
     if (!props.getProperty('HMAC_SECRET')) {
       props.setProperty('HMAC_SECRET', Utilities.getUuid() + Utilities.getUuid() + Utilities.getUuid());
@@ -73,8 +99,10 @@ function setup() {
     if (owner) {
       var members = readRows('members');
       var mine = members.filter(function (m) { return normaliseEmail(m.email) === owner; })[0];
-      if (!mine) appendRecord('members', { email: owner, role: 'admin' });
-      else if (!members.some(function (m) { return m.role === 'admin'; })) writeRecord('members', mine._row, { email: owner, role: 'admin' });
+      if (!mine) appendRecord('members', { email: owner, role: 'admin', perms: '' });
+      else if (!members.some(function (m) { return m.role === 'admin'; })) {
+        writeRecord('members', mine._row, { email: owner, role: 'admin', perms: mine.perms });
+      }
     }
   } finally {
     lock.releaseLock();
@@ -89,7 +117,7 @@ function existing(id, open) {
 /* ---------- entry points ---------- */
 
 function doGet() {
-  return reply({ ok: true, data: { service: 'GraceNoteScoreEditor' } });
+  return reply({ ok: true, data: { service: 'GraceNoteScoreEditor', api: API_VERSION } });
 }
 
 function doPost(e) {
@@ -113,7 +141,7 @@ function handle(req) {
   var action = ACTIONS[req.action];
   var claims = verifySession(req.session); // cheap: no lock or sheet access for strangers
   var run = function () {
-    var user = authorise(claims, action.roles);
+    var user = authorise(claims, action.need);
     return action.run(req, user);
   };
   return action.write ? locked(run) : run();
@@ -144,7 +172,12 @@ function actionLogin(req) {
   if (!member) fail('forbidden', '這個帳號還沒有使用權限，請管理員加入');
   var name = String(claims.name || email).slice(0, 100);
   var session = signSession({ e: email, n: name, x: now() + SESSION_SECONDS });
-  return { session: session, user: { email: email, name: name, role: member.role }, ai: aiAvailable() };
+  return {
+    api: API_VERSION,
+    session: session,
+    user: { email: email, name: name, role: member.role, perms: effectivePerms(member) },
+    ai: aiAvailable()
+  };
 }
 
 function verifyGoogleToken(credential) {
@@ -197,16 +230,41 @@ function verifySession(session) {
   return claims;
 }
 
-/** The allow-list is read on every request, so removal and role changes apply at once. */
-function authorise(claims, roles) {
+function hasPerm(user, perm) {
+  return user.role === 'admin' || user.perms.indexOf(perm) >= 0;
+}
+
+function needPermsMessage(list) {
+  return '你沒有' + list.map(function (p) { return '「' + PERM_LABELS[p] + '」'; }).join('或') + '的權限，請找管理員開啟';
+}
+
+function requirePerm(user, perm) {
+  if (PERMS.indexOf(perm) < 0) fail('forbidden', '你的權限不能做這個動作');
+  if (!hasPerm(user, perm)) fail('forbidden', needPermsMessage([perm]));
+}
+
+/** The allow-list is read on every request, so removal, role and permission changes apply at once. */
+function authorise(claims, need) {
   var member = findMember(claims.e);
   if (!member) fail('auth', '這個帳號已沒有使用權限');
-  if (roles.indexOf(member.role) < 0) fail('forbidden', '你的權限不能做這個動作');
-  return { email: claims.e, name: claims.n, role: member.role };
+  var user = { email: claims.e, name: claims.n, role: member.role, perms: effectivePerms(member) };
+  if (need === 'any') return user;
+  if (need === 'admin') {
+    if (user.role !== 'admin') fail('forbidden', '你的權限不能做這個動作');
+    return user;
+  }
+  var list = typeof need === 'string' ? [need] : (Array.isArray(need) ? need : null);
+  if (!list || !list.length || !list.every(function (p) { return typeof p === 'string' && PERMS.indexOf(p) >= 0; })) {
+    fail('forbidden', '你的權限不能做這個動作');
+  }
+  if (!list.some(function (p) { return hasPerm(user, p); })) {
+    fail('forbidden', needPermsMessage(list));
+  }
+  return user;
 }
 
 function actionMe(req, user) {
-  return { user: user, ai: aiAvailable() };
+  return { api: API_VERSION, user: user, ai: aiAvailable() };
 }
 
 function aiAvailable() {
@@ -233,23 +291,58 @@ function normaliseEmail(email) {
   return s.length <= 254 && /^[a-z0-9_][a-z0-9._%+-]*@[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(s) ? s : '';
 }
 
+function parsePerms(raw) {
+  var s = String(raw == null ? '' : raw).trim();
+  if (!s) return PERMS.slice();
+  if (s === 'none') return [];
+  var set = {};
+  s.split(',').forEach(function (p) {
+    var name = p.trim();
+    if (PERMS.indexOf(name) >= 0) set[name] = true;
+  });
+  return PERMS.filter(function (p) { return !!set[p]; });
+}
+
+function formatPerms(list) {
+  return list.length ? list.join(',') : 'none';
+}
+
+function cleanPerms(perms) {
+  if (!Array.isArray(perms) || perms.length > PERMS.length) fail('bad', '權限格式不正確');
+  var set = {};
+  perms.forEach(function (p) {
+    if (typeof p !== 'string' || PERMS.indexOf(p) < 0) fail('bad', '權限不正確');
+    set[p] = true;
+  });
+  return PERMS.filter(function (p) { return !!set[p]; });
+}
+
+function effectivePerms(member) {
+  return member.role === 'admin' ? PERMS.slice() : parsePerms(member.perms);
+}
+
 function actionListMembers() {
-  return readRows('members').map(function (m) { return { email: m.email, role: normaliseRole(m.role) }; });
+  return readRows('members').map(function (m) {
+    var role = normaliseRole(m.role);
+    return { email: m.email, role: role, perms: role === 'admin' ? PERMS.slice() : parsePerms(m.perms) };
+  });
 }
 
 function actionSaveMember(req) {
   var email = normaliseEmail(req.email);
   if (!email) fail('bad', 'Email 格式不正確');
   if (ROLES.indexOf(req.role) < 0) fail('bad', '角色不正確');
+  var given = req.perms === undefined ? null : cleanPerms(req.perms);
   var rows = readRows('members');
   var mine = rows.filter(function (m) { return normaliseEmail(m.email) === email; });
   if (req.role !== 'admin' && mine.length) keepAnAdmin(rows, email);
-  if (mine.length) writeRecord('members', mine[0]._row, { email: email, role: req.role });
+  var stored = given !== null ? formatPerms(given) : (mine.length ? mine[0].perms : '');
+  if (mine.length) writeRecord('members', mine[0]._row, { email: email, role: req.role, perms: stored });
   else {
     if (rows.length >= LIMITS.members) fail('bad', '成員數量已達上限');
-    appendRecord('members', { email: email, role: req.role });
+    appendRecord('members', { email: email, role: req.role, perms: stored });
   }
-  return { email: email, role: req.role };
+  return { email: email, role: req.role, perms: req.role === 'admin' ? PERMS.slice() : parsePerms(stored) };
 }
 
 function actionRemoveMember(req) {
@@ -350,6 +443,10 @@ function findSong(id) {
 
 /* ---------- songs ---------- */
 
+function isRemoved(row) {
+  return !!row.removedAt;
+}
+
 function toMeta(row) {
   return {
     id: row.id, title: row.title, chars: row.chars || 0, key: row.key, time: row.time, tempo: row.tempo,
@@ -357,17 +454,25 @@ function toMeta(row) {
   };
 }
 
-function actionListSongs() {
-  return readRows('songs').map(toMeta);
+function toRemoved(row) {
+  var meta = toMeta(row);
+  meta.removedAt = row.removedAt;
+  meta.removedBy = row.removedBy;
+  return meta;
 }
 
-function actionGetSong(req) {
+function actionListSongs() {
+  return readRows('songs').filter(function (s) { return !isRemoved(s); }).map(toMeta);
+}
+
+function actionGetSong(req, user) {
   var row = findSong(req.id);
+  if (isRemoved(row) && user.role !== 'admin') fail('bad', '找不到這首歌');
   var score = JSON.parse(DriveApp.getFileById(row.jsonFileId).getBlob().getDataAsString('UTF-8'));
   return { score: score, meta: toMeta(row) };
 }
 
-function actionSaveSong(req) {
+function actionSaveSong(req, user) {
   var score = req.score;
   if (!isObject(score) || !Array.isArray(score.measures) || score.measures.length > LIMITS.measures) fail('bad', '樂譜格式不正確');
   var id = checkId(score.id);
@@ -378,8 +483,17 @@ function actionSaveSong(req) {
   var rows = readRows('songs');
   var row = rows.filter(function (s) { return s.id === id; })[0];
   var rev = req.rev || 0;
-  if (row ? rev !== row.rev : rev !== 0) fail('conflict', row ? '這首歌已被其他人修改過' : '這首歌已被刪除');
-  if (!row && rows.length >= LIMITS.songs) fail('bad', '歌曲數量已達上限');
+  if (row) {
+    // rev 0 is a first save whose answer was lost: it gets a conflict, never a write, so adding songs is enough
+    if (rev !== 0) requirePerm(user, 'edit');
+    else if (!hasPerm(user, 'import') && !hasPerm(user, 'edit')) fail('forbidden', needPermsMessage(['import', 'edit']));
+    if (isRemoved(row)) fail('conflict', '這首歌正在等待管理員確認刪除');
+    if (rev === 0 || rev !== row.rev) fail('conflict', '這首歌已被其他人修改過');
+  } else {
+    if (rev !== 0) fail('conflict', '這首歌已被刪除');
+    requirePerm(user, 'import');
+    if (rows.length >= LIMITS.songs) fail('bad', '歌曲數量已達上限');
+  }
 
   var title = cleanText(score.title, LIMITS.title);
   var record = {
@@ -393,7 +507,9 @@ function actionSaveSong(req) {
     lastUsed: row ? row.lastUsed : '',
     updatedAt: new Date().toISOString(),
     rev: row ? row.rev + 1 : 1,
-    originals: row ? row.originals : ''
+    originals: row ? row.originals : '',
+    removedAt: row ? row.removedAt : '',
+    removedBy: row ? row.removedBy : ''
   };
   if (row) {
     record.xmlFileId = row.xmlFileId;
@@ -423,8 +539,35 @@ function trash(fileId) {
   try { DriveApp.getFileById(fileId).setTrashed(true); } catch (x) { console.warn('file already gone'); }
 }
 
-function actionDeleteSong(req) {
+function actionDeleteSong(req, user) {
   var row = findSong(req.id);
+  if (isRemoved(row)) return null;
+  row.removedAt = new Date().toISOString();
+  row.removedBy = user.email;
+  writeRecord('songs', row._row, row);
+  return null;
+}
+
+function actionListRemoved() {
+  return readRows('songs')
+    .filter(isRemoved)
+    .sort(function (a, b) { return a.removedAt < b.removedAt ? 1 : a.removedAt > b.removedAt ? -1 : 0; })
+    .map(toRemoved);
+}
+
+function actionRestoreSong(req) {
+  var row = findSong(req.id);
+  if (isRemoved(row)) {
+    row.removedAt = '';
+    row.removedBy = '';
+    writeRecord('songs', row._row, row);
+  }
+  return toMeta(row);
+}
+
+function actionPurgeSong(req) {
+  var row = findSong(req.id);
+  if (!isRemoved(row)) fail('bad', '這首歌不在刪除待確認清單裡');
   var originals = originalsOf(row);
   [row.xmlFileId, row.jsonFileId].concat(Object.keys(originals).map(function (p) { return originals[p]; })).forEach(trash);
   tab('songs').deleteRow(row._row);
@@ -433,6 +576,7 @@ function actionDeleteSong(req) {
 
 function actionPutOriginal(req) {
   var row = findSong(req.id);
+  if (isRemoved(row)) fail('conflict', '這首歌正在等待管理員確認刪除');
   var page = req.page;
   if (typeof page !== 'number' || page % 1 !== 0 || page < 0 || page >= LIMITS.pages) fail('bad', '頁碼不正確');
   if (ORIGINAL_TYPES.indexOf(req.mime) < 0) fail('bad', '不支援的檔案類型');
@@ -449,8 +593,10 @@ function actionPutOriginal(req) {
   return null;
 }
 
-function actionGetOriginals(req) {
-  var originals = originalsOf(findSong(req.id));
+function actionGetOriginals(req, user) {
+  var row = findSong(req.id);
+  if (isRemoved(row) && user.role !== 'admin') fail('bad', '找不到這首歌');
+  var originals = originalsOf(row);
   return Object.keys(originals).map(Number).sort(function (a, b) { return a - b; }).map(function (page) {
     var blob = DriveApp.getFileById(originals[page]).getBlob();
     return { page: page, mime: blob.getContentType(), data: Utilities.base64Encode(blob.getBytes()) };
@@ -492,8 +638,8 @@ function actionSaveWeek(req) {
 
   var before = row ? toWeek(row).items : [];
   var known = {};
-  readRows('songs').forEach(function (s) { known[s.id] = true; });
-  before.forEach(function (i) { known[i.songId] = true; }); // a song deleted later may stay in its week
+  readRows('songs').forEach(function (s) { if (!isRemoved(s)) known[s.id] = true; });
+  before.forEach(function (i) { known[i.songId] = true; }); // a song removed or deleted later may stay in its week
   var items = week.items.map(function (i) { return cleanItem(i, known); });
   var record = { date: date, items: JSON.stringify(items), rev: row ? row.rev + 1 : 1 };
   if (record.items.length > 45000) fail('bad', '歌單太大');

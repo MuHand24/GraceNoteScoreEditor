@@ -133,6 +133,10 @@ a.set-title:hover {
   color: var(--color-muted);
 }
 
+.key-gone.fixed {
+  color: var(--color-ink);
+}
+
 .set-orig {
   color: var(--color-muted);
   font-size: var(--text-sm);
@@ -417,6 +421,81 @@ td.c-key {
   justify-self: start;
 }
 
+/* the permissions of a new member: two by two where there is room */
+.member-new {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr));
+  gap: 0 var(--space-lg);
+}
+
+.member-perm-about {
+  display: block;
+}
+
+.member-perms .check {
+  min-height: 44px;
+}
+
+.member-perms > div {
+  display: grid;
+  grid-template-columns: repeat(2, max-content);
+  gap: 0 var(--space-lg);
+}
+
+.member-perms .quiet {
+  grid-column: 1 / -1;
+}
+
+.check:has(input:disabled) {
+  color: var(--color-muted);
+  cursor: default;
+}
+
+.member-old {
+  margin-top: var(--space-md);
+  padding: var(--space-sm) var(--space-md);
+  border: 1px solid var(--color-error);
+  border-radius: var(--radius-card);
+}
+
+/* ---------- songs waiting for a decision ---------- */
+.review-list {
+  margin-top: var(--space-lg);
+}
+
+.plain-list {
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--color-ink);
+  list-style: none;
+}
+
+.review-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-lg);
+  padding-block: var(--space-sm);
+  border-bottom: 1px solid var(--color-rule);
+}
+
+.review-song {
+  flex: 1 1 260px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.review-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+}
+
+.review-acts .btn.danger {
+  color: var(--color-error);
+}
+
 .member-about {
   margin-bottom: var(--space-lg);
 }
@@ -612,7 +691,11 @@ td.c-key {
     column-gap: var(--space-2xs);
   }
 
-  .picking + .table-wrap tr {
+  .p-library .no-add tr {
+    grid-template-columns: minmax(0, 1fr) 48px 44px;
+  }
+
+  .p-library .picking + .table-wrap tr {
     grid-template-columns: 32px minmax(0, 1fr) 48px;
   }
 
@@ -741,6 +824,20 @@ td.c-key {
 
   .member-list tbody th {
     flex: 0 0 100%;
+  }
+
+  .member-list tbody .member-perms {
+    order: 3;
+    flex: 0 0 100%;
+  }
+
+  .member-perms > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .review-acts,
+  .review-acts .btn {
+    flex: 1 1 auto;
   }
 
   .member-list tbody tr:first-child {

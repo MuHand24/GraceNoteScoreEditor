@@ -11,16 +11,19 @@ import * as week from './ui/week.js';
 import * as exporter from './ui/export.js';
 import * as library from './ui/library.js';
 import * as members from './ui/members.js';
+import * as review from './ui/review.js';
+import { can, canReview } from './data/permissions.js';
 import * as reader from './ui/read.js';
 
-// in the order of the menu; `hidden` routes are not in it, `bare` pages lay out their own width
+// in the order of the menu; `perm`, `roles` and `when` say for whom; `admin` ones are links in the top bar on phones; `hidden` routes are not in it, `bare` pages lay out their own width
 const ROUTES = {
   week: { page: week, label: '歌單', icon: 'calendar' },
-  edit: { page: editor, label: '編輯', icon: 'music' },
+  edit: { page: editor, label: '編輯', icon: 'music', perm: 'edit' },
   export: { page: exporter, label: '匯出', icon: 'pdf' },
   library: { page: library, label: '總庫', icon: 'library' },
-  import: { page: importPage, label: '匯入', icon: 'upload' },
-  members: { page: members, label: '成員', icon: 'people', roles: ['admin'], shared: true },
+  import: { page: importPage, label: '匯入', icon: 'upload', perm: 'import' },
+  members: { page: members, label: '成員', icon: 'people', roles: ['admin'], shared: true, admin: true },
+  review: { page: review, label: '刪除審核', short: '審核', icon: 'trash', when: canReview, admin: true },
   read: { page: reader, label: '看譜', hidden: true, bare: true },
 };
 
@@ -29,6 +32,7 @@ const store = createStore(config);
 let current = null, currentHash = null, sequence = 0, main = null;
 // each history entry is numbered, so that a refused move can be walked back
 let currentIndex = -1, before = null, asking = null, returning = false;
+let stale = false; // the menu is older than what the person may do now
 let account = null; // who was signed in last: the import queue is theirs
 
 const ctx = {
@@ -60,8 +64,23 @@ store.onExpired?.(e => { if (main && !current?.dirty?.()) showLogin(errorText(e)
 
 const allowed = name => {
   const r = ROUTES[name];
-  return r && (!r.roles || r.roles.includes(store.user?.role));
+  return r && (!r.roles || r.roles.includes(store.user?.role)) && (!r.perm || can(store.user, r.perm)) && (!r.when || r.when(store));
 };
+
+/** An admin has changed what this person may do: the menu and the screen follow, but never over unsaved work. */
+store.onChange?.(names => {
+  if (!main) return;
+  if (names.includes('removed')) countWaiting();
+  if (!names.includes('user')) return;
+  stale = true;
+  // imports would go on behind a page that can no longer be opened
+  let dropped = false;
+  if (!can(store.user, 'import')) { dropped = importPage.unsaved(); importPage.clear(); }
+  const also = dropped ? '。匯入已停止，還沒存好的樂譜沒有存進總庫' : '';
+  if (asking || current?.dirty?.()) return toast(`你的權限有變動，離開這個畫面後會更新${also}`, 'error');
+  toast(`你的權限有變動，畫面已更新${also}`, dropped ? 'error' : '');
+  route();
+});
 
 function parse() {
   const [path, query] = location.hash.replace(/^#\/?/, '').split('?');
@@ -73,19 +92,40 @@ const toneLabel = () => globalThis.tone?.night ? '淺色' : '深色'; // the one
 
 function shell() {
   const shown = Object.entries(ROUTES).filter(([name, r]) => !r.hidden && allowed(name) && (!r.shared || store.capabilities.shared));
-  const link = ([name, r]) => h('a', { href: `#/${name}`, class: name === 'members' ? 'adm' : null, 'data-route': name }, icon(r.icon), r.label);
+  const link = ([name, r]) => h('a', { href: `#/${name}`, class: r.admin ? 'adm' : null, 'data-route': name }, icon(r.icon), r.label, name === 'review' && waiting());
+  const waiting = () => h('span', { class: 'waiting', hidden: true });
+  stale = false;
   main = h('main', { id: 'main', tabindex: '-1' });
   replace(root,
     h('header', { class: 'top' }, h('div', { class: 'container' },
       h('a', { class: 'mark', href: '#/week' }, 'Grace Note'),
       h('nav', { class: 'nav', 'aria-label': '主選單' }, shown.map(link)),
       h('div', { class: 'end' },
-        // phones: 成員 is not among the tabs
-        shown.some(([name]) => name === 'members') && h('a', { class: 'btn plain adm-link', href: '#/members', 'data-route': 'members' }, ROUTES.members.label),
+        // phones: the admin's pages are not among the tabs
+        shown.filter(([, r]) => r.admin).map(([name, r]) => h('a', { class: 'btn plain adm-link', href: `#/${name}`, 'data-route': name, 'aria-label': r.short && r.label }, r.short ?? r.label, name === 'review' && waiting())),
         h('button', { type: 'button', class: 'btn plain', onclick: e => { globalThis.tone?.toggle(); e.currentTarget.textContent = toneLabel(); } }, toneLabel()),
         store.capabilities.shared && h('button', { type: 'button', class: 'btn plain', onclick: signOut }, '登出')))),
     !store.capabilities.shared && h('p', { class: 'local-note' }, '單機模式：資料只存在這個瀏覽器裡。'),
     main);
+}
+
+/** How many songs wait in 刪除審核, beside its links. */
+async function countWaiting() {
+  if (!canReview(store)) return;
+  let n;
+  try { n = (await store.listRemoved()).length; } catch { return; } // the page itself says what is wrong
+  for (const mark of root.querySelectorAll('.waiting')) {
+    mark.hidden = !n;
+    replace(mark, String(n), h('span', { class: 'sr' }, ' 首等待確認'));
+    const link = mark.closest('a');
+    if (link.classList.contains('adm-link')) link.setAttribute('aria-label', n ? `${ROUTES.review.label}，${n} 首等待確認` : ROUTES.review.label);
+  }
+}
+
+/** Where an address leads that this person may not open. */
+function instead(name, id, query) {
+  if (name === 'edit' && id) return `#/read/${encodeURIComponent(id)}${query.get('week') ? `?week=${encodeURIComponent(query.get('week'))}` : ''}`;
+  return name === 'import' || name === 'edit' ? '#/library' : '#/week';
 }
 
 /** Phones hide the bars on the screens that have their own. */
@@ -152,9 +192,10 @@ async function route() {
   if (current?.leave && location.hash !== currentHash && !await mayLeave()) return;
   let { name, id, query } = parse();
   if (!allowed(name) || name === 'read' && !id) {
-    name = 'week'; id = null; query = new URLSearchParams();
-    history.replaceState(history.state, '', '#/week');
+    history.replaceState(history.state, '', instead(name, id, query));
+    ({ name, id, query } = parse());
   }
+  if (stale) shell();
   if (location.hash !== currentHash) before = { hash: currentHash, index: currentIndex };
   currentIndex = numberEntry(currentIndex);
   const turn = ++sequence;
@@ -162,11 +203,12 @@ async function route() {
   current = null;
   currentHash = location.hash;
   closeOverlays();
-  const inMenu = name !== 'read' ? name : query.get('week') ? 'week' : 'library';
+  const inMenu = name !== 'read' ? name : query.get('from') === 'review' && allowed('review') ? 'review' : query.get('week') ? 'week' : 'library';
   for (const a of root.querySelectorAll('[data-route]')) {
     if (a.dataset.route === inMenu) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   }
+  countWaiting();
   screen(name === 'read', name === 'edit' && !!id);
   // a page whose data is cached is complete before the next paint: only a slow one says it is loading
   const holder = h('div', { class: `page p-${name}${ROUTES[name].bare ? '' : ' view container'}` });

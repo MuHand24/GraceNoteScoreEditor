@@ -11,6 +11,7 @@ import { firstUseNote } from '../ocr/reread.js';
 import { applyText } from '../ocr/apply.js';
 import { fromMusicXML } from '../core/musicxml.js';
 import { newId } from '../core/score.js';
+import { can } from '../data/permissions.js';
 import { fillSections } from '../core/structure.js';
 
 const STEPS = ['程式讀譜', '讀文字', 'AI 對照', '人工校對'];
@@ -344,12 +345,16 @@ function jobCard(ctx, job) {
       else li.setAttribute('aria-current', 'step');
     });
     setShown(list, state === 'working' || state === 'failed');
-    setLine(note, noteOf(job), state === 'failed' ? 'warn small' : 'quiet');
+    setLine(note, state === 'done' && job.left && !can(ctx.user, 'edit') ? `${noteOf(job)}，請有編輯權限的人校對` : noteOf(job), state === 'failed' ? 'warn small' : 'quiet');
     setLine(textNote, job.textNote, 'warn small');
     setLine(aiNote, job.aiNote, 'quiet');
     setLine(origNote, job.originalsNote, job.originalsRun ? 'quiet' : 'warn small');
     setShown(open, state === 'done');
-    if (state === 'done') open.setAttribute('href', `#/edit/${encodeURIComponent(job.id)}`);
+    if (state === 'done') {
+      const mayEdit = can(ctx.user, 'edit');
+      open.setAttribute('href', `#/${mayEdit ? 'edit' : 'read'}/${encodeURIComponent(job.id)}`);
+      setText(open.querySelector('.primary-label'), mayEdit ? '開始校對' : '看譜');
+    }
     const needOrig = state === 'done' && !!job.originals?.length;
     const hadOrigFocus = document.activeElement === retryOrig;
     setShown(retryOrig, needOrig);

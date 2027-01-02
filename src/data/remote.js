@@ -12,10 +12,10 @@ const current = person => person?.role === 'leader' ? { ...person, role: 'member
 export function createRemoteStore(config, deps = {}) {
   const doFetch = deps.fetch ?? ((...a) => fetch(...a));
   const storage = deps.storage ?? localStorage;
-  let user = null, ai = false;
+  let user = null, ai = false, api = 0; // api: 0 is a backend from before the permissions
 
-  const forget = () => { storage.removeItem(TOKEN); user = null; ai = false; };
-  const accept = data => { user = current(data.user); ai = !!data.ai; return user; };
+  const forget = () => { storage.removeItem(TOKEN); user = null; ai = false; api = 0; };
+  const accept = data => { user = current(data.user); ai = !!data.ai; api = Number(data.api) || 0; return user; };
 
   /** The clock runs from sending until the whole answer is here. An abort by `signal` rejects with its reason. */
   async function call(action, body = {}, { signal, timeout = 60_000 } = {}) {
@@ -59,7 +59,7 @@ export function createRemoteStore(config, deps = {}) {
   return {
     get user() { return user; },
     get hasSession() { return !!storage.getItem(TOKEN); },
-    get capabilities() { return { ai, shared: true }; },
+    get capabilities() { return { ai, shared: true, review: api >= 2 }; },
     async signIn(googleCredential) {
       forget();
       const data = await call('login', { credential: googleCredential });
@@ -67,9 +67,12 @@ export function createRemoteStore(config, deps = {}) {
       return accept(data);
     },
     async restore() {
-      if (!storage.getItem(TOKEN)) return null;
+      const session = storage.getItem(TOKEN);
+      if (!session) return null;
       try {
-        return accept(await call('me'));
+        const data = await call('me');
+        // signed out, or another person in, while it was asked
+        return storage.getItem(TOKEN) === session ? accept(data) : user;
       } catch (e) {
         if (e.code === 'auth') return null;
         throw e;
@@ -83,7 +86,11 @@ export function createRemoteStore(config, deps = {}) {
       const { score, meta } = await getSong(id);
       return saveSong({ ...score, title }, { rev: meta.rev });
     },
+    /** Into the removal area, where an admin decides. */
     async deleteSong(id) { await call('deleteSong', { id }); },
+    listRemoved: () => call('listRemoved'),
+    restoreSong: id => call('restoreSong', { id }),
+    async purgeSong(id) { await call('purgeSong', { id }); },
     async putOriginal(id, page, blob) {
       const data = await blobToBase64(blob);
       await call('putOriginal', { id, page, mime: blob.type || 'application/octet-stream', data }, { timeout: 120_000 });
@@ -95,7 +102,8 @@ export function createRemoteStore(config, deps = {}) {
     saveWeek: week => call('saveWeek', { week }),
     async deleteWeek(date) { await call('deleteWeek', { date }); },
     listMembers: async () => (await call('listMembers')).map(current),
-    saveMember: ({ email, role }) => call('saveMember', { email, role }),
+    /** Without `perms` a person keeps theirs, a new one gets all. */
+    saveMember: async ({ email, role, perms }) => current(await call('saveMember', { email, role, perms })),
     async removeMember(email) { await call('removeMember', { email }); },
     /** images: [{ mimeType, data: base64 }] */
     async ask(images, prompt, { signal, timeout = 120_000 } = {}) { return (await call('ask', { images, prompt }, { signal, timeout })).text; },

@@ -1,18 +1,19 @@
 // 編輯: original image, editable score, song data and the proofreading list.
 import { h, replace, icon, noteIcon } from './dom.js';
-import { button, primary, iconButton, segmented, field, select, openMenu, attachMenu, dialog, confirmDialog, actions, orderEditor, empty, toast, whenCalm } from './widgets.js';
+import { button, primary, iconButton, segmented, field, select, openMenu, attachMenu, dialog, confirmDialog, actions, orderLine, orderEditor, empty, toast, whenCalm } from './widgets.js';
 import {
   orderOf, printedOrder, keyStep, pitchMapper, stepPitch, nearestPitch, onsetOf, neighbour, noteText, pitchName, diffLabels,
   reviewItems, dismissItem, adoptAI, transposeReview, dateLabel, inWeek, lastSong, whereLabel, withLineBreaks, layoutSignature, barLabel, sectionChoices,
 } from './logic.js';
 import { downloadMusicXML } from './songs.js';
-import { entryIn, fieldChange, saveWeekEntry } from './editor-save.js';
+import { entryIn, fieldChange, saveWeekEntry, whatBecame } from './editor-save.js';
 import { editInMuseScore, deepEqual } from './musescore.js';
 import { transposeScore, setNote, insertNote, deleteNote, insertMeasure, deleteMeasure, setMeasure, setChord, setLyric, newNote, keyAt } from '../core/score.js';
 import { tidyCurves, slurAt, toggleSlur, stretchSlur, toggleTie, toggleTriplet } from '../core/curves.js';
 import { midi, transposeChord, KEY_CHOICES } from '../core/pitch.js';
 import { mapPitches, pitchesOf, withPitches } from '../core/stack.js';
 import { nameOf } from '../core/sections.js';
+import { can, canReview } from '../data/permissions.js';
 import { guessSections, withSections, missingSections, addSections, sectionsOf } from '../core/structure.js';
 import { renderScore } from '../view/staff-view.js';
 import { readingLayout } from '../view/reading.js';
@@ -35,7 +36,7 @@ async function chooser(el, ctx) {
     songs.length
       ? [h('p', { class: 'muted' }, '挑一首歌開始校對。'), h('ul', { class: 'pick-list' }, songs.slice(0, 30).map(s =>
         h('li', null, h('a', { href: `#/edit/${encodeURIComponent(s.id)}` }, h('strong', null, s.title || '未命名'), h('b', { class: 'key' }, s.key)))))]
-      : empty('還沒有樂譜。先匯入一份。', primary('匯入樂譜', 'plus', null, { href: '#/import' })));
+      : can(ctx.user, 'import') ? empty('還沒有樂譜。先匯入一份。', primary('匯入樂譜', 'plus', null, { href: '#/import' })) : empty('還沒有樂譜。'));
   draw(await load());
   const calm = whenCalm(el, () => load().then(songs => { if (el.isConnected) draw(songs); }, () => {}));
   const off = ctx.store.onChange?.(names => { if (names.includes('songs')) calm.run(); });
@@ -56,7 +57,9 @@ export async function show(el, ctx, { id, query }) {
   }
 
   const weekDate = query.get('week');
-  const [song, weeks] = await Promise.all([store.getSong(id), weekDate ? store.listWeeks() : null]);
+  const [song, weeks, waiting] = await Promise.all([store.getSong(id), weekDate ? store.listWeeks() : null, canReview(store) ? store.listRemoved().catch(() => []) : []]);
+  // waiting for a decision: it can be looked at, not changed
+  if (waiting.some(s => s.id === id)) { if (el.isConnected) ctx.replace(`#/read/${encodeURIComponent(id)}?from=review`); return; }
   let rev = song.meta.rev, week = null, weekIndex = -1;
   if (weekDate) {
     week = weeks.find(w => w.date === weekDate) ?? null;
@@ -455,6 +458,8 @@ export async function show(el, ctx, { id, query }) {
       edit(transposeReview(before, transposeScore({ ...before, originalKey: before.originalKey ?? before.key }, next)));
     }
   }
+  // the week's key and 歌序 are shown, but only changed by someone who plans the weeks
+  const fixed = !!week && !can(ctx.user, 'week');
   const setOrder = order => week ? commit({ order }) : edit({ ...score(), order });
 
   /* ---------- playback ---------- */
@@ -747,7 +752,20 @@ export async function show(el, ctx, { id, query }) {
     return true;
   }
 
+  const BECAME = {
+    waiting: '這首歌已經有人刪除，正在等管理員確認。還原之後就可以再存一次。',
+    either: '這首歌已經有人刪除，可能還在等管理員確認。如果管理員還原，就可以再存一次。',
+    deleted: '這首歌已經從總庫刪除。',
+  };
   async function conflict(e) {
+    const became = await whatBecame(store, id);
+    if (gone) return;
+    if (became) {
+      await dialog('沒有存到：這首歌已經刪除', close => h('div', null,
+        h('p', null, `${BECAME[became]}你的修改還在畫面上，可以先下載自己的版本。`),
+        actions(button('下載我的版本', () => downloadMusicXML(view())), button('繼續編輯', () => close(), { class: 'main' }))));
+      return;
+    }
     const choice = await dialog('沒有存到：別人剛剛改過', close => h('div', null,
       h('p', null, `${e.message || '這首歌在別的地方被修改了'}。你的修改還在畫面上。可以先下載自己的版本，再載入最新版。`),
       actions(button('下載我的版本', () => downloadMusicXML(view())), button('繼續編輯', () => close()), button('載入最新版（放棄我的修改）', () => close('reload'), { class: 'danger-fill' }))));
@@ -872,8 +890,8 @@ export async function show(el, ctx, { id, query }) {
     const focused = orderBox.contains(document.activeElement) ? [...orderBox.querySelectorAll('button')].indexOf(document.activeElement) : -1;
     const order = week ? now().order : orderOf(score());
     const printed = printedOrder(score());
-    replace(orderBox, h('div', { class: 'pane-label' }, week ? '本週歌序' : '歌序', h('span', { class: 'desk' }, '點字母移除，+ 加一段')),
-      orderEditor(order, setOrder),
+    replace(orderBox, h('div', { class: 'pane-label' }, week ? '本週歌序' : '歌序', !fixed && h('span', { class: 'desk' }, '點字母移除，+ 加一段')),
+      fixed ? orderLine(order) : orderEditor(order, setOrder),
       !week && score().order && printed.length && JSON.stringify(order) !== JSON.stringify(printed)
         ? h('button', { type: 'button', class: 'link small', onclick: () => { const { order: _, ...rest } = score(); edit(rest); } }, '照譜面順序') : null);
     if (focused >= 0) { const all = orderBox.querySelectorAll('button'); all[Math.min(focused, all.length - 1)]?.focus(); }
@@ -1064,10 +1082,10 @@ export async function show(el, ctx, { id, query }) {
       h('div', { class: 'key-box' },
         h('span', { class: 'pane-label' }, week ? '本週的調' : '調性'),
         h('div', { class: 'step', role: 'group', 'aria-label': week ? '本週的調，和弦一起轉' : '調性，和弦一起轉' },
-          h('button', { type: 'button', 'aria-label': '降半音', onclick: () => stepKey(-1) }, '−'), keyOut,
-          h('button', { type: 'button', 'aria-label': '升半音', onclick: () => stepKey(1) }, '＋'))),
+          !fixed && h('button', { type: 'button', 'aria-label': '降半音', onclick: () => stepKey(-1) }, '−'), keyOut,
+          !fixed && h('button', { type: 'button', 'aria-label': '升半音', onclick: () => stepKey(1) }, '＋'))),
       orderBox,
-      h('p', { class: 'scope-note desk' }, week ? '調和歌序只改這一週；音符、和弦、歌詞改的是總庫原版。' : '這裡改的是總庫原版。'),
+      h('p', { class: 'scope-note desk' }, fixed ? '調和歌序是這一週的安排，要有「排歌單」的權限才能改；音符、和弦、歌詞改的是總庫原版。' : week ? '調和歌序只改這一週；音符、和弦、歌詞改的是總庫原版。' : '這裡改的是總庫原版。'),
       viewSwitch,
       countButton),
     toolbar, columns, reviewBar, dock, placeHint);
