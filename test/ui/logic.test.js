@@ -245,10 +245,24 @@ test('the picker sorts by name, or never used first and then the longest ago', (
 
 test('a week as text for a chat', () => {
   const week = { date: '2027-01-03', items: [
-    { songId: 'a', title: '舊名', key: 'Eb', order: ['V1', 'V2', 'C', 'B'] },
-    { songId: 'gone', title: '刪掉的歌', key: 'D', order: [] },
+    { songId: 'a', title: '舊名', key: 'C', order: ['V', 'C', 'V', 'V', 'C', 'C'] },
+    { songId: 'b', title: '晨光', key: 'D', order: ['I', 'V', 'C', 'V', 'C', 'C', 'Tag'] },
   ] };
-  assert.equal(L.weekText(week, [{ id: 'a', title: '星光小路' }]), '1 月 3 日主日\n1. 星光小路\u3000Eb\u3000V1 V2 C B\n2. 刪掉的歌\u3000D');
+  assert.equal(
+    L.weekText(week, [{ id: 'a', title: '星光小路' }]),
+    '1 月 3 日主日\n\n1. 星光小路\u3000{C}\u3000V C V V C C\n2. 晨光\u3000{D}\u3000I V C V C C Tag',
+  );
+  // Missing key or 歌序 omits that part and its separator, and an empty week has no trailing line break
+  const sparse = { date: '2027-01-03', items: [
+    { songId: 'gone', title: '刪掉的歌', key: 'D', order: [] },
+    { songId: 'c', title: '無調', key: '', order: ['V1', 'C'] },
+    { songId: 'd', title: '純歌名', key: '', order: [] },
+  ] };
+  assert.equal(
+    L.weekText(sparse, []),
+    '1 月 3 日主日\n\n1. 刪掉的歌\u3000{D}\n2. 無調\u3000V1 C\n3. 純歌名',
+  );
+  assert.equal(L.weekText({ date: '2027-01-03', items: [] }, []), '1 月 3 日主日');
 });
 
 test('a reading with no note in it holds no music', () => {

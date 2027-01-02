@@ -157,9 +157,10 @@ export function pickerSongs(songs, weeks, date, by = 'title') {
 export function weekText(week, songs) {
   const line = (item, i) => {
     const title = songs.find(s => s.id === item.songId)?.title || item.title || '未命名';
-    return [`${i + 1}. ${title}`, item.key, item.order?.join(' ')].filter(Boolean).join('\u3000');
+    return [`${i + 1}. ${title}`, item.key ? `{${item.key}}` : '', item.order?.join(' ')].filter(Boolean).join('\u3000');
   };
-  return [`${dateLabel(week.date)}主日`, ...week.items.map(line)].join('\n');
+  const head = `${dateLabel(week.date)}主日`;
+  return week.items.length ? `${head}\n\n${week.items.map(line).join('\n')}` : head;
 }
 
 export const safeName = text => (String(text ?? '').replace(/[\\/:*?"<>|\x00-\x1f]/g, ' ').trim().slice(0, 80) || '樂譜');
