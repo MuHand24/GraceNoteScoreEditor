@@ -1102,11 +1102,27 @@ dialog p {
     text-underline-offset: 8px;
   }
 
+  /* an admin has four links here, and all have to fit at 320 */
+  @media (max-width: 22.5rem) {
+    .top > .container:has(.adm-link) {
+      gap: 0;
+    }
+
+    .top > .container:has(.adm-link) .mark {
+      font-size: var(--text-md);
+    }
+
+    .top .end:has(.adm-link) .btn {
+      min-width: 44px;
+      padding: 0;
+    }
+  }
+
   /* on the corner of its link: beside it there is no room at 320 */
   .adm-link .waiting {
     position: absolute;
-    top: 0;
-    right: -4px;
+    top: -4px;
+    right: -5px;
     min-width: 18px;
     height: 18px;
     padding-inline: 4px;
@@ -1117,7 +1133,9 @@ dialog p {
     inset: auto 0 0 0;
     z-index: var(--z-nav);
     display: grid;
-    grid-template-columns: repeat(5, 1fr);
+    /* as many as the person may open */
+    grid-auto-columns: minmax(0, 1fr);
+    grid-auto-flow: column;
     gap: 0;
     height: var(--tabs);
     padding-bottom: var(--safe);
