@@ -5,7 +5,7 @@ import { upgradeScore } from '../core/credits.js';
 import { tidyCurves } from '../core/curves.js';
 
 const TTL = 20_000, SONGS = 60, ORIGINALS = 4, PREFETCH = 2;
-const LISTS = { songs: 'listSongs', weeks: 'listWeeks', members: 'listMembers', removed: 'listRemoved' };
+const LISTS = { songs: 'listSongs', weeks: 'listWeeks', members: 'listMembers', removed: 'listRemoved', removedWeeks: 'listRemovedWeeks' };
 const copy = v => structuredClone(v);
 const noop = () => {};
 const pad = n => String(n).padStart(2, '0');
@@ -22,7 +22,7 @@ export function createCachedStore(remote, deps = {}) {
   const entry = () => ({ data: undefined, at: -Infinity, stale: false, pending: null, version: 0 });
   function clear() {
     epoch++;
-    lists = { songs: entry(), weeks: entry(), members: entry(), removed: entry() };
+    lists = Object.fromEntries(Object.keys(LISTS).map(name => [name, entry()]));
     scores = new Map(); // id -> { value?: {score, meta}, pending? }
     originals = new Map();
   }
@@ -48,11 +48,13 @@ export function createCachedStore(remote, deps = {}) {
     }
   }
 
+  const rights = user => JSON.stringify([user?.role, user?.perms]);
+
   /** Refused although it was offered: an admin has changed what this person may do. Ask, and tell the screens. */
   async function recheck() {
     if (!owner || checking) return;
     checking = true;
-    const who = owner, before = JSON.stringify(remote.user);
+    const who = owner, before = remote.user;
     try {
       const user = await remote.restore();
       if (owner !== who) return;
@@ -61,7 +63,10 @@ export function createCachedStore(remote, deps = {}) {
         owner = null;
         const e = new StoreError('auth', '這個帳號目前不能使用，請重新登入');
         for (const fn of [...expired]) fn(e);
-      } else if (JSON.stringify(user) !== before) notify('user');
+      } else {
+        if (rights(user) !== rights(before)) notify('user');
+        if (user.name !== before?.name || user.named !== before?.named) notify('name');
+      }
     } catch { /* the next refusal asks again */ } finally { checking = false; }
   }
 
@@ -203,11 +208,19 @@ export function createCachedStore(remote, deps = {}) {
       before = itemsOf(date);
       done(answer);
       used([...before, ...itemsOf(date)]);
-    }, () => { invalidate('weeks'); age('songs'); });
+    }, () => { invalidate('weeks'); invalidate('removedWeeks'); age('songs'); });
     weekWrites.add(p);
     const over = () => weekWrites.delete(p);
     p.then(over, over);
     return p;
+  }
+
+  const withoutWeek = (date, removedAt) => data => data.filter(w => w.date !== date || w.removedAt !== removedAt);
+
+  /** What a restore adds may be in any list; done or failed, the next read asks the server. */
+  async function bringIn(work) {
+    const at = epoch;
+    try { return await send(work); } finally { if (at === epoch) for (const name of Object.keys(LISTS)) invalidate(name); }
   }
 
   /* ---------- prefetch ---------- */
@@ -243,7 +256,10 @@ export function createCachedStore(remote, deps = {}) {
     get user() { return remote.user; },
     get capabilities() { return remote.capabilities; },
 
-    /** fn(names) when 'songs', 'weeks', 'members' or 'removed' differ from what was given out, or 'user' may do other things. -> unsubscribe */
+    /**
+     * fn(names) when 'songs', 'weeks', 'members', 'removed' or 'removedWeeks' differ from what was given out, 'user' may do
+     * other things, or the person's 'name' is another. -> unsubscribe
+     */
     onChange(fn) { changed.add(fn); return () => changed.delete(fn); },
     /** fn(error) when a request of the store's own finds the session gone. -> unsubscribe */
     onExpired(fn) { expired.add(fn); return () => expired.delete(fn); },
@@ -274,10 +290,16 @@ export function createCachedStore(remote, deps = {}) {
       await remote.signOut();
     },
 
+    setName: name => write(() => remote.setName(name), user => {
+      apply('members', data => data.map(m => m.email === user.email ? { ...m, name: user.name } : m));
+      notify('name');
+    }, () => {}),
+
     listSongs: options => read('songs', options),
     listWeeks: options => read('weeks', options),
     listMembers: options => read('members', options),
     listRemoved: options => read('removed', options),
+    listRemovedWeeks: options => read('removedWeeks', options),
     getSong: (id, options) => song(id, options),
 
     saveSong(score, options) {
@@ -309,9 +331,9 @@ export function createCachedStore(remote, deps = {}) {
       apply('removed', without('id', id));
     }, songFailed(id)),
 
-    async putOriginal(id, page, blob) {
+    async putOriginal(id, page, blob, options) {
       originals.delete(id);
-      try { await send(() => remote.putOriginal(id, page, blob)); }
+      try { await send(() => remote.putOriginal(id, page, blob, options)); }
       finally { originals.delete(id); }
     },
     async getOriginals(id) {
@@ -327,10 +349,34 @@ export function createCachedStore(remote, deps = {}) {
     },
 
     saveWeek: week => weekWrite(week.date, () => remote.saveWeek(week), saved => apply('weeks', upsert('date', copy(saved)))),
-    deleteWeek: date => weekWrite(date, () => remote.deleteWeek(date), () => apply('weeks', without('date', date))),
+    deleteWeek: date => weekWrite(date, () => remote.deleteWeek(date), () => {
+      apply('weeks', without('date', date));
+      // who asked and when is the server's to say
+      invalidate('removedWeeks');
+      notify('removedWeeks');
+    }),
+    restoreWeek: (date, removedAt) => weekWrite(date, () => remote.restoreWeek(date, removedAt), week => {
+      apply('removedWeeks', withoutWeek(date, removedAt));
+      apply('weeks', upsert('date', copy(week)));
+    }),
+    purgeWeek: (date, removedAt) => write(() => remote.purgeWeek(date, removedAt), () => apply('removedWeeks', withoutWeek(date, removedAt)), () => invalidate('removedWeeks')),
 
-    saveMember: member => write(() => remote.saveMember(member), saved => apply('members', upsert('email', copy(saved))), () => invalidate('members')),
+    saveMember: member => write(() => remote.saveMember(member), saved => {
+      apply('members', upsert('email', copy(saved)));
+      // one's own: without it the name from Google counts, which only the server knows
+      if (member.name !== undefined && saved.email === owner) recheck();
+    }, () => invalidate('members')),
     removeMember: email => write(() => remote.removeMember(email), () => apply('members', without('email', email)), () => invalidate('members')),
+
+    // not kept: it is long, and only admins may see it
+    listLog: options => send(() => remote.listLog(options)),
+    logExport: entry => send(() => remote.logExport(entry), 'prefetch'),
+    logBackup: entry => send(() => remote.logBackup(entry)),
+    exportData: () => send(() => remote.exportData()),
+    importSong: song => bringIn(() => remote.importSong(song)),
+    importWeeks: weeks => bringIn(() => remote.importWeeks(weeks)),
+    importMembers: members => bringIn(() => remote.importMembers(members)),
+    importLog: entries => send(() => remote.importLog(entries)),
 
     ask: (images, prompt, options) => send(() => remote.ask(images, prompt, options), 'ask'),
   };

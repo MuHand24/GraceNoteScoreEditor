@@ -98,11 +98,15 @@ for (const [name, make] of [['local', async () => createStore({ apiUrl: '', clie
 test('local mode is a single admin without AI', async () => {
   const store = createStore({}, { db: memoryDb() });
   assert.equal((await store.restore()).role, 'admin');
-  assert.deepEqual(store.capabilities, { ai: false, shared: false, review: false });
+  assert.deepEqual(store.capabilities, { ai: false, shared: false, review: false, log: false });
   await rejects(store.ask([], 'x'), 'bad');
   assert.deepEqual(await store.listRemoved(), []);
   await rejects(store.restoreSong('x'), 'bad');
   await rejects(store.purgeSong('x'), 'bad');
+  assert.deepEqual(await store.listRemovedWeeks(), []);
+  await rejects(store.setName('x'), 'bad');
+  await rejects(store.exportData(), 'bad');
+  await store.logExport({ format: 'pdf', songs: ['x'] });
 });
 
 test('remote: request shape, MusicXML sent, session kept and dropped', async () => {
