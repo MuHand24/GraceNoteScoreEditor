@@ -47,6 +47,7 @@ export function logBackend(backend) {
       case 'saveMember': {
         if (admin && req.name !== undefined && req.name !== '' && !clean(req.name)) return no('bad', '名字要有 1 到 40 個字');
         const there = admin && data({ action: 'listMembers' }).some(m => m.email === req.email);
+        if (admin && req.existing === true && !there) return no('conflict', '這個人已經不在名單上');
         const saved = data(req), old = nameOf(saved.email);
         if (req.name === '') names.delete(saved.email);
         else if (req.name !== undefined) names.set(saved.email, clean(req.name));

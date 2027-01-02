@@ -114,8 +114,9 @@ export function createRemoteStore(config, deps = {}) {
     restoreWeek: (date, removedAt) => call('restoreWeek', { date, removedAt }),
     async purgeWeek(date, removedAt) { await call('purgeWeek', { date, removedAt }); },
     listMembers: async () => (await call('listMembers')).map(current),
-    /** Without `perms` a person keeps theirs, a new one gets all; without `name` they keep that, '' takes it away. */
-    saveMember: async ({ email, role, perms, name }) => current(await call('saveMember', { email, role, perms, name })),
+    /** Without `perms` a person keeps theirs, a new one gets all; without `name` they keep that, '' takes it away.
+     *  `existing`: 'conflict' when the person is not on the list, instead of putting them on it. */
+    saveMember: async ({ email, role, perms, name, existing }) => current(await call('saveMember', { email, role, perms, name, existing })),
     async removeMember(email) { await call('removeMember', { email }); },
     /** -> {entries, next}: newest first; `next` is the `before` of the following page or null */
     listLog: ({ before, limit } = {}) => call('listLog', { before, limit }),

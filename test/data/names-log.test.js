@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createStore, StoreError } from '../../src/data/store.js';
 import { canDeleteWeek, canReview } from '../../src/data/permissions.js';
 import { blankScore } from '../../src/core/score.js';
+import { memberChanges } from '../../src/ui/turns.js';
 import { createBackend, OWNER, CLIENT_ID } from './gas.js';
 import { logBackend } from './log-backend.js';
 import { oldBackend } from './old-backend.js';
@@ -62,6 +63,23 @@ test('an admin changes a name, also their own, and takes it away again', async (
   await admin.store.saveMember({ email: OWNER, role: 'admin', name: '' });
   await tick();
   assert.deepEqual([admin.store.user.name, admin.store.user.named], ['Test Person', false]);
+});
+
+test('a page that is behind does not put a removed person back', async () => {
+  const { admin, device } = await world(), second = await device(OWNER);
+  await admin.store.listMembers();
+  await second.store.removeMember(MEMBER);
+  let drawn = null;
+  const changes = memberChanges(admin.store, async () => { drawn = (await admin.store.listMembers()).map(m => m.email); });
+  const person = { email: MEMBER, role: 'member', existing: true };
+  for (const change of [{ perms: ['edit'] }, { role: 'admin' }, { name: '小華' }]) {
+    await assert.rejects(changes.save({ ...person, ...change }), e => e.code === 'conflict' && /名單/.test(e.message));
+    assert.deepEqual(drawn, [OWNER]);
+  }
+  assert.deepEqual((await second.store.listMembers({ fresh: true })).map(m => m.email), [OWNER]);
+  // someone who is there is changed, and adding still adds
+  assert.equal((await admin.store.saveMember({ email: OWNER, role: 'admin', name: '管理', existing: true })).name, '管理');
+  assert.equal((await admin.store.saveMember({ email: MEMBER, role: 'member' })).email, MEMBER);
 });
 
 test('a deleted week waits for an admin, and its Sunday is free for a new list', async () => {
