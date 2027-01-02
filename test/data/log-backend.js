@@ -59,7 +59,7 @@ export function logBackend(backend) {
       case 'listRemoved': return ok(data(req).map(s => ({ ...s, removedByName: nameOf(s.removedBy) })));
       case 'saveSong': {
         const old = data({ action: 'listSongs' }).find(s => s.id === req.score?.id), meta = data(req);
-        write(old ? 'song.edit' : 'song.add', meta.id, meta.title, old && old.title !== meta.title ? `改名：${old.title} → ${meta.title}` : old ? '改了樂譜' : '新的樂譜');
+        write(old ? 'song.edit' : 'song.add', meta.id, meta.title, old && old.title !== meta.title ? `改名：${old.title} → ${meta.title}` : old ? '改了樂譜' : req.score.source === 'blank' ? '新增空白譜' : '新的樂譜');
         return ok(meta);
       }
       case 'deleteSong': { const title = titleOf(req.id); data(req); write('song.remove', req.id, title); return ok(null); }
@@ -71,7 +71,7 @@ export function logBackend(backend) {
         data(req);
         if (!week) return ok(null);
         lists.unshift({ ...week, removedAt: stamp(), removedBy: user.email });
-        write('week.remove', week.date, week.date, `${week.items.length} 首歌`);
+        write('week.remove', week.date, week.date, `共 ${week.items.length} 首`);
         return ok(null);
       }
       case 'listRemovedWeeks': return ok(lists.map(w => ({ ...w, removedByName: nameOf(w.removedBy) })));
@@ -84,7 +84,7 @@ export function logBackend(backend) {
         if (action === 'restoreWeek') backend.sheet('weeks').appendRow([`'${date}`, `'${JSON.stringify(items)}`, 1]);
         const week = action === 'restoreWeek' ? data({ action: 'saveWeek', week: { date, items, rev: 1 } }) : null;
         lists.splice(i, 1);
-        write(action === 'restoreWeek' ? 'week.restore' : 'week.purge', date, date, `${items.length} 首歌`);
+        write(action === 'restoreWeek' ? 'week.restore' : 'week.purge', date, date, `共 ${items.length} 首`);
         return ok(week);
       }
       case 'listLog': {
@@ -94,10 +94,10 @@ export function logBackend(backend) {
       }
       case 'logExport': {
         const titles = req.songs.map(titleOf).filter(Boolean);
-        write('export', req.songs.length === 1 ? req.songs[0] : req.week ?? '', titles.length === 1 ? titles[0] : `${titles.length} 首歌`, `${req.format}：${titles.join('、')}`.slice(0, 500));
+        write('export', req.week || (req.songs.length === 1 ? req.songs[0] : ''), req.week || (titles.length === 1 ? titles[0] : `${titles.length} 首歌`), `${req.format}：${titles.join('、')}`.slice(0, 500));
         return ok(null);
       }
-      case 'logBackup': write(req.kind === 'backup' ? 'backup.make' : 'backup.restore', '', '整個資料庫', `${req.counts.songs} 首歌、${req.counts.weeks} 份歌單、${req.counts.members} 位成員`); return ok(null);
+      case 'logBackup': write(req.kind === 'backup' ? 'backup.make' : 'backup.restore', '', req.kind === 'backup' ? '備份' : '還原', `${req.counts.songs} 首歌、${req.counts.weeks} 份歌單、${req.counts.members} 位成員`); return ok(null);
       case 'exportData': {
         const live = data({ action: 'listSongs' }).map(s => ({ ...s, removedAt: '', removedBy: '', pages: [] }));
         const gone = data({ action: 'listRemoved' }).map(s => ({ ...s, pages: [] }));

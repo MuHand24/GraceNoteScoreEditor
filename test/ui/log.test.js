@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { groupEntries, filterEntries, peopleIn, dayText, actionText, KINDS } from '../../src/ui/log.js';
+import { groupEntries, filterEntries, peopleIn, dayText, actionText, entryText, KINDS } from '../../src/ui/log.js';
 import { recordExport, museFormat } from '../../src/ui/record.js';
 import { cleanName } from '../../src/ui/name.js';
 
@@ -29,6 +29,22 @@ test('the log filtered by person and kind', () => {
   assert.equal(of('').length, 9);
   assert.deepEqual(filterEntries(entries, { email: B, kind: 'week' }).map(e => e.action), ['week.save']);
   assert.equal(actionText('new.thing'), 'new.thing');
+});
+
+test('entries in words: dates as elsewhere, and nothing said twice', () => {
+  const now = new Date(2027, 5, 1);
+  const text = (action, title, detail = '', target = title) => Object.values(entryText({ action, target, title, detail }, now));
+  assert.deepEqual(text('week.save', '2027-01-03', '加了一首'), ['改歌單', '1 月 3 日', '加了一首']);
+  assert.deepEqual(text('week.remove', '2026-12-27', '共 3 首'), ['送出刪除歌單', '2026 年 12 月 27 日', '共 3 首']);
+  assert.deepEqual(text('export', '2027-01-03', 'PDF：甲、乙'), ['匯出', '1 月 3 日的歌單', 'PDF：甲、乙']);
+  assert.deepEqual(text('export', '自編一首', 'PDF：自編一首', 's1'), ['匯出', '自編一首', 'PDF：自編一首']);
+  // a song may be called like a date
+  assert.deepEqual(text('export', '2027-01-03', '', 's1'), ['匯出', '2027-01-03', '']);
+  assert.deepEqual(text('song.edit', '2027-01-03', '', 's1'), ['修改', '2027-01-03', '']);
+  assert.deepEqual(text('song.add', '自編一首', '新增空白譜', 's1'), ['新增', '自編一首', '']);
+  assert.deepEqual(text('song.add', '自編一首', '匯入簡譜', 's1'), ['匯入', '自編一首', '匯入簡譜']);
+  assert.deepEqual(text('backup.make', '備份', '3 首歌', ''), ['備份', '', '3 首歌']);
+  assert.equal(filterEntries([entry(at(9), { action: 'song.add', detail: '新增空白譜' })], { kind: 'import' }).length, 1);
 });
 
 test('people by their latest name, with the email where two are alike', () => {

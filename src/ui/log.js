@@ -1,7 +1,7 @@
 // 使用紀錄 (admin only): who imported, changed, exported and deleted what, newest first.
 import { h, replace } from './dom.js';
 import { button, busy, select, empty } from './widgets.js';
-import { isoDate } from './logic.js';
+import { isoDate, dateLabel } from './logic.js';
 
 const ACTIONS = { // action: [what the page calls it, its kinds in the filter]
   'song.add': ['匯入', 'import'], 'song.edit': ['修改', 'edit'],
@@ -15,6 +15,21 @@ export const KINDS = [['import', '匯入'], ['edit', '修改'], ['export', '匯�
 const WINDOW = 30 * 60_000;
 
 export const actionText = action => ACTIONS[action]?.[0] ?? action;
+const BLANK = '新增空白譜'; // what the server says of a song begun from nothing
+
+/** What the page says of an entry -> {what, title, detail}; '' for what would add nothing. */
+export function entryText({ action, target, title, detail }, now = new Date()) {
+  if (action === 'song.add' && detail === BLANK) return { what: '新增', title, detail: '' };
+  // the title of these is the action once more
+  if (action.startsWith('backup.')) return { what: actionText(action), title: '', detail };
+  // a week is named by its date; an export has it where the songs are as in that week
+  if ((action.startsWith('week.') || action === 'export' && title === target) && /^\d{4}-\d{2}-\d{2}$/.test(title)) {
+    const day = (title.startsWith(`${now.getFullYear()}-`) ? '' : `${title.slice(0, 4)} 年 `) + dateLabel(title);
+    return { what: actionText(action), title: action === 'export' ? `${day}的歌單` : day, detail };
+  }
+  return { what: actionText(action), title, detail };
+}
+
 const isKind = (entry, kind) => !!ACTIONS[entry.action]?.slice(1).includes(kind);
 
 /** `email` and `kind`: '' is everyone and everything. */
@@ -88,17 +103,17 @@ export async function show(el, ctx) {
   const who = e => h('span', { class: 'log-who', title: e.email }, e.name || e.email);
 
   function row(group) {
-    const [e] = group, name = e.title || (there.has(e.target) ? '未命名' : '');
+    const [e] = group, text = entryText(e), name = text.title || (there.has(e.target) ? '未命名' : '');
     if (group.length === 1) {
       return h('li', { class: 'log-row' }, time(e), who(e),
         h('div', { class: 'log-what' },
-          h('p', null, h('span', null, actionText(e.action)), name && [' ', there.has(e.target) ? readLink(e, name) : h('strong', null, name)]),
-          e.detail && h('p', { class: 'quiet' }, e.detail)));
+          h('p', null, h('span', null, text.what), name && [' ', there.has(e.target) ? readLink(e, name) : h('strong', null, name)]),
+          text.detail && h('p', { class: 'quiet' }, text.detail)));
     }
     return h('li', null, h('details', { class: 'log-group' },
       h('summary', { class: 'log-row' }, time(e), who(e),
-        h('div', { class: 'log-what' }, h('p', null, h('span', null, actionText(e.action)), name && [' ', h('strong', null, name)], h('span', { class: 'quiet' }, `，${group.length} 次`)))),
-      h('ul', null, group.map(x => h('li', { class: 'log-row' }, time(x), h('p', { class: 'quiet' }, x.detail || actionText(x.action)))),
+        h('div', { class: 'log-what' }, h('p', null, h('span', null, text.what), name && [' ', h('strong', null, name)], h('span', { class: 'quiet' }, `，${group.length} 次`)))),
+      h('ul', null, group.map(x => h('li', { class: 'log-row' }, time(x), entryText(x).detail && h('p', { class: 'quiet' }, entryText(x).detail))),
         there.has(e.target) && h('li', null, h('a', { class: 'link', href: `#/read/${encodeURIComponent(e.target)}?from=log`, 'aria-label': `看譜 ${name}` }, '看譜')))));
   }
 
