@@ -66,7 +66,8 @@ export function show(el, ctx, { id, query }) {
   let ending = 0;  // the timer of a notice in the bar
   let notation = recall(NOTATION) === 'jianpu' ? 'jianpu' : 'staff';
 
-  const [home, homeText] = date ? [`#/week?date=${encodeURIComponent(date)}`, '回歌單'] : query.get('from') === 'review' && canReview(ctx.store) ? ['#/review', '回刪除審核'] : ['#/library', '回總庫'];
+  const [home, homeText] = date ? [`#/week?date=${encodeURIComponent(date)}`, '回歌單'] : query.get('from') === 'review' && canReview(ctx.store) ? ['#/review', '回刪除審核']
+    : query.get('from') === 'log' && ctx.store.capabilities.log && ctx.user.role === 'admin' ? ['#/log', '回使用紀錄'] : ['#/library', '回總庫'];
   const back = h('a', { class: 'btn plain sq rback', href: home, 'aria-label': homeText }, icon('back'));
   const head = h('header', { class: 'rhead' });
   const body = h('div', { class: 'container read-body' });

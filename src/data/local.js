@@ -49,6 +49,7 @@ export function createLocalStore(deps = {}) {
   const user = { email: '', name: '本機使用者', role: 'admin' };
   const noMembers = () => { throw new StoreError('bad', '單機模式沒有成員管理'); };
   const noReview = () => { throw new StoreError('bad', '單機模式沒有刪除審核'); };
+  const noLog = () => { throw new StoreError('bad', '單機模式沒有名字、使用紀錄和備份'); };
 
   async function record(id) {
     const r = await db.get('songs', id);
@@ -85,7 +86,7 @@ export function createLocalStore(deps = {}) {
 
   return {
     get user() { return user; },
-    get capabilities() { return { ai: false, shared: false, review: false }; },
+    get capabilities() { return { ai: false, shared: false, review: false, log: false }; },
     // nothing changes behind this device's back
     onChange() { return () => {}; },
     onExpired() { return () => {}; },
@@ -140,6 +141,18 @@ export function createLocalStore(deps = {}) {
     async listRemoved() { return []; },
     async restoreSong() { noReview(); },
     async purgeSong() { noReview(); },
+    async listRemovedWeeks() { return []; },
+    async restoreWeek() { noReview(); },
+    async purgeWeek() { noReview(); },
+    async setName() { noLog(); },
+    async listLog() { noLog(); },
+    async logExport() {}, // nobody to tell
+    async logBackup() { noLog(); },
+    async exportData() { noLog(); },
+    async importSong() { noLog(); },
+    async importWeeks() { noLog(); },
+    async importMembers() { noLog(); },
+    async importLog() { noLog(); },
     async ask() { throw new StoreError('bad', '單機模式沒有 AI 檢查'); },
   };
 }

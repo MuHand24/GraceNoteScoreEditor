@@ -4,16 +4,20 @@ import { toast, errorText, confirmDialog, promptDialog, dialog, actions, button,
 import { canReview } from '../data/permissions.js';
 import { toMusicXML } from '../core/musicxml.js';
 import { downloadBlob } from '../view/pdf.js';
+import { recordExport } from './record.js';
 import { safeName, orderOf, dateLabel, isoDate, freeSunday, sundayFor, inWeek, plannedCount } from './logic.js';
 
-export function downloadMusicXML(score) {
+/** `week`: the date, when it is as in that week. */
+export function downloadMusicXML(ctx, score, week) {
   downloadBlob(new Blob([toMusicXML(score)], { type: 'application/vnd.recordare.musicxml+xml' }), `${safeName(score.title)}.musicxml`);
+  recordExport(ctx.store, { format: 'musicxml', songs: [score.id], week });
 }
 
-export async function downloadSong(ctx, id, week) {
+/** `item`: the song's entry in the week of `date`. */
+export async function downloadSong(ctx, id, item, date) {
   try {
     const { score } = await ctx.store.getSong(id);
-    downloadMusicXML(inWeek(score, week));
+    downloadMusicXML(ctx, inWeek(score, item), date);
   } catch (e) { ctx.fail(e, '下載失敗'); }
 }
 
