@@ -98,15 +98,18 @@ for (const [name, make] of [['local', async () => createStore({ apiUrl: '', clie
 test('local mode is a single admin without AI', async () => {
   const store = createStore({}, { db: memoryDb() });
   assert.equal((await store.restore()).role, 'admin');
-  assert.deepEqual(store.capabilities, { ai: false, shared: false });
+  assert.deepEqual(store.capabilities, { ai: false, shared: false, review: false });
   await rejects(store.ask([], 'x'), 'bad');
+  assert.deepEqual(await store.listRemoved(), []);
+  await rejects(store.restoreSong('x'), 'bad');
+  await rejects(store.purgeSong('x'), 'bad');
 });
 
 test('remote: request shape, MusicXML sent, session kept and dropped', async () => {
   const { store, backend, storage, sent, fetch } = await remote();
   assert.equal(sent[0].options.headers['Content-Type'], 'text/plain;charset=utf-8');
   assert.equal(sent[0].options.redirect, 'follow');
-  assert.deepEqual(store.capabilities, { ai: false, shared: true });
+  assert.deepEqual([store.capabilities.ai, store.capabilities.shared], [false, true]);
   await store.saveSong(tune());
   const body = JSON.parse(sent.at(-1).options.body);
   assert.ok(body.musicxml.startsWith('<') && body.score.measures.length);

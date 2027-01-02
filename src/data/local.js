@@ -48,6 +48,7 @@ export function createLocalStore(deps = {}) {
   const db = deps.db ?? idbAdapter();
   const user = { email: '', name: '本機使用者', role: 'admin' };
   const noMembers = () => { throw new StoreError('bad', '單機模式沒有成員管理'); };
+  const noReview = () => { throw new StoreError('bad', '單機模式沒有刪除審核'); };
 
   async function record(id) {
     const r = await db.get('songs', id);
@@ -84,7 +85,7 @@ export function createLocalStore(deps = {}) {
 
   return {
     get user() { return user; },
-    get capabilities() { return { ai: false, shared: false }; },
+    get capabilities() { return { ai: false, shared: false, review: false }; },
     // nothing changes behind this device's back
     onChange() { return () => {}; },
     onExpired() { return () => {}; },
@@ -98,6 +99,7 @@ export function createLocalStore(deps = {}) {
       const { score, meta } = await record(id);
       return saveSong({ ...score, title }, { rev: meta.rev });
     },
+    // one person and no admin to ask: gone at once
     async deleteSong(id) {
       await record(id);
       await db.update('songs', id, () => null);
@@ -135,6 +137,9 @@ export function createLocalStore(deps = {}) {
     async listMembers() { return []; },
     async saveMember() { noMembers(); },
     async removeMember() { noMembers(); },
+    async listRemoved() { return []; },
+    async restoreSong() { noReview(); },
+    async purgeSong() { noReview(); },
     async ask() { throw new StoreError('bad', '單機模式沒有 AI 檢查'); },
   };
 }

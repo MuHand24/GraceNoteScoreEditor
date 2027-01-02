@@ -4,7 +4,7 @@ import { upgradeScore } from '../core/credits.js';
 import { tidyCurves } from '../core/curves.js';
 
 const TTL = 20_000, SONGS = 60, ORIGINALS = 4, PREFETCH = 2;
-const LISTS = { songs: 'listSongs', weeks: 'listWeeks', members: 'listMembers' };
+const LISTS = { songs: 'listSongs', weeks: 'listWeeks', members: 'listMembers', removed: 'listRemoved' };
 const copy = v => structuredClone(v);
 const noop = () => {};
 const pad = n => String(n).padStart(2, '0');
@@ -14,14 +14,14 @@ export function createCachedStore(remote, deps = {}) {
   const now = deps.now ?? Date.now;
   const idle = deps.idle ?? (fn => globalThis.requestIdleCallback ? requestIdleCallback(fn, { timeout: 2000 }) : setTimeout(fn, 200));
   const changed = new Set(), expired = new Set(), weekWrites = new Set();
-  let epoch = 0, owner = null, userRequests = 0, waiting = [];
+  let epoch = 0, owner = null, checking = false, userRequests = 0, waiting = [];
   let lists, scores, originals;
 
   // version: raised by every write, so that an answer asked for before it is not stored
   const entry = () => ({ data: undefined, at: -Infinity, stale: false, pending: null, version: 0 });
   function clear() {
     epoch++;
-    lists = { songs: entry(), weeks: entry(), members: entry() };
+    lists = { songs: entry(), weeks: entry(), members: entry(), removed: entry() };
     scores = new Map(); // id -> { value?: {score, meta}, pending? }
     originals = new Map();
   }
@@ -39,11 +39,23 @@ export function createCachedStore(remote, deps = {}) {
       if ((e?.code === 'auth' || e?.code === 'forbidden') && at === epoch) {
         clear();
         if (mode === 'refresh' && e.code === 'auth') for (const fn of [...expired]) fn(e);
+        if (e.code === 'forbidden') recheck();
       }
       throw e;
     } finally {
       if (mode === 'user' && !--userRequests) for (const go of waiting.splice(0)) go();
     }
+  }
+
+  /** Refused although it was offered: an admin has changed what this person may do. Ask, and tell the screens. */
+  async function recheck() {
+    if (!owner || checking) return;
+    checking = true;
+    const who = owner, before = JSON.stringify(remote.user);
+    try {
+      const user = await remote.restore();
+      if (owner === who && user && JSON.stringify(user) !== before) notify('user');
+    } catch { /* the next refusal asks again */ } finally { checking = false; }
   }
 
   /* ---------- lists ---------- */
@@ -139,7 +151,8 @@ export function createCachedStore(remote, deps = {}) {
       mine.value = value;
       const known = listed(id);
       if (known && value.meta.rev > known.rev) apply('songs', upsert('id', value.meta));
-      else if (!known && lists.songs.data) age('songs');
+      // one in the removal area is never in that list
+      else if (!known && lists.songs.data && !lists.removed.data?.some(s => s.id === id)) age('songs');
       return value;
     }).finally(() => { mine.pending = null; });
     return copy(await mine.pending);
@@ -161,7 +174,7 @@ export function createCachedStore(remote, deps = {}) {
     return answer;
   }
 
-  const songFailed = id => () => { dropSong(id); invalidate('songs'); };
+  const songFailed = id => () => { dropSong(id); invalidate('songs'); invalidate('removed'); };
 
   const itemsOf = date => lists.weeks.data?.find(w => w.date === date)?.items ?? [];
 
@@ -223,7 +236,7 @@ export function createCachedStore(remote, deps = {}) {
     get user() { return remote.user; },
     get capabilities() { return remote.capabilities; },
 
-    /** fn(names) when 'songs', 'weeks' or 'members' differ from what was given out. -> unsubscribe */
+    /** fn(names) when 'songs', 'weeks', 'members' or 'removed' differ from what was given out, or 'user' may do other things. -> unsubscribe */
     onChange(fn) { changed.add(fn); return () => changed.delete(fn); },
     /** fn(error) when a background request finds the session gone. -> unsubscribe */
     onExpired(fn) { expired.add(fn); return () => expired.delete(fn); },
@@ -257,6 +270,7 @@ export function createCachedStore(remote, deps = {}) {
     listSongs: options => read('songs', options),
     listWeeks: options => read('weeks', options),
     listMembers: options => read('members', options),
+    listRemoved: options => read('removed', options),
     getSong: (id, options) => song(id, options),
 
     saveSong(score, options) {
@@ -274,6 +288,18 @@ export function createCachedStore(remote, deps = {}) {
     deleteSong: id => write(() => remote.deleteSong(id), () => {
       dropSong(id);
       apply('songs', without('id', id));
+      // who asked and when is the server's to say
+      invalidate('removed');
+      notify('removed');
+    }, songFailed(id)),
+    restoreSong: id => write(() => remote.restoreSong(id), meta => {
+      dropSong(id);
+      apply('removed', without('id', id));
+      apply('songs', upsert('id', copy(meta)));
+    }, songFailed(id)),
+    purgeSong: id => write(() => remote.purgeSong(id), () => {
+      dropSong(id);
+      apply('removed', without('id', id));
     }, songFailed(id)),
 
     async putOriginal(id, page, blob) {
